@@ -15,6 +15,8 @@ use crate::toasts;
 
 use super::read_config;
 
+const OPENRGB_DRIVER: &str = "openrgb";
+
 // ── Device Discovery ───────────────────────────────────────────────────────
 
 #[component]
@@ -27,61 +29,86 @@ pub fn DiscoverySection(
     let mdns = Signal::derive(move || read_config(config, |cfg| cfg.discovery.mdns_enabled));
     let scan_interval =
         Signal::derive(move || read_config(config, |cfg| cfg.discovery.scan_interval_secs as f64));
-    let discovery_drivers =
-        Signal::derive(move || discovery_driver_settings(&driver_modules.get()));
+    // OpenRGB has its own block below the list, with everything it needs.
+    let discovery_drivers = Signal::derive(move || {
+        let mut drivers = discovery_driver_settings(&driver_modules.get());
+        drivers.retain(|driver| driver.id != OPENRGB_DRIVER);
+        drivers.sort_by_key(|driver| !matches!(driver.id.as_str(), "usb" | "smbus"));
+        drivers
+    });
+    let openrgb = Memo::new(move |_| {
+        driver_modules.with(|drivers| {
+            drivers
+                .iter()
+                .find(|driver| driver.descriptor.id == OPENRGB_DRIVER)
+                .map(|driver| format!("{}.enabled", driver.config_key))
+        })
+    });
+    let driver_enabled = move |id: String| {
+        // Read through the inventory rather than the row's snapshot: a keyed
+        // `For` keeps the view when only the item's data changes, so a
+        // snapshot would freeze at its first value.
+        Signal::derive(move || {
+            driver_modules.with(|drivers| {
+                drivers
+                    .iter()
+                    .find(|driver| driver.descriptor.id == id)
+                    .is_some_and(|driver| driver.enabled)
+            })
+        })
+    };
     view! {
-        <section id="section-discovery" class="pt-5 pb-3 space-y-0">
-            <SectionHeader title="Device Discovery" icon=LuRadar />
+        <SettingsSection id="discovery" title="Finding devices" icon=LuRadar>
             <HardwareSupportPanel />
-            <Show when=move || driver_modules.get().iter().any(|driver| driver.descriptor.id == "openrgb")>
-                <super::openrgb::OpenRgbCard on_change=on_change />
-            </Show>
             <SettingToggle
-                label="mDNS Discovery"
-                description="Use multicast DNS to find devices on the local network"
+                label="Find network lights"
+                description="Spots Hue, WLED, Nanoleaf, and other lights on your network as soon as they appear."
                 key="discovery.mdns_enabled"
                 value=mdns
                 on_change=on_change
             />
-            <div class="pt-2 space-y-2">
-                <For
-                    each=move || discovery_drivers.get()
-                    key=|setting| setting.id.clone()
-                    children=move |setting| {
-                        // Read through the inventory signal rather than
-                        // the row's snapshot: a keyed `For` keeps the
-                        // view when only the item's data changes, so a
-                        // snapshot would freeze at its first value.
-                        let driver_id = setting.id.clone();
-                        let enabled = Signal::derive(move || {
-                            driver_modules
-                                .get()
-                                .iter()
-                                .find(|driver| driver.descriptor.id == driver_id)
-                                .is_some_and(|driver| driver.enabled)
-                        });
-                        view! {
-                            <DiscoveryDriverRow
-                                setting=setting
-                                value=enabled
-                                on_change=on_change
-                            />
-                        }
-                    }
+            <Show when=move || discovery_drivers.with(|drivers| !drivers.is_empty())>
+                <div class="setting-row pt-3">
+                    <h3 class="text-sm font-medium text-fg-primary">"What to look for"</h3>
+                    <p class="mt-0.5 text-xs text-fg-secondary">"Turn off anything you don't own."</p>
+                    <div class="setting-group mt-2 grid grid-cols-1 gap-x-8 @md:grid-cols-2">
+                        <For
+                            each=move || discovery_drivers.get()
+                            key=|setting| setting.id.clone()
+                            children=move |setting| {
+                                let value = driver_enabled(setting.id.clone());
+                                view! {
+                                    <DiscoveryDriverRow
+                                        setting=setting
+                                        value=value
+                                        on_change=on_change
+                                    />
+                                }
+                            }
+                        />
+                    </div>
+                </div>
+            </Show>
+            {move || openrgb.get().map(|enabled_key| view! {
+                <super::openrgb::OpenRgbCard
+                    enabled_key=enabled_key
+                    enabled=driver_enabled(OPENRGB_DRIVER.to_owned())
+                    on_change=on_change
                 />
-            </div>
+            })}
             <AdvancedDisclosure>
                 <SettingNumberInput
-                    label="Scan Interval"
-                    description="Seconds between automatic discovery scans"
+                    label="Look for new devices every"
+                    description="How long Hypercolor waits between searches."
                     key="discovery.scan_interval_secs"
                     value=scan_interval
                     on_change=on_change
                     min=30.0 max=3600.0 step=30.0
+                    unit="seconds"
                 />
             </AdvancedDisclosure>
-            <SectionReset section_label="Discovery" on_reset=Callback::new(move |()| on_reset.run("discovery".to_string())) />
-        </section>
+            <SectionReset section_label="Finding devices" on_reset=Callback::new(move |()| on_reset.run("discovery".to_string())) />
+        </SettingsSection>
     }
 }
 
@@ -110,12 +137,10 @@ fn HardwareSupportPanel() -> impl IntoView {
                         // a persistent banner instead of pretending the
                         // install is fully live.
                         set_reboot_required.set(true);
-                        toasts::toast_success(
-                            "Hardware support installed. Restart Windows to finish driver activation.",
-                        );
+                        toasts::toast_success("Support installed. Restart Windows to finish.");
                     } else {
                         set_reboot_required.set(false);
-                        toasts::toast_success("Windows hardware support installed");
+                        toasts::toast_success("Motherboard and memory support installed");
                     }
                     status.refetch();
                     // Kick a device-discovery rescan so SMBus motherboard /
@@ -128,7 +153,9 @@ fn HardwareSupportPanel() -> impl IntoView {
                     }
                 }
                 Err(error) => {
-                    toasts::toast_error(&format!("Hardware support install failed: {error}"));
+                    toasts::toast_error(&format!(
+                        "Couldn't install motherboard and memory support: {error}"
+                    ));
                     status.refetch();
                 }
             }
@@ -139,30 +166,30 @@ fn HardwareSupportPanel() -> impl IntoView {
         <Show when=move || native_available>
             <Show when=move || reboot_required.get()>
                 <div
-                    class="mb-3 flex items-center gap-2 rounded-lg px-3 py-2 text-xs"
-                    style="color: rgba(241, 250, 140, 0.95); background: rgba(241, 250, 140, 0.08); border: 1px solid rgba(241, 250, 140, 0.18)"
+                    class="my-2 flex items-center gap-2 rounded-lg border border-edge-subtle bg-surface-raised px-3 py-2 text-xs text-status-warning"
+                    role="status"
                 >
                     <Icon icon=LuTriangleAlert width="13px" height="13px" />
                     <span>
-                        "Restart Windows to finish PawnIO driver activation. Lights will be unresponsive until you reboot."
+                        "Restart Windows to finish. Motherboard and memory lights won't respond until you do."
                     </span>
                 </div>
             </Show>
             {move || match status.get() {
                 None => view! {
                     <HardwareSupportFrame>
-                        <div class="flex items-center gap-2 text-xs text-fg-tertiary">
+                        <div class="flex items-center gap-2 text-xs text-fg-secondary">
                             <Icon icon=LuLoader width="13px" height="13px" />
-                            "Checking Windows hardware support"
+                            "Checking motherboard and memory support"
                         </div>
                     </HardwareSupportFrame>
                 }.into_any(),
                 Some(Ok(None)) => ().into_any(),
                 Some(Err(error)) => view! {
                     <HardwareSupportFrame>
-                        <div class="flex items-center gap-2 text-xs text-status-error/80">
+                        <div class="flex items-center gap-2 text-xs text-status-error">
                             <Icon icon=LuTriangleAlert width="13px" height="13px" />
-                            {format!("Hardware support status unavailable: {error}")}
+                            {format!("Couldn't check motherboard and memory support: {error}")}
                         </div>
                     </HardwareSupportFrame>
                 }.into_any(),
@@ -201,19 +228,13 @@ fn HardwareSupportStatusPanel(
     let payload_ready = bundled_payload_ready(&status);
     let can_install = status.install_available && !ready;
     let service_running = status.smbus_service.state.as_deref() == Some("RUNNING");
-    let install_label = if ready {
-        "Ready"
-    } else if installing.get_untracked() {
-        "Installing"
-    } else {
-        "Install support"
-    };
+    let install_label = if ready { "Installed" } else { "Install" };
 
     let board_summary = status
         .motherboard
         .as_ref()
         .filter(|board| board.is_likely_rgb_capable())
-        .map(|board| format!("Detected: {} {}", board.manufacturer, board.product));
+        .map(|board| format!("Found {} {}.", board.manufacturer, board.product));
 
     // The daemon's own scan, so this card and the Devices page agree on
     // what is running. Dismissals on the Devices page don't apply here:
@@ -223,49 +244,39 @@ fn HardwareSupportStatusPanel(
 
     view! {
         <HardwareSupportFrame>
-            <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                <div class="min-w-0">
-                    <div class="flex items-center gap-2">
-                        <Icon icon=LuShieldCheck width="15px" height="15px" style="color: rgba(128, 255, 234, 0.72)" />
-                        <span class="text-sm text-fg-primary font-medium">"Windows SMBus Support"</span>
-                    </div>
-                    <div class="text-xs text-fg-tertiary mt-1">
-                        "PawnIO runtime and HypercolorSmBus broker for motherboard and memory RGB"
-                    </div>
-                    {board_summary.map(|summary| view! {
-                        <div class="text-caption text-accent-cyan/80 mt-1 font-mono truncate">
-                            {summary}
-                        </div>
-                    })}
-                    {move || conflict_warning.get().map(|warning| view! {
-                        <div class="flex items-center gap-1.5 text-caption mt-1.5 px-2 py-1 rounded \
-                                    border border-status-warning/24 bg-status-warning/8 text-status-warning">
-                            <Icon icon=LuTriangleAlert width="11px" height="11px" />
-                            <span>{warning}</span>
-                        </div>
-                    })}
-                </div>
+            <SettingRow
+                label="Motherboard and memory lighting"
+                description="Windows needs a small driver before Hypercolor can reach these lights."
+                policy=RowPolicy::local()
+                keywords="smbus pawnio ram dram support"
+            >
                 <button
-                    class="px-3 py-1.5 rounded-lg text-xs font-medium transition-all shrink-0 disabled:cursor-not-allowed"
-                    style=move || if ready {
-                        "color: rgba(80, 250, 123, 0.75); background: rgba(80, 250, 123, 0.08); border: 1px solid rgba(80, 250, 123, 0.12)"
-                    } else if can_install && !installing.get() {
-                        "color: rgb(10, 12, 18); background: rgb(128, 255, 234); border: 1px solid rgba(128, 255, 234, 0.5); box-shadow: 0 0 12px rgba(128, 255, 234, 0.2)"
-                    } else {
-                        "color: rgba(139, 133, 160, 0.55); background: rgba(139, 133, 160, 0.08); border: 1px solid rgba(139, 133, 160, 0.12)"
-                    }
+                    type="button"
+                    class=if ready { SETTINGS_BUTTON } else { SETTINGS_BUTTON_ACCENT }
                     disabled=move || ready || !can_install || installing.get()
                     on:click=move |_| on_install.run(())
                 >
-                    {move || if installing.get() { "Installing" } else { install_label }}
+                    {ready.then(|| view! { <Icon icon=LuCheck width="12px" height="12px" /> })}
+                    {move || if installing.get() { "Installing…" } else { install_label }}
                 </button>
-            </div>
-            <div class="flex flex-wrap gap-2 pt-3">
-                <SupportPill label="Runtime" ready=status.pawnio_runtime_installed />
-                <SupportPill label="Broker" ready=status.smbus_service.installed />
-                <SupportPill label="Running" ready=service_running />
-                <SupportPill label="Payload" ready=payload_ready />
-            </div>
+            </SettingRow>
+            {board_summary.map(|summary| view! {
+                <p class="text-xs text-fg-secondary">{summary}</p>
+            })}
+            {move || conflict_warning.get().map(|warning| view! {
+                <p class="mt-1.5 flex items-center gap-1.5 text-xs text-status-warning">
+                    <Icon icon=LuTriangleAlert width="12px" height="12px" />
+                    <span>{warning}</span>
+                </p>
+            })}
+            <AdvancedDisclosure label="Details">
+                <div class="grid grid-cols-1 gap-x-8 pb-1 text-xs @md:grid-cols-2">
+                    <SupportFact label="PawnIO driver" ready=status.pawnio_runtime_installed />
+                    <SupportFact label="SMBus service installed" ready=status.smbus_service.installed />
+                    <SupportFact label="SMBus service running" ready=service_running />
+                    <SupportFact label="Installer included" ready=payload_ready />
+                </div>
+            </AdvancedDisclosure>
         </HardwareSupportFrame>
     }
 }
@@ -273,29 +284,19 @@ fn HardwareSupportStatusPanel(
 #[component]
 fn HardwareSupportFrame(children: Children) -> impl IntoView {
     view! {
-        <div
-            class="mb-4 rounded-lg px-3 py-3"
-            style="background: rgba(128, 255, 234, 0.035); border: 1px solid rgba(128, 255, 234, 0.08)"
-        >
+        <div class="my-2 rounded-lg border border-edge-subtle bg-surface-raised px-3 py-1">
             {children()}
         </div>
     }
 }
 
 #[component]
-fn SupportPill(label: &'static str, ready: bool) -> impl IntoView {
+fn SupportFact(label: &'static str, ready: bool) -> impl IntoView {
     view! {
-        <span
-            class="inline-flex items-center gap-1.5 rounded px-2 py-1 text-caption font-mono uppercase tracking-wide"
-            style=if ready {
-                "color: rgba(80, 250, 123, 0.78); background: rgba(80, 250, 123, 0.08); border: 1px solid rgba(80, 250, 123, 0.12)"
-            } else {
-                "color: rgba(241, 250, 140, 0.72); background: rgba(241, 250, 140, 0.07); border: 1px solid rgba(241, 250, 140, 0.12)"
-            }
-        >
-            <Icon icon=if ready { LuCheck } else { LuTriangleAlert } width="11px" height="11px" />
-            {label}
-        </span>
+        <div class="flex items-center justify-between gap-4 py-1">
+            <span class="text-fg-secondary">{label}</span>
+            <span class="text-fg-primary">{if ready { "Yes" } else { "No" }}</span>
+        </div>
     }
 }
 
@@ -305,65 +306,93 @@ fn DiscoveryDriverRow(
     #[prop(into)] value: Signal<bool>,
     on_change: Callback<(String, serde_json::Value)>,
 ) -> impl IntoView {
-    let click_key = setting.key.clone();
-    let keydown_key = setting.key.clone();
-    let click_change = on_change;
-    let keydown_change = on_change;
+    let key = setting.key.clone();
+    let (label, facts) = driver_copy(&setting);
     view! {
-        <div class="setting-row py-3">
-            <div class="flex items-center justify-between gap-4">
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="text-sm text-fg-primary font-medium mr-1">{setting.label.clone()}</span>
-                        {setting.transport_labels.into_iter().map(|label| view! {
-                            <span class="text-caption font-mono uppercase tracking-wide px-1.5 py-0.5 rounded text-fg-tertiary bg-surface-overlay/60 border border-edge-subtle/50">
-                                {label}
-                            </span>
-                        }).collect_view()}
-                        {setting.supports_pairing.then(|| view! {
-                            <span class="text-caption font-mono uppercase tracking-wide px-1.5 py-0.5 rounded"
-                                style="color: rgba(128, 255, 234, 0.78); background: rgba(128, 255, 234, 0.07); border: 1px solid rgba(128, 255, 234, 0.12)">
-                                "Pairing"
-                            </span>
-                        })}
-                    </div>
-                    {setting.hint.map(|hint| view! {
-                        <div class="text-xs text-fg-tertiary mt-0.5">{hint}</div>
-                    })}
-                </div>
-                <button
-                    role="switch"
-                    aria-label=setting.label
-                    aria-checked=move || value.get().to_string()
-                    class="relative w-11 h-6 rounded-full transition-all duration-200 shrink-0 cursor-pointer"
-                    style=move || if value.get() {
-                        "background: rgba(225, 53, 255, 0.5); box-shadow: 0 0 10px rgba(225, 53, 255, 0.25)"
-                    } else {
-                        "background: rgba(139, 133, 160, 0.2)"
-                    }
-                    on:click=move |_| {
-                        click_change.run((click_key.clone(), serde_json::json!(!value.get_untracked())));
-                    }
-                    on:keydown=move |ev: web_sys::KeyboardEvent| {
-                        if matches!(ev.key().as_str(), " " | "Enter") {
-                            ev.prevent_default();
-                            keydown_change.run((
-                                keydown_key.clone(),
-                                serde_json::json!(!value.get_untracked()),
-                            ));
-                        }
-                    }
-                >
-                    <span
-                        class="absolute left-0.5 top-0.5 w-5 h-5 rounded-full shadow-sm transition-transform duration-200"
-                        style=move || if value.get() {
-                            "transform: translateX(22px); background: rgb(225, 53, 255)"
-                        } else {
-                            "transform: translateX(0); background: rgba(200, 200, 210, 0.6)"
-                        }
-                    />
-                </button>
+        <SettingBlock
+            keywords=format!("{label} {facts} {} {}", setting.id, setting.label)
+            class="flex items-start justify-between gap-4 py-2"
+        >
+            <div class="min-w-0">
+                <div class="text-sm text-fg-primary">{label.clone()}</div>
+                {(!facts.is_empty()).then(|| view! {
+                    <div class="text-xs text-fg-secondary">{facts}</div>
+                })}
             </div>
-        </div>
+            <Switch
+                label=label
+                checked=value
+                on_toggle=Callback::new(move |()| {
+                    on_change.run((key.clone(), serde_json::json!(!value.get_untracked())));
+                })
+            />
+        </SettingBlock>
+    }
+}
+
+/// What a row calls a driver, and the line under it. The daemon names its
+/// two local transports after the bus they use; people know them by what is
+/// plugged in.
+fn driver_copy(setting: &DiscoveryDriverSetting) -> (String, String) {
+    match setting.id.as_str() {
+        "usb" => {
+            return (
+                "USB devices".to_owned(),
+                "Keyboards, mice, fans, and lighting hubs".to_owned(),
+            );
+        }
+        "smbus" => {
+            return (
+                "Motherboard and memory".to_owned(),
+                "Lights built into the board and RAM".to_owned(),
+            );
+        }
+        _ => {}
+    }
+    let facts = setting
+        .transport_labels
+        .iter()
+        .filter(|transport| !setting.label.contains(transport.as_str()))
+        .map(String::as_str)
+        .chain(setting.supports_pairing.then_some("needs pairing"))
+        .chain(setting.hint)
+        .collect::<Vec<_>>()
+        .join(", ");
+    (setting.label.clone(), facts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setting(id: &str, label: &str, transports: &[&str]) -> DiscoveryDriverSetting {
+        DiscoveryDriverSetting {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            key: format!("drivers.{id}.enabled"),
+            enabled: true,
+            transport_labels: transports.iter().map(|&label| label.to_owned()).collect(),
+            supports_pairing: false,
+            hint: None,
+        }
+    }
+
+    #[test]
+    fn local_transports_are_named_for_what_is_plugged_in() {
+        for (id, label) in [("usb", "USB Transport"), ("smbus", "SMBus Transport")] {
+            let (name, facts) = driver_copy(&setting(id, label, &["USB"]));
+            assert!(!name.contains("Transport"), "{name}");
+            assert!(!facts.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_driver_s_line_never_repeats_its_name() {
+        let (_, facts) = driver_copy(&setting("adalight", "Adalight Serial", &["Serial"]));
+        assert_eq!(facts, "");
+
+        let mut hue = setting("hue", "Philips Hue", &["Network"]);
+        hue.supports_pairing = true;
+        assert_eq!(driver_copy(&hue).1, "Network, needs pairing");
     }
 }

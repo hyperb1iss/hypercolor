@@ -998,7 +998,18 @@ input[type="range"].slider-silk::-moz-range-track {
 }
 
 .setting-row + .setting-row {
-    border-top: 1px solid oklch(1 0 0 / 0.04);
+    border-top: 1px solid var(--border-subtle);
+}
+
+/* A settings search. Rows and blocks mark themselves when they match; here
+   everything else steps aside: other rows, notes between them, and any card
+   with nothing left in it. */
+[data-searching] .settings-card:not(:has([data-match])),
+[data-searching]
+    :is(.settings-card, .setting-group)
+    > :not(.setting-title, [data-match], :has([data-match])),
+[data-searching]:has([data-match]) .settings-no-match {
+    display: none;
 }
 
 /* ── Ambient Glow Utilities ─────────────────────────────────────────────── */

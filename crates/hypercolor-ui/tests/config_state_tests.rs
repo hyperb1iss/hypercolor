@@ -220,7 +220,7 @@ fn capture_setting_refused_for_want_of_a_credential_says_where_to_change_it() {
     assert!(is_capture_credential_refusal("audio.device", &error));
     assert_eq!(
         config_write_failure_message("audio.device", ConfigWrite::Change, &error, false),
-        "Audio device wasn't changed. Capture settings can only be changed from the Hypercolor app."
+        "Audio source wasn't changed. Capture settings can only be changed from the Hypercolor app."
     );
 }
 
@@ -254,7 +254,7 @@ fn a_dev_build_adds_how_a_dev_stack_unlocks_capture_settings() {
     );
 
     let message = config_write_failure_message("audio.device", ConfigWrite::Change, &error, true);
-    assert!(message.starts_with("Audio device wasn't changed. Capture settings can only"));
+    assert!(message.starts_with("Audio source wasn't changed. Capture settings can only"));
     assert!(message.ends_with("open the protected controls link that just dev prints."));
 }
 
@@ -264,7 +264,7 @@ fn other_refusals_carry_the_daemon_s_message() {
     assert!(!is_capture_credential_refusal("audio.fft_size", &invalid));
     assert_eq!(
         config_write_failure_message("audio.fft_size", ConfigWrite::Change, &invalid, false),
-        "Audio fft size wasn't changed: fft_size must be a power of two"
+        "Pitch detail wasn't changed: fft_size must be a power of two"
     );
 
     // A 403 on a key that needs no capture credential is some other
@@ -273,7 +273,7 @@ fn other_refusals_carry_the_daemon_s_message() {
     assert!(!is_capture_credential_refusal("daemon.port", &read_only));
     assert_eq!(
         config_write_failure_message("daemon.port", ConfigWrite::Change, &read_only, true),
-        "Daemon port wasn't changed: This API key is read-only"
+        "Port wasn't changed: This API key is read-only"
     );
 
     // A capture key turned down for a different reason is not a
@@ -281,7 +281,7 @@ fn other_refusals_carry_the_daemon_s_message() {
     let conflict = refusal(409, "conflict", "Capture is busy");
     assert_eq!(
         config_write_failure_message("capture.source", ConfigWrite::Change, &conflict, false),
-        "Capture source wasn't changed: Capture is busy"
+        "Captured monitor wasn't changed: Capture is busy"
     );
 }
 
@@ -290,7 +290,7 @@ fn a_write_that_never_reached_the_daemon_says_so() {
     let offline = ApiError::Network("Failed to fetch".to_owned());
     assert_eq!(
         config_write_failure_message("audio.device", ConfigWrite::Change, &offline, false),
-        "Audio device wasn't changed: Network error: Failed to fetch"
+        "Audio source wasn't changed: Network error: Failed to fetch"
     );
 }
 
@@ -300,18 +300,31 @@ fn setting_labels_read_as_names_not_keys() {
     assert_eq!(config_setting_label("input.keyboard"), "Keyboard input");
     assert_eq!(
         config_setting_label("capture"),
-        "The Screen Capture section"
+        "The Screen capture section"
     );
-    assert_eq!(config_setting_label("capture.capture_fps"), "Capture fps");
     assert_eq!(
-        config_setting_label("daemon.target_fps"),
-        "Daemon target fps"
+        config_setting_label("capture.capture_fps"),
+        "Screen updates"
     );
+    assert_eq!(config_setting_label("daemon.target_fps"), "Frame rate");
+    assert_eq!(
+        config_setting_label("session.enabled"),
+        "React to sleep and lock"
+    );
+}
+
+/// Extensions bring keys of their own, and some core keys have no row.
+#[test]
+fn a_key_no_row_names_reads_as_its_words() {
     assert_eq!(
         config_setting_label("drivers.wled.known_ips"),
         "Drivers known ips"
     );
     assert_eq!(config_setting_label("mcp"), "Mcp");
+    assert_eq!(
+        config_setting_label("capture.capture_method"),
+        "Capture method"
+    );
 }
 
 #[test]
@@ -421,7 +434,7 @@ fn a_read_only_key_refusal_on_a_capture_key_keeps_the_daemon_s_message() {
     for dev_build in [false, true] {
         assert_eq!(
             config_write_failure_message("audio.device", ConfigWrite::Change, &error, dev_build),
-            "Audio device wasn't changed: Read-only API key cannot perform write operations"
+            "Audio source wasn't changed: Read-only API key cannot perform write operations"
         );
     }
 }

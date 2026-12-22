@@ -548,6 +548,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
     provide_context(crate::extensions::UiChromeFlags::default());
 
     let (config, set_config) = signal(None::<hypercolor_types::config::HypercolorConfig>);
+    let (config_error, set_config_error) = signal(None::<String>);
     let (api_key_required, set_api_key_required) = signal(false);
     let (preview_presenter, set_preview_presenter) = signal(PreviewPresenterTelemetry::default());
     let (live_canvas_analysis, set_live_canvas_analysis) = signal(None::<CanvasFrameAnalysis>);
@@ -563,6 +564,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
     provide_context(ConfigContext {
         config,
         set_config,
+        load_error: config_error.into(),
         refresh: Callback::new(move |()| {
             config_reload.update(|generation| *generation = generation.wrapping_add(1));
         }),
@@ -594,6 +596,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
         match result {
             Ok(fresh) => {
                 set_api_key_required.set(false);
+                set_config_error.set(None);
                 if loaded.get_value() == Some(request.0) {
                     // Keep edits made during the fetch and skip our own save echoes.
                     set_config.maybe_update(|cfg| {
@@ -624,6 +627,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
                 leptos::logging::warn!(
                     "Config fetch failed (retries on the next socket open): {error}"
                 );
+                set_config_error.set(Some(error.plain_message()));
             }
         }
     });

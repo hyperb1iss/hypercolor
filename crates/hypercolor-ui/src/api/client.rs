@@ -223,6 +223,26 @@ impl ApiError {
         }
     }
 
+    /// The failure in words for a person: the daemon's own sentence, or a
+    /// plain one when it never got to say any. `Display` keeps the status
+    /// code and transport terms for logs.
+    #[must_use]
+    pub fn plain_message(&self) -> String {
+        match self {
+            Self::Http {
+                message: Some(message),
+                ..
+            } => message.clone(),
+            Self::Http { status, .. } => {
+                format!("Hypercolor answered with an error (HTTP {status}).")
+            }
+            Self::Network(_) => "Hypercolor didn't answer. Make sure it's running.".to_owned(),
+            Self::Parse(_) | Self::Serialize(_) => {
+                "Hypercolor and this page don't understand each other. Reload the page.".to_owned()
+            }
+        }
+    }
+
     /// The daemon's stable `snake_case` error code, when the failure came
     /// back as the canonical error envelope.
     #[must_use]

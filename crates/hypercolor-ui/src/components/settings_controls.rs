@@ -1,103 +1,276 @@
 //! Reusable setting control components for the Settings page.
+//!
+//! Every row lays itself out from the width of its card, not the window:
+//! the label and its control share a line when the card has room and stack
+//! when it doesn't. Every row also answers the page's search on its own, so
+//! a setting is findable wherever it sits, Advanced included.
 
 use hypercolor_leptos_ext::events::{Change, Input};
+use leptos::context::Provider;
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
-use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::silk_select::SilkSelect;
 use crate::config_state::{ConfigSchemaContext, protected_write_locked};
 use crate::icons::*;
 
-// ── Section Header ─────────────────────────────────────────────────────────
+/// A quiet action inside a settings card.
+pub const SETTINGS_BUTTON: &str = "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-edge-default bg-surface-raised px-2.5 py-1.5 text-xs font-medium text-fg-primary transition-colors hover:bg-surface-hover glow-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-[44px]";
 
-/// Large section header used between settings groups. Uses the canonical
-/// `Section` size from the shared label system with a purple icon accent.
+/// The action a card is asking for.
+pub const SETTINGS_BUTTON_ACCENT: &str = "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-accent-muted bg-accent-subtle px-2.5 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent-muted glow-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-[44px]";
+
+const FIELD: &str = "rounded-lg border border-edge-default bg-surface-raised text-sm text-fg-primary placeholder-fg-tertiary focus:outline-none focus:border-accent disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-[44px]";
+
+const ICON_BUTTON: &str = "flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface-hover hover:text-fg-primary glow-ring disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:w-11";
+
+// ── Search ─────────────────────────────────────────────────────────────────
+
+/// What the page's search box holds. Rows outside a page that provides it
+/// always match.
+#[derive(Clone, Copy)]
+pub struct SettingsSearch(pub Signal<String>);
+
+/// The title of the section a row sits in, so searching for a section finds
+/// everything inside it.
+#[derive(Clone, Copy)]
+struct SectionTitle(&'static str);
+
+/// Whether every word of `query` appears in `text`, ignoring case. The
+/// dots and underscores of a config key count as spaces, so a setting is
+/// still found by the technical name it has in the config file.
+#[must_use]
+pub fn setting_matches(query: &str, text: &str) -> bool {
+    let words = |text: &str| text.to_lowercase().replace(['.', '_'], " ");
+    let text = words(text);
+    words(query)
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
+
+fn search_match(words: String) -> Signal<bool> {
+    let Some(SettingsSearch(query)) = use_context::<SettingsSearch>() else {
+        return Signal::stored(true);
+    };
+    let section = use_context::<SectionTitle>().map_or("", |title| title.0);
+    let words = format!("{section} {words}");
+    Memo::new(move |_| query.with(|query| setting_matches(query, &words))).into()
+}
+
+fn searching() -> Signal<bool> {
+    use_context::<SettingsSearch>().map_or_else(
+        || Signal::stored(false),
+        |SettingsSearch(query)| {
+            Memo::new(move |_| query.with(|query| !query.trim().is_empty())).into()
+        },
+    )
+}
+
+/// Content that isn't a row but should still be found by a search:
+/// `keywords` are the words people would type to get to it.
 #[component]
-pub fn SectionHeader(title: &'static str, icon: icondata_core::Icon) -> impl IntoView {
+pub fn SettingBlock(
+    #[prop(into)] keywords: String,
+    #[prop(optional)] class: &'static str,
+    children: Children,
+) -> impl IntoView {
+    let matched = search_match(keywords);
     view! {
-        <div class="flex items-center gap-2.5 mb-5">
-            <Icon icon=icon width="16px" height="16px" style="color: rgba(225, 53, 255, 0.6)" />
-            <h2 class=label_class(LabelSize::Section, LabelTone::Default)>{title}</h2>
+        <div class=class data-match=move || matched.get().then_some("")>
+            {children()}
         </div>
     }
 }
 
-// ── Row Marks ──────────────────────────────────────────────────────────────
+// ── Section ────────────────────────────────────────────────────────────────
 
-/// The marks beside a control's label, derived from the daemon's config
-/// key registry, and whether the row is locked.
+/// A section's title line.
+#[component]
+pub fn SectionHeader(title: &'static str, icon: icondata_core::Icon) -> impl IntoView {
+    view! {
+        <div class="setting-title mb-2 flex items-center gap-2.5">
+            <span class="text-accent">
+                <Icon icon=icon width="16px" height="16px" />
+            </span>
+            <h2 class="text-base font-semibold text-fg-primary">{title}</h2>
+        </div>
+    }
+}
+
+/// One settings card: the scroll and deep-link target `section-{id}`, its
+/// title, and its rows.
+#[component]
+pub fn SettingsSection(
+    id: &'static str,
+    title: &'static str,
+    icon: icondata_core::Icon,
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <section
+            id=format!("section-{id}")
+            class="settings-card @container pt-5 pb-3 focus:outline-none"
+        >
+            <SectionHeader title=title icon=icon />
+            <Provider value=SectionTitle(title)>{children()}</Provider>
+        </section>
+    }
+}
+
+// ── Rows ───────────────────────────────────────────────────────────────────
+
+/// What the daemon says about writing a key: whether a change waits for a
+/// restart, and whether this session may change it at all.
 ///
-/// A key that only applies at the next daemon start gets the restart
-/// badge. A capture key this session has no credential to write gets a
-/// lock, and the row goes inert, so nobody is offered a change the
-/// daemon would turn down.
-///
-/// `policy_key` names the real key to ask about when the control's own
-/// key is a UI-local composite that fans out to several real ones. No
-/// mark renders until the schema arrives, so the row states what the
+/// Both stay false until the schema arrives, so a row states what the
 /// daemon reports rather than what the UI guesses.
-fn row_marks_for(policy_key: Option<String>, key: &str) -> (impl IntoView + use<>, Signal<bool>) {
-    let key = policy_key.unwrap_or_else(|| key.to_owned());
-    let schema = use_context::<ConfigSchemaContext>();
-    let locked = protected_write_locked(&key);
-    let restart = move || {
-        schema
-            .filter(|schema| schema.requires_restart(&key))
-            .map(|_| restart_badge())
+#[derive(Clone, Copy)]
+pub struct RowPolicy {
+    restart: Signal<bool>,
+    pub locked: Signal<bool>,
+}
+
+impl RowPolicy {
+    #[must_use]
+    pub fn for_key(key: &str) -> Self {
+        let schema = use_context::<ConfigSchemaContext>();
+        let locked = protected_write_locked(key);
+        let key = key.to_owned();
+        Self {
+            restart: Signal::derive(move || {
+                schema.is_some_and(|schema| schema.requires_restart(&key))
+            }),
+            locked,
+        }
+    }
+
+    /// A setting this browser or app owns, with no daemon key behind it.
+    #[must_use]
+    pub fn local() -> Self {
+        Self {
+            restart: Signal::stored(false),
+            locked: Signal::stored(false),
+        }
+    }
+}
+
+/// A label, one line about it, and a control.
+#[component]
+pub fn SettingRow(
+    #[prop(into)] label: String,
+    #[prop(into)] description: String,
+    policy: RowPolicy,
+    /// Words a search finds this row by, beyond the ones it shows.
+    #[prop(into, optional)]
+    keywords: String,
+    /// Keep a small control on the label's line at every width.
+    #[prop(default = false)]
+    beside: bool,
+    children: Children,
+) -> impl IntoView {
+    let matched = search_match(format!("{label} {description} {keywords}"));
+    let layout = if beside {
+        "items-start justify-between"
+    } else {
+        "flex-col @md:flex-row @md:items-start @md:justify-between"
     };
-    let lock = move || locked.get().then(lock_mark);
-    ((restart, lock), locked)
+    view! {
+        <div
+            class=format!("setting-row flex gap-x-6 gap-y-2.5 py-3 {layout}")
+            data-match=move || matched.get().then_some("")
+        >
+            <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span class="text-sm font-medium text-fg-primary">{label}</span>
+                    {move || policy.restart.get().then(restart_mark)}
+                    {move || policy.locked.get().then(lock_mark)}
+                </div>
+                <p class="mt-0.5 text-xs leading-relaxed text-fg-secondary">{description}</p>
+            </div>
+            {children()}
+        </div>
+    }
 }
 
 fn lock_mark() -> impl IntoView {
     view! {
         <span
-            class="inline-flex items-center"
+            class="inline-flex items-center text-fg-tertiary"
             title="Locked in this browser. Change it from the Hypercolor app."
         >
-            <Icon icon=LuLock width="11px" height="11px" style="color: rgba(139, 133, 160, 0.85)" />
+            <Icon icon=LuLock width="12px" height="12px" />
         </span>
     }
 }
 
-/// One line above a section's locked rows saying why they are locked.
-/// Renders only while this session cannot write capture settings.
+fn restart_mark() -> impl IntoView {
+    view! {
+        <span
+            class="rounded bg-surface-hover px-1.5 py-0.5 text-micro text-fg-secondary"
+            title="Takes effect the next time Hypercolor starts."
+        >
+            "needs restart"
+        </span>
+    }
+}
+
+/// Why some rows on the page carry a lock, said once. Renders only while
+/// this session cannot write capture settings.
 #[component]
-pub fn CaptureLockNotice(
-    /// What is locked, as the start of a sentence: "Screen capture settings".
-    subject: &'static str,
-) -> impl IntoView {
+pub fn CaptureLockNotice() -> impl IntoView {
     let locked = crate::config_state::capture_settings_locked();
     view! {
         <Show when=move || locked.get()>
             <div
-                class="flex items-start gap-2 rounded-lg border border-edge-subtle bg-surface-overlay/40 px-3 py-2 mb-2 text-xs text-fg-secondary"
+                class="flex items-start gap-2.5 rounded-lg border border-edge-subtle bg-surface-overlay px-4 py-3 text-xs leading-relaxed text-fg-secondary"
                 role="note"
             >
-                <span class="mt-px shrink-0">
-                    <Icon icon=LuLock width="12px" height="12px" style="color: rgba(225, 53, 255, 0.6)" />
+                <span class="mt-0.5 shrink-0 text-fg-tertiary">
+                    <Icon icon=LuLock width="13px" height="13px" />
                 </span>
                 <span>
-                    {crate::config_state::capture_lock_notice(subject, false)}
+                    {crate::config_state::capture_lock_notice(
+                        "Audio, screen, and keyboard and mouse settings",
+                        cfg!(debug_assertions),
+                    )}
                 </span>
             </div>
         </Show>
     }
 }
 
-fn restart_badge() -> impl IntoView {
+// ── Switch ─────────────────────────────────────────────────────────────────
+
+#[component]
+pub fn Switch(
+    /// The switch's accessible name.
+    #[prop(into)]
+    label: String,
+    #[prop(into)] checked: Signal<bool>,
+    #[prop(into, default = Signal::stored(false))] disabled: Signal<bool>,
+    on_toggle: Callback<()>,
+) -> impl IntoView {
     view! {
-        <span
-            class="text-micro font-mono px-1.5 py-0.5 rounded"
-            style="color: rgba(241, 250, 140, 0.7); background: rgba(241, 250, 140, 0.08)"
+        <button
+            type="button"
+            role="switch"
+            aria-label=label
+            aria-checked=move || checked.get().to_string()
+            disabled=move || disabled.get()
+            class="relative touch-hit-y mt-0.5 h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 glow-ring disabled:cursor-not-allowed disabled:opacity-60"
+            class=("bg-accent/50", move || checked.get())
+            class=("bg-surface-active", move || !checked.get())
+            on:click=move |_| on_toggle.run(())
         >
-            "restart"
-        </span>
+            <span
+                class="absolute left-0.5 top-0.5 h-5 w-5 rounded-full transition-[translate,background-color] duration-200"
+                class=("translate-x-5", move || checked.get())
+                class=("bg-accent", move || checked.get())
+                class=("bg-fg-tertiary", move || !checked.get())
+            />
+        </button>
     }
 }
-
-// ── Setting Toggle ─────────────────────────────────────────────────────────
 
 #[component]
 pub fn SettingToggle(
@@ -106,49 +279,29 @@ pub fn SettingToggle(
     #[prop(into)] key: String,
     #[prop(into)] value: Signal<bool>,
     on_change: Callback<(String, serde_json::Value)>,
-    #[prop(into, optional)] policy_key: Option<String>,
 ) -> impl IntoView {
-    let (badge, locked) = row_marks_for(policy_key, &key);
-    let key_owned = key;
+    let policy = RowPolicy::for_key(&key);
     view! {
-        <div class="flex items-start justify-between gap-4 py-3 setting-row"
+        <SettingRow
+            label=label.clone()
+            description=description
+            policy=policy
+            keywords=key.clone()
+            beside=true
         >
-            <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2">
-                    <span class="text-sm text-fg-primary font-medium">{label.clone()}</span>
-                    {badge}
-                </div>
-                <div class="text-xs text-fg-secondary mt-0.5">{description}</div>
-            </div>
-            <button
-                role="switch"
-                disabled=locked
-                aria-label=label
-                aria-checked=move || value.get().to_string()
-                class="relative touch-hit-y w-11 h-6 rounded-full transition-all duration-200 shrink-0 mt-0.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
-                style=move || if value.get() {
-                    "background: rgba(225, 53, 255, 0.5); box-shadow: 0 0 10px rgba(225, 53, 255, 0.25)"
-                } else {
-                    "background: rgba(139, 133, 160, 0.2)"
-                }
-                on:click=move |_| {
-                    on_change.run((key_owned.clone(), serde_json::json!(!value.get())));
-                }
-            >
-                <span
-                    class="absolute left-0.5 top-0.5 w-5 h-5 rounded-full shadow-sm transition-transform duration-200"
-                    style=move || if value.get() {
-                        "transform: translateX(22px); background: rgb(225, 53, 255)"
-                    } else {
-                        "transform: translateX(0); background: rgba(200, 200, 210, 0.6)"
-                    }
-                />
-            </button>
-        </div>
+            <Switch
+                label=label
+                checked=value
+                disabled=policy.locked
+                on_toggle=Callback::new(move |()| {
+                    on_change.run((key.clone(), serde_json::json!(!value.get_untracked())));
+                })
+            />
+        </SettingRow>
     }
 }
 
-// ── Setting Slider ─────────────────────────────────────────────────────────
+// ── Slider ─────────────────────────────────────────────────────────────────
 
 #[component]
 pub fn SettingSlider(
@@ -160,134 +313,103 @@ pub fn SettingSlider(
     min: f64,
     max: f64,
     step: f64,
-    #[prop(into, optional)] policy_key: Option<String>,
     #[prop(default = 2)] decimals: usize,
+    /// Read a fraction out as a percentage.
+    #[prop(default = false)]
+    percent: bool,
     #[prop(default = false)] integer: bool,
 ) -> impl IntoView {
-    let (badge, locked) = row_marks_for(policy_key, key);
-    let key_owned = key.to_string();
-    let fmt = move || {
-        let v = value.get();
-        if decimals == 0 {
-            format!("{v:.0}")
+    let policy = RowPolicy::for_key(key);
+    // The readout follows the thumb; the write waits for the release.
+    let dragging = RwSignal::new(None::<f64>);
+    let shown = move || dragging.get().unwrap_or_else(|| value.get());
+    let readout = move || {
+        let value = shown();
+        if percent {
+            format!("{:.0}%", value * 100.0)
         } else {
-            format!("{v:.prec$}", prec = decimals)
+            format!("{value:.decimals$}")
         }
     };
     view! {
-        // Phones stack label over a full-width slider (same shape as the
-        // select row below); the desktop keeps the label|control split.
-        <div class="flex flex-col gap-2 py-3 setting-row md:flex-row md:items-start md:justify-between md:gap-4"
-            inert=move || locked.get()
-        >
-            <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2">
-                    <span class="text-sm text-fg-primary font-medium">{label}</span>
-                    {badge}
-                </div>
-                <div class="text-xs text-fg-secondary mt-0.5">{description}</div>
-            </div>
-            <div class="flex items-center gap-3 shrink-0 max-md:shrink max-md:w-full">
+        <SettingRow label=label description=description policy=policy keywords=key>
+            <div class="flex w-full items-center gap-3 @md:mt-0.5 @md:w-52 @md:shrink-0">
                 <input
                     type="range"
                     aria-label=label
-                    class="w-28 h-1 rounded-full appearance-none cursor-pointer max-md:w-full max-md:flex-1 max-md:h-1.5"
-                    style="accent-color: rgb(225, 53, 255); background: rgba(139, 133, 160, 0.15)"
-                    prop:value=move || value.get().to_string()
+                    aria-valuetext=readout
+                    class="h-6 min-w-0 flex-1 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                    disabled=move || policy.locked.get()
+                    prop:value=move || shown().to_string()
                     min=min.to_string()
                     max=max.to_string()
                     step=step.to_string()
+                    on:input=move |ev| {
+                        dragging.set(Input::from_event(ev).value::<f64>());
+                    }
                     on:change=move |ev| {
-                        let event = Change::from_event(ev);
-                        if let Some(val) = event.value::<f64>() {
-                            let json_val = if integer {
-                                serde_json::json!(val as i64)
+                        if let Some(picked) = Change::from_event(ev).value::<f64>() {
+                            let json = if integer {
+                                serde_json::json!(picked as i64)
                             } else {
-                                serde_json::json!(val)
+                                serde_json::json!(picked)
                             };
-                            on_change.run((key_owned.clone(), json_val));
+                            on_change.run((key.to_owned(), json));
                         }
+                        dragging.set(None);
                     }
                 />
-                <span class="text-xs font-mono text-fg-tertiary tabular-nums w-12 text-right">
-                    {fmt}
+                <span class="w-11 shrink-0 text-right font-mono text-xs tabular-nums text-fg-secondary">
+                    {readout}
                 </span>
             </div>
-        </div>
+        </SettingRow>
     }
 }
 
-// ── Setting Segmented ──────────────────────────────────────────────────────
+// ── Segmented ──────────────────────────────────────────────────────────────
 
-/// A segmented-button picker for discrete presets. Values are strings so it can
-/// back either textual or numeric keys (numeric values should be stringified in
-/// the `options` slot and the caller should set `numeric=true`).
+/// A short list of choices, all visible at once.
 #[component]
-pub fn SettingSegmented(
+pub fn Segmented(
     label: &'static str,
-    description: &'static str,
-    key: &'static str,
     #[prop(into)] value: Signal<String>,
-    #[prop(into)] options: Signal<Vec<(String, String)>>,
-    on_change: Callback<(String, serde_json::Value)>,
-    #[prop(into, optional)] policy_key: Option<String>,
-    #[prop(default = false)] numeric: bool,
+    options: Vec<(&'static str, &'static str)>,
+    #[prop(into, default = Signal::stored(false))] disabled: Signal<bool>,
+    on_pick: Callback<&'static str>,
 ) -> impl IntoView {
-    let (badge, locked) = row_marks_for(policy_key, key);
-    let key_owned = key.to_string();
     view! {
-        <div class="flex items-start justify-between gap-4 py-3 setting-row max-lg:flex-col max-lg:gap-2"
-            inert=move || locked.get()
+        <div
+            role="group"
+            aria-label=label
+            class="flex max-w-full shrink-0 flex-wrap gap-0.5 self-start rounded-lg border border-edge-subtle bg-surface-raised p-0.5"
         >
-            <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2">
-                    <span class="text-sm text-fg-primary font-medium">{label}</span>
-                    {badge}
-                </div>
-                <div class="text-xs text-fg-secondary mt-0.5">{description}</div>
-            </div>
-            <div
-                role="group" aria-label=label
-                class="flex flex-wrap items-center gap-0.5 p-0.5 rounded-lg"
-                style="background: rgba(139, 133, 160, 0.08); border: 1px solid rgba(139, 133, 160, 0.12)"
-            >
-                {move || {
-                    let current = value.get();
-                    options.get().into_iter().map(|(val, label)| {
-                        let is_selected = current == val;
-                        let key_click = key_owned.clone();
-                        let val_click = val.clone();
-                        view! {
-                            <button
-                                aria-pressed=is_selected.to_string()
-                                class="px-2.5 py-1 text-xs font-mono rounded-md transition-all duration-150 cursor-pointer tabular-nums"
-                                style=move || if is_selected {
-                                    "color: rgb(230, 237, 243); background: rgba(225, 53, 255, 0.18); box-shadow: 0 0 8px rgba(225, 53, 255, 0.15)"
-                                } else {
-                                    "color: rgba(139, 133, 160, 0.7); background: transparent"
-                                }
-                                on:click=move |_| {
-                                    let json_val = if numeric {
-                                        val_click.parse::<i64>()
-                                            .map(|n| serde_json::json!(n))
-                                            .unwrap_or_else(|_| serde_json::json!(val_click))
-                                    } else {
-                                        serde_json::json!(val_click)
-                                    };
-                                    on_change.run((key_click.clone(), json_val));
-                                }
-                            >
-                                {label}
-                            </button>
-                        }
-                    }).collect_view()
-                }}
-            </div>
+            {options
+                .into_iter()
+                .map(|(option, text)| {
+                    let selected = Memo::new(move |_| value.with(|value| value == option));
+                    view! {
+                        <button
+                            type="button"
+                            aria-pressed=move || selected.get().to_string()
+                            disabled=move || disabled.get()
+                            class="cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors duration-150 glow-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
+                            class=("bg-accent-muted", selected)
+                            class=("text-fg-primary", selected)
+                            class=("text-fg-secondary", move || !selected.get())
+                            class=("hover:text-fg-primary", move || !selected.get())
+                            on:click=move |_| on_pick.run(option)
+                        >
+                            {text}
+                        </button>
+                    }
+                })
+                .collect_view()}
         </div>
     }
 }
 
-// ── Setting Dropdown ───────────────────────────────────────────────────────
+// ── Dropdown ───────────────────────────────────────────────────────────────
 
 #[component]
 pub fn SettingDropdown(
@@ -299,46 +421,44 @@ pub fn SettingDropdown(
     on_change: Callback<(String, serde_json::Value)>,
     #[prop(into, optional)] placeholder: MaybeProp<String>,
     #[prop(into, optional)] disabled: MaybeProp<bool>,
-    #[prop(into, optional)] policy_key: Option<String>,
+    /// The key to ask the daemon about when `key` is a stand-in this page
+    /// fans out to several real ones.
+    #[prop(optional)]
+    policy_key: Option<&'static str>,
     #[prop(default = false)] numeric: bool,
 ) -> impl IntoView {
-    let (badge, locked) = row_marks_for(policy_key, key);
-    let key_owned = key.to_string();
+    let policy = RowPolicy::for_key(policy_key.unwrap_or(key));
     view! {
-        <div class="flex flex-col gap-3 py-3 setting-row lg:flex-row lg:items-start lg:justify-between"
-        >
-            <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2">
-                    <span class="text-sm text-fg-primary font-medium">{label}</span>
-                    {badge}
-                </div>
-                <div class="text-xs text-fg-secondary mt-0.5">{description}</div>
-            </div>
-            <div class="w-full lg:w-auto lg:min-w-[16rem] lg:max-w-[55%] lg:shrink-0">
+        <SettingRow label=label description=description policy=policy keywords=key>
+            <div class="w-full @md:w-60 @md:shrink-0">
                 <SilkSelect
                     value=value
                     options=options
                     aria_label=label
                     placeholder=placeholder
-                    disabled=Signal::derive(move || locked.get() || disabled.get().unwrap_or(false))
-                    on_change=Callback::new(move |str_val: String| {
-                        let json_val = if numeric {
-                            str_val.parse::<i64>()
-                                .map(|n| serde_json::json!(n))
-                                .unwrap_or_else(|_| serde_json::json!(str_val))
-                        } else {
-                            serde_json::json!(str_val)
-                        };
-                        on_change.run((key_owned.clone(), json_val));
+                    disabled=Signal::derive(move || {
+                        policy.locked.get() || disabled.get().unwrap_or(false)
                     })
-                    class="bg-surface-overlay/60 border border-edge-subtle px-3 py-1.5 text-sm text-fg-primary"
+                    on_change=Callback::new(move |picked: String| {
+                        let json = if numeric {
+                            picked
+                                .parse::<i64>()
+                                .map(|number| serde_json::json!(number))
+                                .unwrap_or_else(|_| serde_json::json!(picked))
+                        } else {
+                            serde_json::json!(picked)
+                        };
+                        on_change.run((key.to_owned(), json));
+                    })
+                    fit_options=true
+                    class="bg-surface-raised border border-edge-default px-3 py-1.5 text-sm text-fg-primary"
                 />
             </div>
-        </div>
+        </SettingRow>
     }
 }
 
-// ── Setting Text Input ─────────────────────────────────────────────────────
+// ── Text and numbers ───────────────────────────────────────────────────────
 
 #[component]
 pub fn SettingTextInput(
@@ -347,41 +467,27 @@ pub fn SettingTextInput(
     key: &'static str,
     #[prop(into)] value: Signal<String>,
     on_change: Callback<(String, serde_json::Value)>,
-    #[prop(into, optional)] policy_key: Option<String>,
     #[prop(default = "")] placeholder: &'static str,
 ) -> impl IntoView {
-    let (badge, locked) = row_marks_for(policy_key, key);
-    let key_owned = key.to_string();
+    let policy = RowPolicy::for_key(key);
     view! {
-        <div class="flex items-start justify-between gap-4 py-3 setting-row max-lg:flex-col max-lg:gap-2"
-            inert=move || locked.get()
-        >
-            <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2">
-                    <span class="text-sm text-fg-primary font-medium">{label}</span>
-                    {badge}
-                </div>
-                <div class="text-xs text-fg-secondary mt-0.5">{description}</div>
-            </div>
+        <SettingRow label=label description=description policy=policy keywords=key>
             <input
                 type="text"
                 aria-label=label
-                class="bg-surface-overlay/60 border border-edge-subtle rounded-lg px-3 py-1.5 text-sm text-fg-primary
-                       placeholder-fg-tertiary focus:outline-none focus:border-accent-muted shrink-0 w-48"
+                class=format!("{FIELD} w-full px-3 py-1.5 @md:w-60 @md:shrink-0")
+                disabled=move || policy.locked.get()
                 prop:value=move || value.get()
                 placeholder=placeholder
                 on:change=move |ev| {
-                    let event = Change::from_event(ev);
-                    if let Some(value) = event.value_string() {
-                        on_change.run((key_owned.clone(), serde_json::json!(value)));
+                    if let Some(value) = Change::from_event(ev).value_string() {
+                        on_change.run((key.to_owned(), serde_json::json!(value)));
                     }
                 }
             />
-        </div>
+        </SettingRow>
     }
 }
-
-// ── Setting Number Input ───────────────────────────────────────────────────
 
 #[component]
 pub fn SettingNumberInput(
@@ -393,81 +499,74 @@ pub fn SettingNumberInput(
     min: f64,
     max: f64,
     step: f64,
-    #[prop(into, optional)] policy_key: Option<String>,
+    /// What the number counts, shown after it.
+    #[prop(default = "")]
+    unit: &'static str,
     #[prop(default = true)] integer: bool,
 ) -> impl IntoView {
-    let (badge, locked) = row_marks_for(policy_key, key);
-    let key_owned = key.to_string();
-    let key_dec = key.to_string();
-    let key_inc = key.to_string();
-    let commit = move |v: f64| {
-        let clamped = v.clamp(min, max);
-        if integer {
-            serde_json::json!(clamped as i64)
+    let policy = RowPolicy::for_key(key);
+    let commit = move |next: f64| {
+        let next = next.clamp(min, max);
+        let json = if integer {
+            serde_json::json!(next as i64)
         } else {
-            serde_json::json!(clamped)
-        }
+            serde_json::json!(next)
+        };
+        on_change.run((key.to_owned(), json));
     };
     view! {
-        <div class="flex items-start justify-between gap-4 py-3 setting-row max-lg:flex-col max-lg:gap-2"
-            inert=move || locked.get()
-        >
-            <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2">
-                    <span class="text-sm text-fg-primary font-medium">{label}</span>
-                    {badge}
-                </div>
-                <div class="text-xs text-fg-secondary mt-0.5">{description}</div>
-            </div>
-            <div class="flex items-center gap-1 shrink-0">
+        <SettingRow label=label description=description policy=policy keywords=key>
+            <div class="flex shrink-0 items-center gap-1">
                 <button
+                    type="button"
                     aria-label=format!("Decrease {label}")
-                    class="w-7 h-7 rounded-md flex items-center justify-center text-fg-tertiary
-                           hover:text-fg-primary hover:bg-surface-hover/40 transition-colors"
-                    on:click=move |_| {
-                        let val = commit(value.get() - step);
-                        on_change.run((key_dec.clone(), val));
-                    }
+                    class=ICON_BUTTON
+                    disabled=move || { policy.locked.get() || value.get() <= min }
+                    on:click=move |_| commit(value.get_untracked() - step)
                 >
                     <Icon icon=LuMinus width="12px" height="12px" />
                 </button>
                 <input
                     type="number"
                     aria-label=label
-                    class="bg-surface-overlay/60 border border-edge-subtle rounded-lg px-2 py-1 text-sm text-fg-primary
-                           text-center font-mono tabular-nums w-20 focus:outline-none focus:border-accent-muted
-                           [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    class=format!(
+                        "{FIELD} w-20 px-2 py-1 text-center font-mono tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                    )
+                    disabled=move || policy.locked.get()
                     prop:value=move || {
-                        if integer { format!("{:.0}", value.get()) } else { format!("{}", value.get()) }
+                        if integer {
+                            format!("{:.0}", value.get())
+                        } else {
+                            value.get().to_string()
+                        }
                     }
                     min=min.to_string()
                     max=max.to_string()
                     step=step.to_string()
                     on:change=move |ev| {
-                        let event = Change::from_event(ev);
-                        if let Some(v) = event.value::<f64>() {
-                            let val = commit(v);
-                            on_change.run((key_owned.clone(), val));
+                        if let Some(typed) = Change::from_event(ev).value::<f64>() {
+                            commit(typed);
                         }
                     }
                 />
                 <button
+                    type="button"
                     aria-label=format!("Increase {label}")
-                    class="w-7 h-7 rounded-md flex items-center justify-center text-fg-tertiary
-                           hover:text-fg-primary hover:bg-surface-hover/40 transition-colors"
-                    on:click=move |_| {
-                        let val = commit(value.get() + step);
-                        on_change.run((key_inc.clone(), val));
-                    }
+                    class=ICON_BUTTON
+                    disabled=move || { policy.locked.get() || value.get() >= max }
+                    on:click=move |_| commit(value.get_untracked() + step)
                 >
                     <Icon icon=LuPlus width="12px" height="12px" />
                 </button>
+                {(!unit.is_empty()).then(|| view! {
+                    <span class="ml-1 text-xs text-fg-secondary">{unit}</span>
+                })}
             </div>
-        </div>
+        </SettingRow>
     }
 }
 
-// ── Setting Path List ──────────────────────────────────────────────────────
+// ── Folder list ────────────────────────────────────────────────────────────
 
 #[component]
 pub fn SettingPathList(
@@ -477,177 +576,181 @@ pub fn SettingPathList(
     #[prop(into)] paths: Signal<Vec<String>>,
     on_change: Callback<(String, serde_json::Value)>,
 ) -> impl IntoView {
-    let key_owned = key.to_string();
-    let key_add = key.to_string();
-    let key_add_btn = key.to_string();
-    let (new_path, set_new_path) = signal(String::new());
+    let policy = RowPolicy::for_key(key);
+    let new_path = RwSignal::new(String::new());
+    let add = move || {
+        let path = new_path.with_untracked(|path| path.trim().to_owned());
+        if path.is_empty() {
+            return;
+        }
+        let mut updated = paths.get_untracked();
+        updated.push(path);
+        on_change.run((key.to_owned(), serde_json::json!(updated)));
+        new_path.set(String::new());
+    };
 
     view! {
-        <div class="py-3 setting-row">
-            <div class="mb-3">
-                <div class="flex items-center gap-2">
-                    <span class="text-sm text-fg-primary font-medium">{label}</span>
-                </div>
-                <div class="text-xs text-fg-secondary mt-0.5">{description}</div>
-            </div>
-
-            // Current paths
-            <div class="space-y-1.5 mb-3">
+        <SettingRow label=label description=description policy=policy keywords=key>
+            <div class="w-full space-y-1.5 @md:w-72 @md:shrink-0">
                 {move || {
-                    let current_paths = paths.get();
-                    if current_paths.is_empty() {
-                        view! {
-                            <div class="text-xs text-fg-tertiary italic px-3 py-2">"No custom directories"</div>
-                        }.into_any()
-                    } else {
-                        let key_for_remove = key_owned.clone();
-                        current_paths.into_iter().enumerate().map(move |(i, path)| {
-                            let key_rm = key_for_remove.clone();
-                            view! {
-                                <div class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-overlay/30 group">
-                                    <Icon icon=LuFolder width="13px" height="13px" style="color: rgba(128, 255, 234, 0.5)" />
-                                    <span class="text-xs text-fg-secondary font-mono flex-1 truncate">{path.clone()}</span>
-                                    <button
-                                        aria-label=format!("Remove {path}")
-                                        class="touch-reveal touch-hit relative w-5 h-5 rounded flex items-center justify-center text-fg-tertiary
-                                               hover:text-status-error transition-colors opacity-0 group-hover:opacity-100"
-                                        on:click=move |_| {
-                                            let mut updated = paths.get();
-                                            if i < updated.len() {
-                                                updated.remove(i);
-                                                on_change.run((key_rm.clone(), serde_json::json!(updated)));
-                                            }
+                    paths
+                        .get()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, path)| view! {
+                            <div class="flex items-center gap-2 rounded-lg bg-surface-raised py-1 pl-3 pr-1">
+                                <span class="shrink-0 text-fg-tertiary">
+                                    <Icon icon=LuFolder width="13px" height="13px" />
+                                </span>
+                                <span
+                                    class="min-w-0 flex-1 truncate font-mono text-xs text-fg-secondary"
+                                    title=path.clone()
+                                >
+                                    {path.clone()}
+                                </span>
+                                <button
+                                    type="button"
+                                    aria-label=format!("Remove {path}")
+                                    class=ICON_BUTTON
+                                    disabled=move || policy.locked.get()
+                                    on:click=move |_| {
+                                        let mut updated = paths.get_untracked();
+                                        if index < updated.len() {
+                                            updated.remove(index);
+                                            on_change.run((key.to_owned(), serde_json::json!(updated)));
                                         }
-                                    >
-                                        <Icon icon=LuX width="12px" height="12px" />
-                                    </button>
-                                </div>
-                            }
-                        }).collect_view().into_any()
-                    }
+                                    }
+                                >
+                                    <Icon icon=LuX width="12px" height="12px" />
+                                </button>
+                            </div>
+                        })
+                        .collect_view()
                 }}
-            </div>
-
-            // Add new path
-            <div class="flex items-center gap-2">
-                <input
-                    type="text"
-                    aria-label=label
-                    class="min-w-0 flex-1 bg-surface-overlay/40 border border-edge-subtle rounded-lg px-3 py-1.5 text-xs text-fg-primary
-                           font-mono placeholder-fg-tertiary focus:outline-none focus:border-accent-muted"
-                    placeholder="Path to effects directory"
-                    prop:value=move || new_path.get()
-                    on:input=move |ev| {
-                        let event = Input::from_event(ev);
-                        if let Some(value) = event.value_string() {
-                            set_new_path.set(value);
-                        }
-                    }
-                    on:keydown=move |ev| {
-                        if ev.key() == "Enter" {
-                            let path = new_path.get().trim().to_string();
-                            if !path.is_empty() {
-                                let mut current = paths.get();
-                                current.push(path);
-                                on_change.run((key_add.clone(), serde_json::json!(current)));
-                                set_new_path.set(String::new());
+                <div class="flex items-center gap-2">
+                    <input
+                        type="text"
+                        aria-label=label
+                        class=format!("{FIELD} min-w-0 flex-1 px-3 py-1.5 font-mono text-xs")
+                        placeholder="Folder path"
+                        disabled=move || policy.locked.get()
+                        prop:value=move || new_path.get()
+                        on:input=move |ev| {
+                            if let Some(value) = Input::from_event(ev).value_string() {
+                                new_path.set(value);
                             }
                         }
-                    }
-                />
-                <button
-                    aria-label="Add effects directory"
-                    class="w-7 h-7 rounded-lg flex items-center justify-center border border-edge-subtle
-                           text-fg-tertiary hover:text-accent hover:border-accent-muted transition-colors"
-                    on:click=move |_| {
-                        let path = new_path.get().trim().to_string();
-                        if !path.is_empty() {
-                            let mut current = paths.get();
-                            current.push(path);
-                            on_change.run((key_add_btn.clone(), serde_json::json!(current)));
-                            set_new_path.set(String::new());
+                        on:keydown=move |ev| {
+                            if ev.key() == "Enter" {
+                                add();
+                            }
                         }
-                    }
-                >
-                    <Icon icon=LuPlus width="14px" height="14px" />
-                </button>
+                    />
+                    <button
+                        type="button"
+                        class=SETTINGS_BUTTON
+                        disabled=move || {
+                            policy.locked.get() || new_path.with(|path| path.trim().is_empty())
+                        }
+                        on:click=move |_| add()
+                    >
+                        "Add"
+                    </button>
+                </div>
             </div>
-        </div>
+        </SettingRow>
     }
 }
 
 // ── Section Reset ──────────────────────────────────────────────────────────
 
+/// Put a section back to its defaults, after a second press.
 #[component]
-pub fn SectionReset(section_label: &'static str, on_reset: Callback<()>) -> impl IntoView {
+pub fn SectionReset(
+    section_label: &'static str,
+    /// The key the reset writes, when the daemon may refuse it to this
+    /// session. Nothing is offered while it would.
+    #[prop(optional)]
+    policy_key: Option<&'static str>,
+    on_reset: Callback<()>,
+) -> impl IntoView {
     let (confirming, set_confirming) = signal(false);
+    let locked = policy_key.map_or_else(|| Signal::stored(false), protected_write_locked);
     view! {
-        <div class="pt-3 mt-1">
-            {move || if confirming.get() {
-                view! {
-                    <div class="flex items-center gap-3">
-                        <span class="text-xs text-fg-tertiary">
-                            {format!("Reset all {section_label} settings to defaults?")}
-                        </span>
+        <Show when=move || !locked.get()>
+            <div class="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2 pt-3">
+                <Show
+                    when=move || confirming.get()
+                    fallback=move || view! {
                         <button
-                            class="text-xs px-2.5 py-1 rounded-md font-medium transition-colors"
-                            style="color: rgb(255, 99, 99); background: rgba(255, 99, 99, 0.1)"
-                            on:click=move |_| {
-                                on_reset.run(());
-                                set_confirming.set(false);
-                            }
+                            type="button"
+                            class="relative touch-hit-y flex min-h-6 items-center gap-1.5 text-xs text-fg-secondary transition-colors hover:text-fg-primary glow-ring rounded-md"
+                            on:click=move |_| set_confirming.set(true)
                         >
-                            "Reset"
+                            <Icon icon=LuUndo2 width="12px" height="12px" />
+                            {format!("Reset {section_label} to defaults")}
                         </button>
-                        <button
-                            class="text-xs px-2.5 py-1 rounded-md text-fg-tertiary hover:text-fg-secondary transition-colors"
-                            on:click=move |_| set_confirming.set(false)
-                        >
-                            "Cancel"
-                        </button>
-                    </div>
-                }.into_any()
-            } else {
-                view! {
+                    }
+                >
+                    <span class="text-xs text-fg-primary">
+                        {format!("Reset everything under {section_label}?")}
+                    </span>
                     <button
-                        class="relative touch-hit-y flex items-center gap-1.5 text-xs text-fg-secondary hover:text-fg-primary transition-colors"
-                        on:click=move |_| set_confirming.set(true)
+                        type="button"
+                        class="inline-flex items-center rounded-md border border-status-error/40 px-2.5 py-1 text-xs font-medium text-status-error transition-colors hover:bg-status-error/10 glow-ring pointer-coarse:min-h-[44px]"
+                        on:click=move |_| {
+                            on_reset.run(());
+                            set_confirming.set(false);
+                        }
                     >
-                        <Icon icon=LuUndo2 width="11px" height="11px" />
-                        {format!("Reset {section_label} to defaults")}
+                        "Reset"
                     </button>
-                }.into_any()
-            }}
-        </div>
+                    <button
+                        type="button"
+                        class="rounded-md px-2.5 py-1 text-xs text-fg-secondary transition-colors hover:text-fg-primary glow-ring pointer-coarse:min-h-[44px]"
+                        on:click=move |_| set_confirming.set(false)
+                    >
+                        "Cancel"
+                    </button>
+                </Show>
+            </div>
+        </Show>
     }
 }
 
-// ── Advanced Disclosure ────────────────────────────────────────────────────
+// ── Disclosures ────────────────────────────────────────────────────────────
 
-/// Collapsed-by-default container for a section's tuning and plumbing
-/// knobs. The everyday controls above it stay the whole visible surface;
-/// opening this is a deliberate act, so the settings page reads as a
-/// product, not a config editor. State is per-mount and intentionally
-/// not persisted — advanced starts closed every visit.
+/// Collapsed container for what most people never need: a section's tuning,
+/// or the technical details behind a plain sentence.
+///
+/// It starts closed every visit, and a search opens it, so a match inside
+/// is never hidden behind it.
 #[component]
-pub fn AdvancedDisclosure(children: Children) -> impl IntoView {
-    let (open, set_open) = signal(false);
+pub fn AdvancedDisclosure(
+    #[prop(default = "Advanced")] label: &'static str,
+    children: Children,
+) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let searching = searching();
 
     view! {
-        <div class="mt-2 border-t border-edge-subtle/40">
+        <div class="setting-row">
             <button
-                class="w-full flex items-center gap-2 py-2.5 text-fg-tertiary hover:text-fg-secondary transition-colors duration-200 glow-ring rounded-md pointer-coarse:min-h-[44px]"
-                on:click=move |_| set_open.update(|v| *v = !*v)
+                type="button"
+                class="flex min-h-9 w-full items-center gap-1.5 rounded-md text-xs font-medium text-fg-secondary transition-colors hover:text-fg-primary glow-ring pointer-coarse:min-h-[44px]"
+                aria-expanded=move || open.get().to_string()
+                class:hidden=move || searching.get()
+                on:click=move |_| open.update(|open| *open = !*open)
             >
                 <span
-                    class="flex items-center justify-center w-4 h-4 transition-transform duration-200"
+                    class="flex h-4 w-4 items-center justify-center transition-[rotate] duration-200"
                     class:rotate-90=move || open.get()
                 >
-                    <Icon icon=crate::icons::LuChevronRight width="13px" height="13px" />
+                    <Icon icon=LuChevronRight width="13px" height="13px" />
                 </span>
-                <span class=label_class(LabelSize::Micro, LabelTone::Default)>"Advanced"</span>
+                {label}
             </button>
-            <div class="pl-1" class:hidden=move || !open.get()>
+            <div class="setting-group" class:hidden=move || !open.get() && !searching.get()>
                 {children()}
             </div>
         </div>

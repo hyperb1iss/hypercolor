@@ -15,7 +15,7 @@ use crate::tauri_bridge::{
 };
 use crate::toasts;
 
-use super::{off_output_behavior_value, read_config, sleep_behavior_value};
+use super::{off_output_behavior_value, read_config, sleep_behavior_value, stored_options};
 
 // ── Session & Power ────────────────────────────────────────────────────────
 
@@ -26,11 +26,6 @@ pub fn SessionSection(
     on_reset: Callback<String>,
 ) -> impl IntoView {
     let enabled = Signal::derive(move || read_config(config, |cfg| cfg.session.enabled));
-    let idle_enabled = Signal::derive(move || read_config(config, |cfg| cfg.session.idle_enabled));
-    let dim_timeout =
-        Signal::derive(move || read_config(config, |cfg| cfg.session.idle_dim_timeout_secs as f64));
-    let off_timeout =
-        Signal::derive(move || read_config(config, |cfg| cfg.session.idle_off_timeout_secs as f64));
     let screen_lock_behavior = Signal::derive(move || {
         read_config(config, |cfg| {
             sleep_behavior_value(cfg.session.on_screen_lock)
@@ -50,61 +45,37 @@ pub fn SessionSection(
     let off_output_color =
         Signal::derive(move || read_config(config, |cfg| cfg.session.off_output_color.clone()));
 
-    let screen_behavior_options = Signal::stored(vec![
-        ("ignore".to_string(), "Ignore".to_string()),
-        ("off".to_string(), "Turn Off".to_string()),
-        ("dim".to_string(), "Dim".to_string()),
+    let screen_behavior_options = stored_options(&[
+        ("ignore", "Keep the lights on"),
+        ("dim", "Dim the lights"),
+        ("off", "Turn the lights off"),
     ]);
-    let suspend_behavior_options = Signal::stored(vec![
-        ("ignore".to_string(), "Ignore".to_string()),
-        ("off".to_string(), "Turn Off".to_string()),
-        ("dim".to_string(), "Fade Black".to_string()),
+    let suspend_behavior_options = stored_options(&[
+        ("ignore", "Keep the lights on"),
+        ("dim", "Fade to black"),
+        ("off", "Turn the lights off"),
     ]);
-    let off_output_behavior_options = Signal::stored(vec![
-        ("static".to_string(), "Hold Static".to_string()),
-        ("release".to_string(), "Release Device".to_string()),
+    let off_output_behavior_options = stored_options(&[
+        ("static", "Hold one color"),
+        ("release", "Use the device's own lighting"),
     ]);
 
     view! {
-        <section id="section-session" class="pt-5 pb-3 space-y-0">
-            <SectionHeader title="Session & Power" icon=LuPower />
+        <SettingsSection id="session" title="Startup, sleep, and lock" icon=LuPower>
             <NativeStartupPanel />
             <MacosDaemonOwnershipPanel />
             <WindowsDaemonServicePanel />
             <SettingToggle
-                label="Session Awareness"
-                description="React to actual suspend/resume, screen lock, and other desktop power events"
+                label="React to sleep and lock"
+                description="Lets your lights follow along when the computer sleeps or its screen locks."
                 key="session.enabled"
                 value=enabled
                 on_change=on_change
             />
-            <SettingToggle
-                label="Idle Detection"
-                description="Dim or turn off LEDs after a period of inactivity"
-                key="session.idle_enabled"
-                value=idle_enabled
-                on_change=on_change
-            />
-            <SettingNumberInput
-                label="Dim Timeout"
-                description="Seconds of idle before dimming (0 = disabled)"
-                key="session.idle_dim_timeout_secs"
-                value=dim_timeout
-                on_change=on_change
-                min=0.0 max=3600.0 step=10.0
-            />
-            <SettingNumberInput
-                label="Off Timeout"
-                description="Seconds of idle before turning off LEDs (0 = disabled)"
-                key="session.idle_off_timeout_secs"
-                value=off_timeout
-                on_change=on_change
-                min=0.0 max=7200.0 step=30.0
-            />
-            <AdvancedDisclosure>
+            <Show when=move || enabled.get()>
                 <SettingDropdown
-                    label="Screen Lock Behavior"
-                    description="Choose what happens when the session locks or the display manager blanks the screen"
+                    label="When the screen locks"
+                    description="Also applies when the screen turns itself off."
                     key="session.on_screen_lock"
                     value=screen_lock_behavior
                     options=screen_behavior_options
@@ -112,25 +83,28 @@ pub fn SessionSection(
                 />
                 <Show when=move || screen_lock_behavior.get() == "dim">
                     <SettingSlider
-                        label="Screen Lock Brightness"
-                        description="Brightness multiplier applied while the screen is locked"
+                        label="Brightness while locked"
+                        description="Compared with your normal brightness."
                         key="session.screen_lock_brightness"
                         value=screen_lock_brightness
                         on_change=on_change
                         min=0.0 max=1.0 step=0.05
+                        percent=true
                     />
                 </Show>
                 <SettingDropdown
-                    label="Suspend Behavior"
-                    description="What happens when the system suspends"
+                    label="When the computer sleeps"
+                    description="Your lights come back when it wakes."
                     key="session.on_suspend"
                     value=suspend_behavior
                     options=suspend_behavior_options
                     on_change=on_change
                 />
+            </Show>
+            <AdvancedDisclosure>
                 <SettingDropdown
-                    label="Off Output Behavior"
-                    description="When a session event turns output off, either hold a static frame/color or release devices back to firmware"
+                    label="Lights that are off"
+                    description="Hold one color, or hand each device back to the lighting built into it."
                     key="session.off_output_behavior"
                     value=off_output_behavior
                     options=off_output_behavior_options
@@ -138,8 +112,8 @@ pub fn SessionSection(
                 />
                 <Show when=move || off_output_behavior.get() == "static">
                     <SettingTextInput
-                        label="Off Hold Color"
-                        description="Hex RGB color used for static hold mode, including LCD pause frames"
+                        label="Color to hold"
+                        description="A six digit color code. #000000 is fully dark. Device screens show it too."
                         key="session.off_output_color"
                         value=off_output_color
                         on_change=on_change
@@ -147,8 +121,8 @@ pub fn SessionSection(
                     />
                 </Show>
             </AdvancedDisclosure>
-            <SectionReset section_label="Session" on_reset=Callback::new(move |()| on_reset.run("session".to_string())) />
-        </section>
+            <SectionReset section_label="Startup, sleep, and lock" on_reset=Callback::new(move |()| on_reset.run("session".to_string())) />
+        </SettingsSection>
     }
 }
 
@@ -188,7 +162,7 @@ fn MacosDaemonOwnershipPanel() -> impl IntoView {
                     set_result_message.set(Some(message));
                 }
                 Ok(None) => set_result_message.set(Some(
-                    "Open this page in Hypercolor.app to make this change.".to_owned(),
+                    "Open this page in the Hypercolor app to make this change.".to_owned(),
                 )),
                 Err(error) => set_result_message.set(Some(format!("The switch failed: {error}"))),
             }
@@ -212,9 +186,9 @@ fn MacosDaemonOwnershipPanel() -> impl IntoView {
                     set_offline_message.set(Some(message));
                 }
                 Ok(None) => set_offline_message.set(Some(
-                    "Open this page in Hypercolor.app to start it.".to_owned(),
+                    "Open this page in the Hypercolor app to start it.".to_owned(),
                 )),
-                Err(error) => set_offline_message.set(Some(format!("It could not start: {error}"))),
+                Err(error) => set_offline_message.set(Some(format!("It couldn't start: {error}"))),
             }
             set_starting_offline.set(false);
             ownership.refetch();
@@ -253,7 +227,7 @@ fn MacosDaemonOwnershipPanel() -> impl IntoView {
             Some(Err(error)) if native_available => view! {
                 <NativeStartupFrame>
                     <div class="text-xs text-status-error">
-                        {format!("Could not read the engine status: {error}")}
+                        {format!("Couldn't check whether Hypercolor is running: {error}")}
                     </div>
                 </NativeStartupFrame>
             }.into_any(),
@@ -284,10 +258,10 @@ fn MacosDaemonOwnerOfflinePanel(
                 <div class="flex items-start gap-2 text-status-warning">
                     <Icon icon=LuTriangleAlert width="14px" height="14px" />
                     <div>
-                        <div class="font-medium">"Hypercolor's lighting engine isn't running"</div>
+                        <div class="font-medium">"Hypercolor isn't running your lights"</div>
                         <div class="mt-0.5 text-fg-secondary">
                             {format!(
-                                "{} is selected. {}",
+                                "{} is meant to run them. {}",
                                 humanize_owner(&status.selected_owner),
                                 owner_remedy_label(&remedy),
                             )}
@@ -297,7 +271,7 @@ fn MacosDaemonOwnerOfflinePanel(
                 <Show when=move || actionable>
                     <button
                         type="button"
-                        class="glow-ring shrink-0 rounded-md border border-accent-muted bg-accent-subtle px-2.5 py-1.5 text-xs text-accent hover:bg-accent-muted/20 disabled:opacity-50"
+                        class=SETTINGS_BUTTON_ACCENT
                         disabled=move || !native_available || starting.get()
                         on:click=move |_| on_start.run(remedy_for_action.get_value())
                     >
@@ -333,7 +307,7 @@ fn MacosDaemonOwnershipStatusPanel(
                         <div class="font-medium">"Two copies of Hypercolor are trying to run your lights."</div>
                         <div class="mt-0.5 text-fg-secondary">
                             {format!(
-                                "{} is running now; {} also tried to start. Pick which one should own your lighting.",
+                                "{} is running now; {} also tried to start. Pick the one you want to keep.",
                                 humanize_identity(&conflict.active),
                                 humanize_identity(&conflict.contender),
                             )}
@@ -352,7 +326,7 @@ fn MacosDaemonOwnershipStatusPanel(
                             view! {
                                 <button
                                     type="button"
-                                    class="glow-ring rounded-md border border-accent-muted bg-accent-subtle px-2.5 py-1.5 text-xs text-accent hover:bg-accent-muted/20 disabled:opacity-50"
+                                    class=SETTINGS_BUTTON_ACCENT
                                     disabled=move || !native_available || switching.get().is_some()
                                     on:click=move |_| on_choose.run(choice)
                                 >
@@ -366,8 +340,8 @@ fn MacosDaemonOwnershipStatusPanel(
                         }).collect_view()}
                     </div>
                     <Show when=move || !native_available>
-                        <div class="text-xs text-fg-tertiary">
-                            "Open Hypercolor.app to make this choice."
+                        <div class="text-xs text-fg-secondary">
+                            "Open the Hypercolor app to make this choice."
                         </div>
                     </Show>
                 </Show>
@@ -415,7 +389,7 @@ fn macos_owner_choice(identity: &ServiceIdentity) -> Option<MacosDaemonOwnerChoi
 /// Human name for a neutral launcher identity.
 fn humanize_identity(identity: &ServiceIdentity) -> String {
     match (identity.run_mode, identity.manager) {
-        (DaemonRunMode::SupervisedChild, _) => "Hypercolor.app".to_owned(),
+        (DaemonRunMode::SupervisedChild, _) => "The Hypercolor app".to_owned(),
         (DaemonRunMode::Standalone, _) => "Hypercolor running from a terminal".to_owned(),
         (_, Some(ServiceManager::Launchd)) => "launchd service".to_owned(),
         (_, Some(ServiceManager::Homebrew)) => "Homebrew service".to_owned(),
@@ -428,7 +402,7 @@ fn humanize_identity(identity: &ServiceIdentity) -> String {
 
 const fn owner_choice_label(owner: MacosDaemonOwnerChoice) -> &'static str {
     match owner {
-        MacosDaemonOwnerChoice::AppSidecar => "Use Hypercolor.app",
+        MacosDaemonOwnerChoice::AppSidecar => "Use the Hypercolor app",
         MacosDaemonOwnerChoice::DirectLaunchd => "Use launchd service",
         MacosDaemonOwnerChoice::Homebrew => "Use Homebrew service",
         MacosDaemonOwnerChoice::Standalone => "Use Hypercolor from the terminal",
@@ -444,7 +418,7 @@ fn macos_owner_outcome_message(outcome: &MacosOwnerCoordinatorOutcome) -> String
             format!("Almost there. {}", owner_remedy_label(remedy))
         }
         MacosOwnerCoordinatorOutcome::RolledBack { prior_owner, .. } => format!(
-            "The switch did not complete, so {} kept running your lighting.",
+            "The switch didn't finish, so {} kept running your lighting.",
             humanize_owner(prior_owner),
         ),
         MacosOwnerCoordinatorOutcome::RecoveryRequired { .. } => {
@@ -452,7 +426,7 @@ fn macos_owner_outcome_message(outcome: &MacosOwnerCoordinatorOutcome) -> String
                 .to_owned()
         }
         MacosOwnerCoordinatorOutcome::Unknown => {
-            "This version of Hypercolor.app could not read the result. Refresh to see the current state."
+            "This version of the Hypercolor app couldn't read the result. Refresh to see the current state."
                 .to_owned()
         }
     }
@@ -466,10 +440,10 @@ fn owner_remedy_label(remedy: &MacosOwnerRemedy) -> String {
         MacosOwnerRemedy::RestartStandalone { pid } => {
             format!("Restart Hypercolor running from the terminal (process {pid}), then try again.")
         }
-        MacosOwnerRemedy::StartAppSidecar => "Start Hypercolor.app.".to_owned(),
+        MacosOwnerRemedy::StartAppSidecar => "Start the Hypercolor app.".to_owned(),
         MacosOwnerRemedy::StartLaunchdService => "Start the launchd service.".to_owned(),
         MacosOwnerRemedy::StartHomebrewService => "Start the Homebrew service.".to_owned(),
-        MacosOwnerRemedy::Unknown => "Update Hypercolor.app to finish this step.".to_owned(),
+        MacosOwnerRemedy::Unknown => "Update the Hypercolor app to finish this step.".to_owned(),
     }
 }
 
@@ -486,7 +460,7 @@ const fn owner_remedy_button_label(remedy: &MacosOwnerRemedy) -> &'static str {
 
 fn humanize_owner(owner: &str) -> String {
     match owner {
-        "app_sidecar" => "Hypercolor.app".to_owned(),
+        "app_sidecar" => "The Hypercolor app".to_owned(),
         "launchd_service" | "direct_launchd" => "launchd service".to_owned(),
         "homebrew_service" | "homebrew" => "Homebrew service".to_owned(),
         "standalone" => "Hypercolor running from a terminal".to_owned(),
@@ -521,12 +495,12 @@ fn NativeStartupPanel() -> impl IntoView {
                     if next_enabled {
                         toasts::toast_success("Hypercolor will start at sign in");
                     } else {
-                        toasts::toast_success("Hypercolor startup disabled");
+                        toasts::toast_success("Hypercolor won't start at sign in");
                     }
                     autostart.refetch();
                 }
                 Err(error) => {
-                    toasts::toast_error(&format!("Startup setting failed: {error}"));
+                    toasts::toast_error(&format!("Couldn't change the startup setting: {error}"));
                     autostart.refetch();
                 }
             }
@@ -538,18 +512,18 @@ fn NativeStartupPanel() -> impl IntoView {
             {move || match autostart.get() {
                 None => view! {
                     <NativeStartupFrame>
-                        <div class="flex items-center gap-2 text-xs text-fg-tertiary">
+                        <div class="flex items-center gap-2 text-xs text-fg-secondary">
                             <Icon icon=LuLoader width="13px" height="13px" />
-                            "Checking startup setting"
+                            "Checking the startup setting"
                         </div>
                     </NativeStartupFrame>
                 }.into_any(),
                 Some(Ok(None)) => ().into_any(),
                 Some(Err(error)) => view! {
                     <NativeStartupFrame>
-                        <div class="flex items-center gap-2 text-xs text-status-error/80">
+                        <div class="flex items-center gap-2 text-xs text-status-error">
                             <Icon icon=LuTriangleAlert width="13px" height="13px" />
-                            {format!("Startup setting unavailable: {error}")}
+                            {format!("Couldn't read the startup setting: {error}")}
                         </div>
                     </NativeStartupFrame>
                 }.into_any(),
@@ -572,46 +546,20 @@ fn NativeStartupToggle(
     on_toggle: Callback<()>,
 ) -> impl IntoView {
     view! {
-        <NativeStartupFrame>
-            <div class="flex items-start justify-between gap-4">
-                <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-2">
-                        <span class="text-sm text-fg-primary font-medium">"Start at Sign In"</span>
-                        <span
-                            class="text-micro font-mono px-1.5 py-0.5 rounded"
-                            style="color: rgba(128, 255, 234, 0.7); background: rgba(128, 255, 234, 0.08)"
-                        >
-                            "app"
-                        </span>
-                    </div>
-                    <div class="text-xs text-fg-tertiary mt-0.5">
-                        "Launch Hypercolor in the system tray when you sign in"
-                    </div>
-                </div>
-                <button
-                    role="switch"
-                    aria-label="Start at Sign In"
-                    aria-checked=enabled.to_string()
-                    disabled=move || updating.get()
-                    class="relative w-11 h-6 rounded-full transition-all duration-200 shrink-0 mt-0.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
-                    style=move || if enabled {
-                        "background: rgba(225, 53, 255, 0.5); box-shadow: 0 0 10px rgba(225, 53, 255, 0.25)"
-                    } else {
-                        "background: rgba(139, 133, 160, 0.2)"
-                    }
-                    on:click=move |_| on_toggle.run(())
-                >
-                    <span
-                        class="absolute left-0.5 top-0.5 w-5 h-5 rounded-full shadow-sm transition-transform duration-200"
-                        style=move || if enabled {
-                            "transform: translateX(22px); background: rgb(225, 53, 255)"
-                        } else {
-                            "transform: translateX(0); background: rgba(200, 200, 210, 0.6)"
-                        }
-                    />
-                </button>
-            </div>
-        </NativeStartupFrame>
+        <SettingRow
+            label="Start at sign in"
+            description="Opens Hypercolor in the tray when you sign in to this computer."
+            policy=RowPolicy::local()
+            keywords="autostart startup boot launch"
+            beside=true
+        >
+            <Switch
+                label="Start at sign in"
+                checked=Signal::stored(enabled)
+                disabled=updating
+                on_toggle=on_toggle
+            />
+        </SettingRow>
     }
 }
 
@@ -619,8 +567,7 @@ fn NativeStartupToggle(
 fn NativeStartupFrame(children: Children) -> impl IntoView {
     view! {
         <div
-            class="mb-4 px-3 py-3 rounded-lg setting-row"
-            style="background: rgba(139, 133, 160, 0.035); border: 1px solid rgba(139, 133, 160, 0.06)"
+            class="my-2 rounded-lg border border-edge-subtle bg-surface-raised p-3"
         >
             {children()}
         </div>
@@ -644,9 +591,9 @@ fn WindowsDaemonServicePanel() -> impl IntoView {
                 }.into_any(),
                 Some(Err(error)) => view! {
                     <NativeStartupFrame>
-                        <div class="flex items-center gap-2 text-xs text-status-error/80">
+                        <div class="flex items-center gap-2 text-xs text-status-error">
                             <Icon icon=LuTriangleAlert width="13px" height="13px" />
-                            {format!("Service status unavailable: {error}")}
+                            {format!("Couldn't read the service status: {error}")}
                         </div>
                     </NativeStartupFrame>
                 }.into_any(),
@@ -661,35 +608,36 @@ fn ManagedDaemonLauncherPanel(
     status: DaemonLauncherStatus,
     on_refresh: Callback<()>,
 ) -> impl IntoView {
-    let service_state = status.state.unwrap_or_else(|| "UNKNOWN".to_string());
     let identity = status.identity.unwrap_or(ServiceIdentity::STANDALONE);
     let launcher_name = humanize_identity(&identity);
-    let unit = identity.unit.clone().unwrap_or_default();
+    let facts = [
+        identity.unit.clone(),
+        status.state.map(|state| state.to_lowercase()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ");
+    let facts = if facts.is_empty() {
+        facts
+    } else {
+        format!(" ({facts})")
+    };
 
     view! {
         <NativeStartupFrame>
             <div class="flex items-start justify-between gap-4">
-                <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-2">
-                        <Icon icon=LuActivity width="15px" height="15px" style="color: rgba(241, 250, 140, 0.76)" />
-                        <span class="text-sm text-fg-primary font-medium">"Service Mode"</span>
-                        <span
-                            class="text-micro font-mono px-1.5 py-0.5 rounded"
-                            style="color: rgba(241, 250, 140, 0.78); background: rgba(241, 250, 140, 0.08); border: 1px solid rgba(241, 250, 140, 0.12)"
-                        >
-                            {service_state}
-                        </span>
-                    </div>
-                    <div class="text-xs text-fg-tertiary mt-0.5">
-                        {format!("Hypercolor is running as the {unit} {launcher_name}")}
-                    </div>
+                <div class="min-w-0 flex-1">
+                    <div class="text-sm font-medium text-fg-primary">"Runs in the background"</div>
+                    <p class="mt-0.5 text-xs text-fg-secondary">
+                        {format!("Hypercolor runs as a {launcher_name}{facts}, so your lights stay on when the app is closed.")}
+                    </p>
                 </div>
                 <button
                     type="button"
-                    aria-label="Refresh Windows service status"
-                    title="Refresh Windows service status"
-                    class="inline-flex h-7 w-7 items-center justify-center rounded transition-colors shrink-0"
-                    style="color: rgba(241, 250, 140, 0.76); background: rgba(241, 250, 140, 0.07); border: 1px solid rgba(241, 250, 140, 0.12)"
+                    aria-label="Check the service again"
+                    title="Check the service again"
+                    class=SETTINGS_BUTTON
                     on:click=move |_| on_refresh.run(())
                 >
                     <Icon icon=LuRefreshCw width="13px" height="13px" />
