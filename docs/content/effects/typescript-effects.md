@@ -128,7 +128,7 @@ The base effect also honors an FPS cap when the host sets one, and supports a ho
 
 ## Resolution independence
 
-Read `ctx.canvas.width` and `ctx.canvas.height` **every frame**. The daemon renders at 640x480 by default, but the canvas size is user-tunable (Settings → Rendering, flowing from `daemon.canvas_width` and `daemon.canvas_height`). Nothing in the SDK treats any resolution as canonical, so hardcoded dimensions will be wrong on someone's rig.
+Read `ctx.canvas.width` and `ctx.canvas.height` **every frame**. The daemon renders at 640x480 by default, but the canvas size is user-tunable (Settings → Performance, flowing from `daemon.canvas_width` and `daemon.canvas_height`). Nothing in the SDK treats any resolution as canonical, so hardcoded dimensions will be wrong on someone's rig.
 
 ```typescript
 canvas("Orbit", controls, (ctx, time, controls) => {

@@ -108,8 +108,9 @@ networks. If a device does not appear, see [Finding devices](@/guide/finding-dev
 
 ### Set up OpenRGB
 
-This offer appears when Hypercolor sees hardware it cannot drive by itself but
-[OpenRGB](@/hardware/openrgb-fallback.md) can. Its button opens Settings → Finding devices.
+This offer appears when something plugged in has no Hypercolor driver of its own. If it has
+lights, [OpenRGB](@/hardware/openrgb-fallback.md) may be able to reach them. The offer's button
+opens Settings → Finding devices.
 
 ### Light up your motherboard and memory (Windows only)
 

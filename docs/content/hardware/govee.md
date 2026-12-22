@@ -67,19 +67,14 @@ If your devices are on a separate subnet or behind a managed switch that drops m
 
 ### Known-IP fallback
 
-When multicast cannot reach your devices, add their static IP addresses directly:
-
-1. Open the web UI, go to **Drivers**, and select the **Govee** driver settings.
-2. Add each device's IP to the **Known IPs** list.
-
-Hypercolor sends the scan command directly to each known IP in addition to the multicast address. Devices behind multicast-blocking infrastructure will still respond.
-
-You can also set this in `hypercolor.toml`:
+When multicast cannot reach your devices, add their static IP addresses to the [configuration file](@/guide/configuration.md):
 
 ```toml
 [drivers.govee]
 known_ips = ["192.168.1.42", "192.168.1.43"]
 ```
+
+Hypercolor sends the scan command directly to each known IP in addition to the multicast address. Devices behind multicast-blocking infrastructure will still respond.
 
 ## Razer-streaming SKUs
 

@@ -106,7 +106,7 @@ DRAM lighting uses the PawnIO hardware support installed above. MSI, Gigabyte,
 and other hardware without a native Hypercolor driver can use the separately
 installed [OpenRGB bridge](@/hardware/openrgb-fallback.md). If Hypercolor's
 PawnIO setup was skipped or failed, re-run it from Settings → Finding devices
-→ Hardware Support.
+→ Motherboard and memory lighting.
 
 ---
 

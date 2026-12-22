@@ -143,12 +143,12 @@
   ${If} $R1 != 0
     DetailPrint "  The HypercolorSmBus broker is not running. USB and network"
     DetailPrint "  lighting still work; the setup log is in $R2\Hypercolor\logs."
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Hypercolor is installed, but its SMBus hardware broker (HypercolorSmBus) is not running, so motherboard and RAM lighting and CPU temperature are unavailable. USB and network lighting work normally.$\r$\n$\r$\nThe setup log is in $R2\Hypercolor\logs. To try again, open Hypercolor and choose Settings > Device Discovery > Windows SMBus Support > Install support, or run Start-Service HypercolorSmBus in an elevated PowerShell." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Hypercolor is installed, but its SMBus hardware broker (HypercolorSmBus) is not running, so motherboard and RAM lighting and CPU temperature are unavailable. USB and network lighting work normally.$\r$\n$\r$\nThe setup log is in $R2\Hypercolor\logs. To try again, open Hypercolor and choose Settings > Finding devices > Motherboard and memory lighting, or run Start-Service HypercolorSmBus in an elevated PowerShell." /SD IDOK
   ${ElseIf} $R0 != 0
   ${AndIf} $R0 != 3010
     DetailPrint "  Hardware access setup did not complete (exit code $R0). USB and"
     DetailPrint "  network lighting still work; the setup log is in $R2\Hypercolor\logs."
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Hypercolor is installed, but part of its hardware access setup failed (exit code $R0). The SMBus broker is running, but motherboard and RAM lighting and CPU temperature may not work until PawnIO is set up. USB and network lighting work normally.$\r$\n$\r$\nThe setup log is in $R2\Hypercolor\logs. To try again, open Hypercolor and choose Settings > Device Discovery > Windows SMBus Support > Install support." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Hypercolor is installed, but part of its hardware access setup failed (exit code $R0). The SMBus broker is running, but motherboard and RAM lighting and CPU temperature may not work until PawnIO is set up. USB and network lighting work normally.$\r$\n$\r$\nThe setup log is in $R2\Hypercolor\logs. To try again, open Hypercolor and choose Settings > Finding devices > Motherboard and memory lighting." /SD IDOK
   ${EndIf}
 
   ; If PawnIO asked for a reboot, surface it. The MUI2 finish page

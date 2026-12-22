@@ -44,7 +44,12 @@ Only one scan can run at a time. A concurrent request returns HTTP 409.
 
 If mDNS is blocked (VLANs, `systemd-resolved` stub conflicts, Docker bridge networks), add the controller's IP directly in the driver settings. Hypercolor probes it over HTTP regardless of mDNS availability.
 
-In the web UI open **Settings → Discovery → WLED** and add entries to the **Known IPs** list. The change triggers a discovery rescan automatically.
+Set the list in the [configuration file](@/guide/configuration.md) or from a terminal, then press **Scan** on the Devices page:
+
+```toml
+[drivers.wled]
+known_ips = ["192.168.1.60"]
+```
 
 ### Device identity across IP changes
 
@@ -104,7 +109,7 @@ When using E1.31, configure WLED's **Sync Interfaces → DMX** settings to match
 
 DDP is the right choice for almost every setup. Switch to E1.31 only if you are integrating WLED with a DMX lighting console or sequencer that already manages sACN universes.
 
-To change the default protocol, open **Settings → Discovery → WLED** and set **Default Streaming Protocol**. You can override the protocol per device in the device detail panel under **Output → Streaming Protocol**. A per-device override takes effect on the next device reconnect.
+To change the default protocol, set `default_protocol` under `[drivers.wled]` in the configuration file to `"ddp"` or `"e131"`. You can override the protocol per device in the device detail panel under **Output → Streaming Protocol**. A per-device override takes effect on the next device reconnect.
 
 ## RGBW strips
 
@@ -116,7 +121,7 @@ For E1.31 with RGBW strips, Hypercolor applies direct RGBW encoding (four bytes 
 
 Hypercolor suppresses redundant UDP frames when pixel data changes only slightly between renders. The default tolerance is `2` (per-channel absolute difference). A keepalive frame is always sent every 2 seconds regardless of dedup state, so WLED stays in realtime mode even during static scenes.
 
-Adjust the tolerance in **Settings → Discovery → WLED → Frame Dedup Tolerance**, or set it to `0` to disable deduplication. Lower values reduce visible LED lag on fast transitions at the cost of slightly higher UDP bandwidth.
+Adjust the tolerance with `dedup_threshold` under `[drivers.wled]`, or set it to `0` to disable deduplication. Lower values reduce visible LED lag on fast transitions at the cost of slightly higher UDP bandwidth.
 
 ## Troubleshooting
 
