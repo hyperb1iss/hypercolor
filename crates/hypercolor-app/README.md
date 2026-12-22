@@ -45,7 +45,7 @@ WebSocket like any other client.
 |---|---|
 | `--minimized`, `--hidden` | Start with the main window hidden |
 | `--show` | Bring the running instance forward |
-| `--quit` | Ask the running instance to quit |
+| `--quit` | Meant to stop the running instance. Today it exits without telling it |
 | `HYPERCOLOR_URL` | Talk to this daemon instead of `http://127.0.0.1:9420` |
 
 Unknown arguments are ignored, so flags the OS adds do not block startup.
@@ -63,12 +63,13 @@ Unknown arguments are ignored, so flags the OS adds do not block startup.
 
 | Feature | Default | Description |
 |---|---|---|
-| `managed-update` | no | Set only by official release builds: the app registers its own bundle for updates |
+| `managed-update` | no | The app registers its own bundle for updates. Meant for official release builds |
 
 ## Running It
 
-`just app` builds the UI, the effects, the daemon, and the shell, then starts it. The daemon
-it starts drives real hardware. `just app-bundle` produces the installable bundle.
+`just app` builds the UI, the effects, the daemon, and the shell, then starts it. On Windows
+the recipe leaves the daemon out, so run `just daemon` in another terminal, or the app has
+nothing to connect to. The daemon drives real hardware either way. `just app-bundle` produces the installable bundle.
 
 ---
 

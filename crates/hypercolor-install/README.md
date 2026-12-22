@@ -50,7 +50,7 @@ crate decides anything:
 in-memory machine, and the app bundle executor is tested on Linux too, so most changes need
 only the machine you have.
 
-For the real thing: `just linux-guest-proof` installs into a container with systemd, and CI's
+For the real thing: `just linux-guest-proof all` installs into a container with systemd, and CI's
 `Rust Windows Update Service` job runs the ignored suites against a real service manager and
 firewall. Do not run those ignored tests on your own Windows machine; they change it.
 

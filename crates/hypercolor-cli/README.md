@@ -65,14 +65,14 @@ From a checkout, `just cli status` runs the same thing.
 | Feature | Default | Description |
 |---|---|---|
 | `tui` | yes | Embeds `hypercolor-tui` as `hypercolor tui` |
-| `managed-update` | no | Set only by official release builds: their Windows installer registers the update service |
+| `managed-update` | no | The Windows installer registers the update service. `scripts/build-windows-installer.ps1` turns it on; the release workflow does not |
 
 ## Testing
 
 `just test-crate hypercolor`. The installer suites simulate the service manager and keep
 everything else real: stores, locks, journals, and release units in temporary directories. The
 Linux platform and transaction suites run on any Unix machine; the macOS ones need macOS.
-`just linux-guest-proof` runs the real Linux installer inside a container with systemd.
+`just linux-guest-proof all` runs the real Linux installer inside a container with systemd.
 
 ---
 

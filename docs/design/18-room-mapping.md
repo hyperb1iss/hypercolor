@@ -9,7 +9,7 @@ layout types this document proposes (`SpaceDefinition`, `RoomDimensions`,
 `hypercolor-types` but never read by anything, and have since been deleted.
 Nothing here describes shipped behavior.
 
-What is still load-bearing is the coordinate model, the `Path` topology, and the
+What still matters is the coordinate model, the `Path` topology, and the
 projections, which spec 06 (§§2-5, 7) and spec 66 consume. Read it for those.
 `Path` is a proposed `LedTopology` variant that spec 66 owns, not a shipped one:
 the shipped variants are `Strip`, `Matrix`, `Ring`, `ConcentricRings`,

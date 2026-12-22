@@ -65,7 +65,9 @@ The shared wrapper configures:
   `HYPERCOLOR_FORCE_SCCACHE=1`. The on-disk cache is capped at `75G`
   (`HYPERCOLOR_SCCACHE_SIZE` changes it).
 - `HYPERCOLOR_NO_SCCACHE=1`, `HYPERCOLOR_ITERATE=1`, or a non-zero
-  `CARGO_INCREMENTAL` always selects incremental. Switching a profile tree
+  `CARGO_INCREMENTAL` turns sccache off and incremental compilation on. If your
+  shell exports `CARGO_INCREMENTAL=0`, unset it first, or you get neither.
+  Switching a profile tree
   between the modes rebuilds the workspace crates, never the dependencies.
 - `rust-lld` as the linker on `x86_64-pc-windows-msvc` for non-release
   builds (`HYPERCOLOR_NO_FAST_LINK=1` to opt out); release-like builds

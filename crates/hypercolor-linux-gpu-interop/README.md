@@ -15,7 +15,7 @@ image as a wgpu texture. The result is an `ImportedEffectFrame` the
 compositor samples directly on the GPU.
 
 Screen capture is the other half. A Wayland compositor can hand PipeWire a DMA-BUF instead
-of a copy in memory. `linux::dmabuf` imports that image into Vulkan and copies it to a texture
+of a copy in memory. `dmabuf` imports that image into Vulkan and copies it to a texture
 the capture side owns, and `reduction` shrinks the copy on the GPU, so only the small results
 are read back. This runs on its own Vulkan device and does not affect the one the renderer
 uses. Core decides when to use it and falls back to shared memory when it cannot.

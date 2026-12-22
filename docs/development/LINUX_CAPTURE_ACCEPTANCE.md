@@ -117,18 +117,21 @@ In terminal B, confirm health and enable capture transactionally:
 curl -fsS http://127.0.0.1:9420/health
 just cli config get capture.enabled
 just cli config set capture.enabled true --live
-just cli access choose-screen-source
+just cli effects activate screen-cast
 ```
 
-Choose a display in the portal. Leave `capture.source` at `auto`; on Linux the
+Capture stays idle until something uses it, so the portal opens when Screen Cast
+starts. Choose a display. To open the picker again later, run
+`just cli access choose-screen-source`. Leave `capture.source` at `auto`; on Linux the
 portal's restore token remembers the choice.
 
-Capture baseline telemetry after frames begin moving:
+Capture baseline telemetry after frames begin moving. `just cli` prints build
+messages too, so call the binary it built when you save JSON:
 
 ```bash
-just cli status --json \
+target/debug/hypercolor status --json \
   | tee /tmp/hypercolor-linux-acceptance/status-live.json
-just cli diagnose --system --json \
+target/debug/hypercolor diagnose --system --json \
   --report /tmp/hypercolor-linux-acceptance/diagnose-live.json
 curl -fsS -H "Authorization: Bearer $HYPERCOLOR_API_KEY" \
   http://127.0.0.1:9420/api/v1/system \
@@ -159,10 +162,9 @@ readback bytes per reduced frame. A native RGBA copy is 33,177,600 bytes.
 Other reductions can run at different cadences. Record each branch and
 count shared physical reductions once.
 
-Give the source something to feed, then look at what arrived:
+Look at what arrived:
 
 ```bash
-just cli effects activate screen-cast
 just cli effects capture --output /tmp/hypercolor-linux-acceptance/canvas.png
 ```
 

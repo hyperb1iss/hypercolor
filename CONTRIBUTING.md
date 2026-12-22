@@ -55,13 +55,13 @@ just test            # Run tests only
 just test-crate hypercolor-hal   # Test a specific crate
 just daemon          # Run the daemon locally
 just ui-dev          # Leptos UI dev server
-just sdk-dev         # SDK dev server with HMR
+just sdk-dev         # Rebuild the SDK packages as you edit
 ```
 
 ### Verification Gates
 
-`just verify` is the baseline for Rust changes. It formats, lints and tests the workspace, and
-runs the project's own checks. The `verify` line in the `justfile` lists them in order. The ones
+`just verify` is the baseline for Rust changes. It checks formatting, lints and tests the workspace,
+and runs the project's own checks. The `verify` line in the `justfile` lists them in order. The ones
 whose names do not explain themselves:
 
 - `oss-boundary-check-strict` keeps commercial-only markers out of the open-source tree.
@@ -90,8 +90,8 @@ the matching gate before you open a PR:
   and `just prettier-check` for prose-heavy changes. Don't write down how many effects,
   drivers or tools there are. The number is wrong by the next release, so link the list.
 - **Packaging and release scripts:** syntax-check the launch scripts with
-  `bash -n scripts/setup.sh scripts/install.sh scripts/dist.sh scripts/install-release.sh scripts/get-hypercolor.sh scripts/uninstall.sh`;
-  run the relevant `--help` command for any script you touched.
+  `for script in scripts/*.sh; do bash -n "$script"; done` (`bash -n` reads only the first
+  file you give it); run the relevant `--help` command for any script you touched.
 - **End-to-end stack:** `just e2e-build` verifies the normal Servo stack without
   starting browsers. `just e2e-build-cpu` is only a CPU smoke-stack build.
   `just e2e` starts the local daemon and browser harness; call that out in the

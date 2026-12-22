@@ -131,7 +131,9 @@ Before the non-dry run, build signed artifacts without a tag by dispatching
 `release_version` blank: the artifact jobs reject any version whose base
 differs from the current Cargo version, which the release commit has not
 stamped yet, so the version being cut does not build. The blank default
-(`<cargo version>-ci.0`) always does. Download the arm64 DMG from that run and check it on an
+(`<cargo version>-ci.0`) builds. If Cargo already carries a prerelease such as
+`0.3.0-rc.1`, enter that exact version instead, because the blank default is
+rejected too. Download the arm64 DMG from that run and check it on an
 Apple Silicon Mac:
 
 - `spctl -a -vvv -t open --context context:primary-signature` on the DMG and
