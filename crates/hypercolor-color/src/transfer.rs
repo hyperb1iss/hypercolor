@@ -38,7 +38,8 @@ pub fn linear_to_srgb(c: f32) -> f32 {
 pub mod lut {
     use super::{LazyLock, linear_to_srgb, srgb_to_linear};
 
-    const LINEAR_TO_SRGB_U8_LUT_SIZE: usize = 4096;
+    const MAX_LINEAR_BIN: u16 = 4095;
+    const LINEAR_TO_SRGB_U8_LUT_SIZE: usize = MAX_LINEAR_BIN as usize + 1;
 
     static SRGB_TO_LINEAR_LUT: LazyLock<[f32; 256]> = LazyLock::new(|| {
         let mut table = [0.0_f32; 256];
@@ -59,6 +60,49 @@ pub mod lut {
             table
         });
 
+    /// A borrowed pair of sRGB tables for loops that convert many samples.
+    #[derive(Clone, Copy)]
+    pub struct SrgbTables {
+        decoded: &'static [f32; 256],
+        encoded: &'static [u8; LINEAR_TO_SRGB_U8_LUT_SIZE],
+    }
+
+    impl SrgbTables {
+        /// Resolve both lazy tables once before entering a pixel loop.
+        #[must_use]
+        pub fn get() -> Self {
+            Self {
+                decoded: &SRGB_TO_LINEAR_LUT,
+                encoded: &LINEAR_TO_SRGB_U8_LUT,
+            }
+        }
+
+        /// Decode a stored sRGB byte to linear light.
+        #[inline]
+        #[must_use]
+        pub fn decode(self, channel: u8) -> f32 {
+            self.decoded[usize::from(channel)]
+        }
+
+        /// Encode a linear channel with the same clamping and rounding as
+        /// [`linear_to_srgb_u8`].
+        #[inline]
+        #[must_use]
+        pub fn encode(self, channel: f32) -> u8 {
+            self.encoded[linear_bin(channel)]
+        }
+    }
+
+    #[inline]
+    fn linear_bin(channel: f32) -> usize {
+        // Preserve the f32 product. Widen before adding half a bin so the
+        // float immediately below 0.5 still rounds down. The saturating cast
+        // maps negatives and NaN to zero, then the upper clamp handles HDR.
+        let scaled = channel * f32::from(MAX_LINEAR_BIN);
+        let nearest = (f64::from(scaled) + 0.5) as u16;
+        usize::from(nearest.min(MAX_LINEAR_BIN))
+    }
+
     /// Convert one stored sRGB byte to linear-light float via the
     /// 256-entry table. Constant-time in pixel hot paths.
     #[inline]
@@ -73,12 +117,6 @@ pub mod lut {
     #[inline]
     #[must_use]
     pub fn linear_to_srgb_u8(c: f32) -> u8 {
-        let clamped = if c.is_nan() { 0.0 } else { c.clamp(0.0, 1.0) };
-        let max_index_f = (LINEAR_TO_SRGB_U8_LUT_SIZE - 1) as f32;
-        let index = (clamped * max_index_f).round() as usize;
-        // `clamped` is in [0, 1] so the scaled index cannot exceed the
-        // table; the `.min` guards f32 rounding landing exactly at the
-        // length.
-        LINEAR_TO_SRGB_U8_LUT[index.min(LINEAR_TO_SRGB_U8_LUT_SIZE - 1)]
+        LINEAR_TO_SRGB_U8_LUT[linear_bin(c)]
     }
 }

@@ -90,6 +90,7 @@ wgpu = [
 ]
 screen-capture = [
     "wgpu",
+    "hypercolor-core/screen-gpu-import",
     "dep:hypercolor-macos-gpu-interop",
     "hypercolor-macos-gpu-interop/screen-capture",
 ]

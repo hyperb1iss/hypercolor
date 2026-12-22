@@ -603,9 +603,9 @@ impl CpuAxisInterpolation {
 pub(crate) struct CpuStorageSpan {
     start: u32,
     end: u32,
-    low_units: u128,
-    high_units: u128,
-    denominator: NonZeroU128,
+    first_weight: f64,
+    full_weight: f64,
+    last_weight: f64,
 }
 
 impl CpuStorageSpan {
@@ -616,20 +616,23 @@ impl CpuStorageSpan {
         } else {
             (second.numerator, first.numerator)
         };
-        let start = u32::try_from(low_units / first.denominator.get())
+        // Only the edge pixels can be partial. Use the last included unit so
+        // an exactly aligned right edge still covers a whole pixel.
+        let denominator = first.denominator.get();
+        let last_unit = high_units - 1;
+        let start = u32::try_from(low_units / denominator)
             .expect("prepared area start remains inside storage");
-        let end = u32::try_from(
-            high_units
-                .div_ceil(first.denominator.get())
-                .min(u128::from(storage_extent)),
-        )
-        .expect("prepared area end remains inside storage");
+        let end = u32::try_from((last_unit / denominator + 1).min(u128::from(storage_extent)))
+            .expect("prepared area end remains inside storage");
+        let width = high_units - low_units;
+        // A span entirely inside one pixel has both edges in that pixel.
+        let normalize = |units: u128| units.min(width) as f64 / width as f64;
         Self {
             start,
             end,
-            low_units,
-            high_units,
-            denominator: first.denominator,
+            first_weight: normalize(denominator - low_units % denominator),
+            full_weight: normalize(denominator),
+            last_weight: normalize(last_unit % denominator + 1),
         }
     }
 
@@ -641,15 +644,14 @@ impl CpuStorageSpan {
         self.end
     }
 
-    pub(crate) fn normalized_weight(self, pixel: u32) -> f64 {
-        let pixel_left = u128::from(pixel)
-            .checked_mul(self.denominator.get())
-            .expect("prepared area pixel boundary remains addressable");
-        let pixel_right = u128::from(pixel + 1)
-            .checked_mul(self.denominator.get())
-            .expect("prepared area pixel boundary remains addressable");
-        let overlap = self.high_units.min(pixel_right) - self.low_units.max(pixel_left);
-        overlap as f64 / self.high_units.abs_diff(self.low_units) as f64
+    pub(crate) const fn normalized_weight(self, pixel: u32) -> f64 {
+        if pixel == self.start {
+            self.first_weight
+        } else if pixel == self.end - 1 {
+            self.last_weight
+        } else {
+            self.full_weight
+        }
     }
 }
 
@@ -961,8 +963,15 @@ pub(crate) trait PreparedCpuSamplingSource: Sync {
     fn storage_row(&self, y: u32) -> Result<Self::Row<'_>, CpuSamplingError>;
 }
 
+// Keep the source representation until transfer decoding. Scalar sources
+// can contain sub-byte precision and extended-range highlights.
+pub(crate) enum CpuSamplingPixel {
+    Bytes([u8; 4]),
+    Scalar([f32; 4]),
+}
+
 pub(crate) trait PreparedCpuSamplingRow: Copy {
-    fn read_rgba32f(self, x: u32) -> Result<[f32; 4], CpuSamplingError>;
+    fn read_sample(self, x: u32) -> Result<CpuSamplingPixel, CpuSamplingError>;
 }
 
 impl PreparedCpuSamplingSource for CpuSamplingView<'_> {
@@ -1000,23 +1009,17 @@ impl PreparedCpuSamplingSource for CpuScalarSamplingView<'_> {
 }
 
 impl CpuSamplingRow<'_> {
+    #[inline]
     pub(crate) fn read_rgba(self, x: u32) -> Result<[u8; 4], CpuSamplingError> {
-        let pixel_offset = usize::try_from(x)
-            .map_err(|_| CpuSamplingError::StorageAddressOverflow)?
-            .checked_mul(
-                usize::try_from(CHANNELS_PER_PIXEL)
-                    .expect("capture channel count fits the process address space"),
-            )
-            .ok_or(CpuSamplingError::StorageAddressOverflow)?;
-        let pixel_end = pixel_offset
-            .checked_add(4)
-            .ok_or(CpuSamplingError::StorageAddressOverflow)?;
+        let index = usize::try_from(x).map_err(|_| CpuSamplingError::StorageAddressOverflow)?;
         let pixel = self
             .bytes
-            .get(pixel_offset..pixel_end)
+            .as_chunks::<4>()
+            .0
+            .get(index)
             .ok_or(CpuSamplingError::StorageAddressOverflow)?;
         Ok(match self.format {
-            CapturePixelFormat::Rgba8 => [pixel[0], pixel[1], pixel[2], pixel[3]],
+            CapturePixelFormat::Rgba8 => *pixel,
             CapturePixelFormat::Bgra8 => [pixel[2], pixel[1], pixel[0], pixel[3]],
             CapturePixelFormat::Argb2101010
             | CapturePixelFormat::Rgba16Float
@@ -1030,14 +1033,16 @@ impl CpuSamplingRow<'_> {
 }
 
 impl PreparedCpuSamplingRow for CpuSamplingRow<'_> {
-    fn read_rgba32f(self, x: u32) -> Result<[f32; 4], CpuSamplingError> {
-        Ok(self.read_rgba(x)?.map(|channel| f32::from(channel) / 255.0))
+    fn read_sample(self, x: u32) -> Result<CpuSamplingPixel, CpuSamplingError> {
+        self.read_rgba(x).map(CpuSamplingPixel::Bytes)
     }
 }
 
 impl PreparedCpuSamplingRow for CpuScalarSamplingRow<'_> {
-    fn read_rgba32f(self, x: u32) -> Result<[f32; 4], CpuSamplingError> {
-        self.samples.sample_rgba32f(x, self.y)
+    fn read_sample(self, x: u32) -> Result<CpuSamplingPixel, CpuSamplingError> {
+        self.samples
+            .sample_rgba32f(x, self.y)
+            .map(CpuSamplingPixel::Scalar)
     }
 }
 
@@ -1397,4 +1402,34 @@ pub enum CpuSamplingError {
     /// A mapped pixel could not be addressed within the CPU plane.
     #[error("mapped CPU storage address overflowed")]
     StorageAddressOverflow,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_weights_match_exact_overlap_in_both_directions() {
+        for units in [1, 7, 1_280, (1_u128 << 124) + 13] {
+            let edge = |numerator| CpuStorageCoordinate {
+                numerator,
+                denominator: NonZeroU128::new(units).expect("positive pixel width"),
+            };
+            let edges = [0, 1, units - 1, units, units + 1, 3 * units - 1, 6 * units];
+            for a in edges {
+                for b in edges.into_iter().filter(|&b| b != a) {
+                    let span = CpuStorageSpan::new(edge(a), edge(b), 6);
+                    let (low, high) = (a.min(b), a.max(b));
+                    assert_eq!(u128::from(span.start()), low / units);
+                    assert_eq!(u128::from(span.end()), high.div_ceil(units));
+                    for pixel in span.start()..span.end() {
+                        let left = u128::from(pixel) * units;
+                        let overlap = high.min(left + units) - low.max(left);
+                        let expected = overlap as f64 / (high - low) as f64;
+                        assert_eq!(span.normalized_weight(pixel).to_bits(), expected.to_bits());
+                    }
+                }
+            }
+        }
+    }
 }

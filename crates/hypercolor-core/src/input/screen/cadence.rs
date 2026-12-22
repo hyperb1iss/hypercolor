@@ -91,7 +91,8 @@ impl CapturePacer {
         Duration::from_nanos(base_nanos + extra_nanos)
     }
 
-    /// Advance an existing deadline without retaining lateness as future drift.
+    /// Keep the original phase across late wakes. After missing a full
+    /// interval, start a new period instead of scheduling catch-up work.
     ///
     /// # Errors
     ///
@@ -102,9 +103,14 @@ impl CapturePacer {
         deadline: Instant,
         now: Instant,
     ) -> Result<Instant, CaptureCadenceError> {
-        deadline
-            .max(now)
-            .checked_add(self.next_interval())
+        let interval = self.next_interval();
+        let next = deadline
+            .checked_add(interval)
+            .ok_or(CaptureCadenceError::InstantOverflow)?;
+        if next > now {
+            return Ok(next);
+        }
+        now.checked_add(interval)
             .ok_or(CaptureCadenceError::InstantOverflow)
     }
 }

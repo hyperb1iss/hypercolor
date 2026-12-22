@@ -189,7 +189,7 @@ else
     apt)
       pkgs=(build-essential pkg-config cmake nasm
             libudev-dev libusb-1.0-0-dev libhidapi-dev
-            libasound2-dev libpulse-dev libpipewire-0.3-dev
+            libasound2-dev libpulse-dev libpipewire-0.3-dev dbus-daemon
             libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev
             libayatana-appindicator3-dev librsvg2-dev libssl-dev
             clang lld jq)
@@ -215,7 +215,7 @@ else
     dnf)
       pkgs=(gcc gcc-c++ pkg-config cmake nasm
             systemd-devel libusb1-devel hidapi-devel
-            alsa-lib-devel pulseaudio-libs-devel pipewire-devel
+            alsa-lib-devel pulseaudio-libs-devel pipewire-devel dbus-daemon
             libxdo-devel gtk3-devel webkit2gtk4.1-devel
             libappindicator-gtk3-devel librsvg2-devel openssl-devel
             clang lld jq)
@@ -237,7 +237,7 @@ else
       fi
       ;;
     pacman)
-      pkgs=(base-devel pkgconf cmake nasm libusb hidapi alsa-lib libpulse pipewire
+      pkgs=(base-devel pkgconf cmake nasm libusb hidapi alsa-lib libpulse pipewire dbus
             xdotool gtk3 webkit2gtk-4.1 appmenu-gtk-module libappindicator-gtk3
             librsvg openssl clang lld jq)
       [ "$WITH_SERVO" -eq 1 ] && pkgs+=(gperf gtk3 libxcb libxkbcommon libxkbcommon-x11)

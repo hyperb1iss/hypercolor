@@ -4,6 +4,72 @@ use thiserror::Error;
 
 use crate::{ImportedEffectFrame, ImportedFrameFormat};
 
+/// DMA-BUF acquisition is available only on Linux.
+pub mod dmabuf {
+    use hypercolor_pipewire_interop::{DmaBufPlane, PackedVideoFormat};
+
+    /// Failure to acquire a DMA-BUF capture device or frame.
+    #[derive(Debug, thiserror::Error)]
+    pub enum DmaBufError {
+        /// This platform does not offer DMA-BUF capture.
+        #[error("DMA-BUF capture unavailable")]
+        Unsupported,
+        /// The image layout is incompatible with the capture target.
+        #[error("invalid DMA-BUF capture layout")]
+        InvalidLayout,
+        /// The producer's write fence did not signal.
+        #[error("DMA-BUF producer fence timed out")]
+        ProducerTimeout,
+    }
+
+    /// This platform has no importable PipeWire formats.
+    #[must_use]
+    pub const fn texture_format(_: PackedVideoFormat) -> Option<wgpu::TextureFormat> {
+        None
+    }
+
+    /// No capture device can be constructed on this platform.
+    #[derive(Clone, Debug)]
+    pub struct CaptureDevice(std::convert::Infallible);
+
+    impl CaptureDevice {
+        /// Reports that DMA-BUF capture is unavailable.
+        pub fn try_new() -> Result<Self, DmaBufError> {
+            Err(DmaBufError::Unsupported)
+        }
+
+        /// Returns the device used by this capture.
+        pub fn device(&self) -> &wgpu::Device {
+            match self.0 {}
+        }
+
+        /// Returns the queue shared by acquisition and reduction.
+        pub fn queue(&self) -> &wgpu::Queue {
+            match self.0 {}
+        }
+
+        /// Returns the format's importable DRM modifiers.
+        pub fn modifiers(&self, _: wgpu::TextureFormat) -> &[u64] {
+            match self.0 {}
+        }
+    }
+
+    /// DMA-BUF importer bound to a capture device.
+    pub struct DmaBufImporter(std::convert::Infallible);
+
+    impl DmaBufImporter {
+        /// Creates an importer for this device.
+        pub fn new(device: &CaptureDevice) -> Self {
+            match device.0 {}
+        }
+
+        /// Copies an imported plane into private capture storage.
+        pub fn copy(&mut self, _: DmaBufPlane<'_>, _: &wgpu::Texture) -> Result<(), DmaBufError> {
+            match self.0 {}
+        }
+    }
+}
+
 /// Result type for Linux GPU interop operations.
 pub type Result<T> = std::result::Result<T, LinuxGpuInteropError>;
 

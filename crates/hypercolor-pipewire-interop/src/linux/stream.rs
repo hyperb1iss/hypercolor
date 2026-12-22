@@ -8,26 +8,27 @@ use pw::properties::properties;
 
 use super::{ProcessBuffer, format};
 use crate::{
-    CallbackAction, FormatEvent, FormatOffer, LoopReceiver, NegotiatedVideoFormat, PortalRemote,
-    StateChange, StreamConnectError, StreamError, StreamEventHandler, StreamState,
+    CallbackAction, FormatOffer, LoopReceiver, NegotiatedVideoFormat, PortalRemote, StateChange,
+    StreamConnectError, StreamError, StreamEventHandler, StreamState,
 };
 
 type NativeStream<H> = (
     pw::main_loop::MainLoopRc,
     pw::stream::StreamRc,
     pw::stream::StreamListener<H>,
-    Rc<CallbackExit>,
+    Rc<CallbackState>,
 );
 
-#[derive(Default)]
-struct CallbackExit {
+struct CallbackState {
     failure: Cell<Option<&'static str>>,
     quit: Cell<bool>,
+    formats: format::StreamFormats,
 }
 
 /// Opaque synchronous control over the active native stream.
 pub struct StreamControl<'a> {
-    stream: &'a pw::stream::Stream,
+    pub(super) stream: &'a pw::stream::Stream,
+    pub(super) formats: &'a format::StreamFormats,
 }
 
 impl StreamControl<'_> {
@@ -48,36 +49,54 @@ impl StreamControl<'_> {
     ///
     /// Returns a native operation error when serialization or update fails.
     pub fn update_format(&self, offer: &FormatOffer) -> Result<(), StreamError> {
-        let bytes = format::serialize_offer(offer)?;
-        let pod = pw::spa::pod::Pod::from_bytes(&bytes).ok_or_else(|| StreamError::Operation {
-            operation: "failed to deserialize PipeWire format offer",
-            detail: "serialized offer was not a complete SPA pod".to_owned(),
-        })?;
+        let bytes = self.formats.offers(offer)?;
         self.stream
-            .update_params(&mut [pod])
+            .update_params(&mut pods(&bytes)?)
             .map_err(|error| operation("failed to update PipeWire format", error))
     }
 
-    /// Advertises mapped buffers and supported frame metadata after fixation.
+    /// Returns the producer's fixed DRM modifier, including zero for linear DMA-BUF.
+    #[must_use]
+    pub fn dma_buf_modifier(&self) -> Option<u64> {
+        self.formats.dma_buf().map(|layout| layout.modifier)
+    }
+
+    /// Renegotiates shared memory and omits DMA-BUF from future format offers
+    /// on this stream. Call after returning the failed buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a native operation error if the replacement offer fails.
+    pub fn use_shared_memory(&self, offer: &FormatOffer) -> Result<(), StreamError> {
+        if self.formats.request_shared_memory() {
+            self.update_format(offer)?;
+        }
+        Ok(())
+    }
+
+    /// Advertises the fixed storage type and supported frame metadata.
     ///
     /// # Errors
     ///
     /// Returns a native operation error when serialization or update fails.
     pub fn acknowledge_format(&self, format: NegotiatedVideoFormat) -> Result<(), StreamError> {
-        let bytes = format::serialize_buffer_contract(format)?;
-        let mut pods = bytes
-            .iter()
-            .map(|bytes| {
-                pw::spa::pod::Pod::from_bytes(bytes).ok_or_else(|| StreamError::Operation {
-                    operation: "failed to deserialize PipeWire buffer contract",
-                    detail: "serialized contract was not a complete SPA pod".to_owned(),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let bytes = format::serialize_buffer_contract(format, self.dma_buf_modifier().is_some())?;
         self.stream
-            .update_params(&mut pods)
+            .update_params(&mut pods(&bytes)?)
             .map_err(|error| operation("failed to update PipeWire buffer contract", error))
     }
+}
+
+fn pods(bytes: &[Vec<u8>]) -> Result<Vec<&pw::spa::pod::Pod>, StreamError> {
+    bytes
+        .iter()
+        .map(|bytes| {
+            pw::spa::pod::Pod::from_bytes(bytes).ok_or_else(|| StreamError::Operation {
+                operation: "failed to deserialize PipeWire stream parameters",
+                detail: "serialized parameter was not a complete SPA pod".to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// One owned native stream session and its retained command lane.
@@ -92,7 +111,7 @@ where
     mainloop: pw::main_loop::MainLoopRc,
     receiver: Option<LoopReceiver<C>>,
     command_handler: Option<K>,
-    callback_exit: Rc<CallbackExit>,
+    callback_state: Rc<CallbackState>,
     has_run: bool,
 }
 
@@ -114,10 +133,10 @@ where
             });
         }
         self.has_run = true;
-        if let Some(callback) = self.callback_exit.failure.take() {
+        if let Some(callback) = self.callback_state.failure.take() {
             return Err(StreamError::CallbackPanicked { callback });
         }
-        if self.callback_exit.quit.take() {
+        if self.callback_state.quit.take() {
             return Ok(());
         }
         let receiver = self
@@ -128,18 +147,21 @@ where
             .command_handler
             .take()
             .expect("stream session owns its command handler before the loop runs");
-        let callback_exit = Rc::clone(&self.callback_exit);
+        let callback_state = Rc::clone(&self.callback_state);
         let mainloop = self.mainloop.clone();
         let stream = self.stream.clone();
         let attached = receiver
             ._inner
             .attach(self.mainloop.loop_(), move |command| {
-                if callback_exit.quit.get() {
+                if callback_state.quit.get() {
                     mainloop.quit();
                     return;
                 }
-                let control = StreamControl { stream: &stream };
-                if invoke_callback("command", &callback_exit, || {
+                let control = StreamControl {
+                    stream: &stream,
+                    formats: &callback_state.formats,
+                };
+                if invoke_callback("command", &callback_state, || {
                     command_handler(&control, command)
                 }) == CallbackAction::Quit
                 {
@@ -150,7 +172,7 @@ where
         self.receiver = Some(LoopReceiver {
             _inner: attached.deattach(),
         });
-        self.callback_exit
+        self.callback_state
             .failure
             .take()
             .map_or(Ok(()), |callback| {
@@ -164,7 +186,7 @@ where
             .stream
             .disconnect()
             .map_err(|error| operation("failed to disconnect PipeWire stream", error));
-        let result = match self.callback_exit.failure.take() {
+        let result = match self.callback_state.failure.take() {
             Some(callback) => Err(StreamError::CallbackPanicked { callback }),
             None => native_result,
         };
@@ -193,13 +215,13 @@ where
     K: Fn(&StreamControl<'_>, C) -> CallbackAction + 'static,
 {
     match connect_native(remote, offer, handler) {
-        Ok((mainloop, stream, listener, callback_exit)) => Ok(StreamSession {
+        Ok((mainloop, stream, listener, callback_state)) => Ok(StreamSession {
             mainloop,
             stream,
             _listener: listener,
             receiver: Some(receiver),
             command_handler: Some(command_handler),
-            callback_exit,
+            callback_state,
             has_run: false,
         }),
         Err(error) => Err(StreamConnectError::new(error, receiver)),
@@ -234,19 +256,28 @@ where
         },
     )
     .map_err(|error| operation("failed to create PipeWire capture stream", error))?;
-    let callback_exit = Rc::new(CallbackExit::default());
+    let callback_state = Rc::new(CallbackState {
+        failure: Cell::new(None),
+        quit: Cell::new(false),
+        formats: format::StreamFormats::new(handler.dma_buf_formats()),
+    });
     let listener = stream
         .add_local_listener_with_user_data(handler)
         .param_changed({
             let mainloop = mainloop.clone();
-            let callback_exit = Rc::clone(&callback_exit);
+            let callback_state = Rc::clone(&callback_state);
             move |stream, handler, id, param| {
                 if id != pw::spa::param::ParamType::Format.as_raw() {
                     return;
                 }
-                let control = StreamControl { stream };
-                let event: FormatEvent = format::parse_event(param);
-                if invoke_callback("format", &callback_exit, || {
+                let control = StreamControl {
+                    stream,
+                    formats: &callback_state.formats,
+                };
+                if invoke_callback("format", &callback_state, || {
+                    let Some(event) = control.formats.receive(param) else {
+                        return CallbackAction::Continue;
+                    };
                     handler.format_changed(&control, event)
                 }) == CallbackAction::Quit
                 {
@@ -256,13 +287,13 @@ where
         })
         .state_changed({
             let mainloop = mainloop.clone();
-            let callback_exit = Rc::clone(&callback_exit);
+            let callback_state = Rc::clone(&callback_state);
             move |_, handler, previous, current| {
                 let event = StateChange {
                     previous: stream_state(previous),
                     current: stream_state(current),
                 };
-                if invoke_callback("state", &callback_exit, || handler.state_changed(event))
+                if invoke_callback("state", &callback_state, || handler.state_changed(event))
                     == CallbackAction::Quit
                 {
                     mainloop.quit();
@@ -271,10 +302,13 @@ where
         })
         .process({
             let mainloop = mainloop.clone();
-            let callback_exit = Rc::clone(&callback_exit);
+            let callback_state = Rc::clone(&callback_state);
             move |stream, handler| {
-                if invoke_callback("process", &callback_exit, || {
-                    handler.process(ProcessBuffer::new(stream))
+                if invoke_callback("process", &callback_state, || {
+                    handler.process(ProcessBuffer::new(StreamControl {
+                        stream,
+                        formats: &callback_state.formats,
+                    }))
                 }) == CallbackAction::Quit
                 {
                     mainloop.quit();
@@ -284,31 +318,27 @@ where
         .register()
         .map_err(|error| operation("failed to register PipeWire capture listener", error))?;
 
-    let bytes = format::serialize_offer(offer)?;
-    let pod = pw::spa::pod::Pod::from_bytes(&bytes).ok_or_else(|| StreamError::Operation {
-        operation: "failed to deserialize PipeWire format offer",
-        detail: "serialized offer was not a complete SPA pod".to_owned(),
-    })?;
+    let bytes = callback_state.formats.offers(offer)?;
     let native_result = stream
         .connect(
             pw::spa::utils::Direction::Input,
             Some(descriptor.node_id()),
             pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
-            &mut [pod],
+            &mut pods(&bytes)?,
         )
         .map_err(|error| operation("failed to connect PipeWire capture stream", error));
     if let Err(error) = native_result {
-        return Err(match callback_exit.failure.take() {
+        return Err(match callback_state.failure.take() {
             Some(callback) => StreamError::CallbackPanicked { callback },
             None => error,
         });
     }
-    Ok((mainloop, stream, listener, callback_exit))
+    Ok((mainloop, stream, listener, callback_state))
 }
 
 fn invoke_callback(
     callback: &'static str,
-    exit: &CallbackExit,
+    exit: &CallbackState,
     invoke: impl FnOnce() -> CallbackAction,
 ) -> CallbackAction {
     match catch_unwind(AssertUnwindSafe(invoke)) {

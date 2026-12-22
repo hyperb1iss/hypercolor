@@ -43,6 +43,7 @@ servo-gpu-import = [
     "dep:hypercolor-windows-gpu-interop",
     "dep:wgpu",
 ]
+screen-gpu-import = ["dep:hypercolor-linux-gpu-interop", "dep:wgpu"]
 
 [dependencies]
 hypercolor-color = { workspace = true }
