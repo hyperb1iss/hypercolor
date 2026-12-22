@@ -143,6 +143,18 @@ pub fn unshaped(mut layer: SceneLayer) -> SceneLayer {
     layer
 }
 
+/// Whether a press on a section's summary is about to open the section.
+///
+/// Read from the press because `toggle` comes after it: a layer folded right
+/// away takes the section off the page first, and it would come back closed.
+fn press_opens(press: &web_sys::MouseEvent) -> bool {
+    event_target::<web_sys::Element>(press)
+        .closest("details")
+        .ok()
+        .flatten()
+        .is_some_and(|section| !section.has_attribute("open"))
+}
+
 /// One layer in the stack: identity, ordering controls, blend/opacity,
 /// the source's own controls, and a transform/color disclosure.
 #[component]
@@ -848,18 +860,17 @@ pub fn LayerRow(
                             class="group/disclosure rounded-lg border border-edge-subtle/55 bg-surface-overlay/25"
                             open=blend_shown.get_value()
                             data-blend-disclosure=""
-                            on:toggle=move |event| {
-                                let element: web_sys::Element = event_target(&event);
-                                if element.is_connected() {
-                                    let open = element.has_attribute("open");
+                        >
+                            <summary
+                                class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-caption font-semibold text-fg-secondary"
+                                on:click=move |event| {
+                                    let open = press_opens(&event);
                                     blend_shown.set_value(open);
                                     if let Some(report) = on_blend_disclosure {
                                         report.run(open);
                                     }
                                 }
-                            }
-                        >
-                            <summary class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-caption font-semibold text-fg-secondary">
+                            >
                                 <span class=DISCLOSURE_CHEVRON>
                                     <Icon icon=LuChevronRight width="12px" height="12px" />
                                 </span>
@@ -893,18 +904,15 @@ pub fn LayerRow(
                 <details
                     class="group/disclosure rounded-lg border border-edge-subtle/55 bg-surface-overlay/25"
                     open=shape_shown.get_value()
-                    on:toggle=move |event| {
-                        let element: web_sys::Element = event_target(&event);
-                        // Removal can dispatch a final toggle; it must not
-                        // overwrite the preference adopted by the new row.
-                        if element.is_connected() {
-                            let open = element.has_attribute("open");
+                >
+                    <summary
+                        class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-caption font-semibold text-fg-secondary"
+                        on:click=move |event| {
+                            let open = press_opens(&event);
                             shape_shown.set_value(open);
                             on_disclosure.run(open);
                         }
-                    }
-                >
-                    <summary class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-caption font-semibold text-fg-secondary">
+                    >
                         <span class=DISCLOSURE_CHEVRON>
                             <Icon icon=LuChevronRight width="12px" height="12px" />
                         </span>
