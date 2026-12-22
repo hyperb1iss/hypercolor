@@ -1142,7 +1142,18 @@ fn injected_pointer_reaches_only_the_followed_zone_at_the_clients_coordinates() 
         canvas_height: 6,
     };
     let (target_fps, descriptors) = (HashMap::new(), HashMap::new());
-    let context = preview_render_context(&scene, &input, &target_fps, &descriptors, 0, 0.0);
+    let scheduled = Duration::from_nanos(16_666_666);
+    let context = preview_render_context(
+        &scene,
+        &input,
+        &target_fps,
+        &descriptors,
+        18,
+        scheduled,
+        0.0,
+    );
+    assert_eq!(context.media_time, scheduled);
+    assert_eq!(context.elapsed_ms, 18);
 
     assert_eq!(
         context.zones.iter().map(|zone| zone.id).collect::<Vec<_>>(),

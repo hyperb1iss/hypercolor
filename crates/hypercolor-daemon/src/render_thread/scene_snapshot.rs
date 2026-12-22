@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use hypercolor_core::bus::{DisplayZoneOutputRoute, DisplayZoneViewport};
 use hypercolor_core::device::SceneFade;
@@ -126,6 +127,8 @@ pub(crate) struct FrameSceneSnapshot {
     /// The same render-loop elapsed time, in microseconds, for cadences
     /// that whole milliseconds would alias.
     pub elapsed_us: u64,
+    /// Media follows the scheduled frame, independent of jitter while waking or preparing it.
+    pub media_time: Duration,
     pub budget_us: u32,
     pub output_power: OutputPowerState,
     pub effect_demand: EffectDemand,
@@ -139,6 +142,7 @@ pub(crate) struct RenderLoopSnapshot {
     pub(crate) frame_token: u64,
     pub(crate) elapsed_ms: u64,
     pub(crate) elapsed_us: u64,
+    pub(crate) media_time: Duration,
     pub(crate) budget_us: u32,
 }
 
@@ -227,6 +231,7 @@ pub(crate) async fn build_frame_scene_snapshot(
     state: &RenderThreadState,
     scene_snapshot_cache: &mut SceneSnapshotCache,
     render_scene_state: &mut RenderSceneState,
+    scheduled_start: Instant,
     delta_secs: f32,
 ) -> FrameSceneSnapshot {
     let scene_runtime =
@@ -239,11 +244,12 @@ pub(crate) async fn build_frame_scene_snapshot(
         render_scene_state.screen_capture_configured(),
     )
     .await;
-    let render_loop_snapshot = render_loop_snapshot(state).await;
+    let render_loop_snapshot = render_loop_snapshot(state, scheduled_start).await;
     FrameSceneSnapshot {
         frame_token: render_loop_snapshot.frame_token,
         elapsed_ms: render_loop_snapshot.elapsed_ms,
         elapsed_us: render_loop_snapshot.elapsed_us,
+        media_time: render_loop_snapshot.media_time,
         budget_us: render_loop_snapshot.budget_us,
         output_power: *state.power_state.borrow(),
         effect_demand: effect_scene.demand,
@@ -652,13 +658,17 @@ fn zone_has_enabled_layer(zone: &Zone) -> bool {
     zone.enabled && zone.layers.iter().any(|layer| layer.enabled)
 }
 
-async fn render_loop_snapshot(state: &RenderThreadState) -> RenderLoopSnapshot {
+async fn render_loop_snapshot(
+    state: &RenderThreadState,
+    scheduled_start: Instant,
+) -> RenderLoopSnapshot {
     let render_loop = state.render_loop.read().await;
     let elapsed = render_loop.elapsed();
     RenderLoopSnapshot {
         frame_token: render_loop.frame_number(),
         elapsed_ms: super::millis_u64(elapsed),
         elapsed_us: super::micros_u64(elapsed),
+        media_time: render_loop.elapsed_at(scheduled_start),
         budget_us: super::micros_u32(render_loop.target_interval()),
     }
 }
@@ -668,6 +678,7 @@ mod tests {
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use tokio::sync::{Mutex, RwLock, watch};
     use uuid::Uuid;
@@ -985,12 +996,14 @@ mod tests {
             }),
             false,
         );
-        let expected_loop_snapshot = render_loop_snapshot(&state).await;
+        let scheduled = Instant::now();
+        let expected_loop_snapshot = render_loop_snapshot(&state, scheduled).await;
 
         let snapshot = build_frame_scene_snapshot(
             &state,
             &mut scene_snapshot_cache,
             &mut render_scene_state,
+            scheduled,
             0.0,
         )
         .await;
@@ -1005,6 +1018,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn media_tracks_scheduled_ticks_even_when_snapshots_are_taken_together() {
+        let state = minimal_render_thread_state(EffectRegistry::default());
+        state.render_loop.write().await.start();
+        let deadline = Instant::now();
+        let interval = Duration::from_nanos(16_666_666);
+        let first = render_loop_snapshot(&state, deadline).await;
+        let next = render_loop_snapshot(&state, deadline + interval).await;
+        assert_eq!(next.media_time, first.media_time + interval);
+    }
+
+    #[tokio::test]
     async fn configured_capture_without_a_consumer_stays_idle() {
         let state = minimal_render_thread_state(EffectRegistry::default());
         let mut scene_snapshot_cache = SceneSnapshotCache::new();
@@ -1015,6 +1039,7 @@ mod tests {
             &state,
             &mut scene_snapshot_cache,
             &mut render_scene_state,
+            Instant::now(),
             0.0,
         )
         .await;
@@ -1413,6 +1438,7 @@ mod tests {
             frame_token: 42,
             elapsed_ms: 123,
             elapsed_us: 123_456,
+            media_time: Duration::from_micros(123_456),
             budget_us: 16_666,
             output_power: OutputPowerState::default(),
             effect_demand: effect_scene.demand,

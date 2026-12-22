@@ -2161,6 +2161,7 @@ impl ComposeRuntime<'_> {
             active_scene_id: scene_snapshot.scene_runtime.active_scene_id,
             dependency_key,
             elapsed_ms: scene_snapshot.elapsed_ms,
+            media_time: scene_snapshot.media_time,
             display_zone_target_fps: &scene_snapshot.scene_runtime.active_display_zone_target_fps,
             display_zone_descriptors: &scene_snapshot.scene_runtime.active_display_zone_descriptors,
             registry,

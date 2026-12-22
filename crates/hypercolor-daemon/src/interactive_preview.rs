@@ -866,7 +866,7 @@ async fn run_preview_lane(
                         (dispatched_lane, next_frame, keep_running)
                     }
                     PreviewLaneAction::Render(now) => {
-                        dispatched_lane.render(now);
+                        dispatched_lane.render(now, next_frame);
                         let next = advance_deadline(
                             next_frame,
                             preview_interval(dispatched_lane.spec.fps),
@@ -1014,7 +1014,7 @@ impl PreviewLane {
         }
     }
 
-    fn render(&mut self, now: Instant) {
+    fn render(&mut self, now: Instant, scheduled_start: Instant) {
         let catalog = self.catalog.snapshot();
         let Some(scene) = catalog.resolve(self.spec.target) else {
             self.telemetry
@@ -1063,6 +1063,7 @@ impl PreviewLane {
             &self.input,
             self.spec,
             duration_millis_u64(self.started.elapsed()),
+            scheduled_start.saturating_duration_since(self.started),
             delta_secs,
         );
         match result {
@@ -1101,6 +1102,7 @@ impl PreviewLane {
                 &self.input,
                 spec,
                 duration_millis_u64(self.started.elapsed()),
+                now.saturating_duration_since(self.started),
                 now.saturating_duration_since(self.last_tick).as_secs_f32(),
             )?
         };
@@ -1248,6 +1250,7 @@ fn render_preview_scene(
     input: &PreviewLaneInput,
     spec: InteractivePreviewSpec,
     elapsed_ms: u64,
+    media_time: Duration,
     delta_secs: f32,
 ) -> Result<InteractivePreviewRender<PublishedSurface>, String> {
     let display_zone_target_fps = HashMap::new();
@@ -1257,6 +1260,7 @@ fn render_preview_scene(
         &display_zone_target_fps,
         display_descriptors,
         elapsed_ms,
+        media_time,
         delta_secs,
     );
     let rendered = match scene.zone {
@@ -1304,6 +1308,7 @@ fn preview_render_context<'a>(
     display_zone_target_fps: &'a HashMap<ZoneId, u32>,
     display_descriptors: &'a HashMap<ZoneId, DisplayDescriptor>,
     elapsed_ms: u64,
+    media_time: Duration,
     delta_secs: f32,
 ) -> RenderSceneContext<'a> {
     RenderSceneContext {
@@ -1311,6 +1316,7 @@ fn preview_render_context<'a>(
         active_scene_id: scene.scene_id,
         dependency_key: SceneDependencyKey::new(scene.zones_revision, scene.catalog_generation),
         elapsed_ms,
+        media_time,
         display_zone_target_fps,
         display_zone_descriptors: display_descriptors,
         registry: &scene.registry,

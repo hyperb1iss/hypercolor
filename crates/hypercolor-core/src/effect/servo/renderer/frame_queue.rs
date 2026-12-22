@@ -373,6 +373,7 @@ impl QueuedFrameInput {
             sources: crate::effect::traits::FrameDataSources {
                 input_availability: self.input_availability,
                 media: self.media.as_deref(),
+                media_time: None,
                 net: self.net.as_deref(),
                 lighting: self.lighting.as_deref(),
                 device_surfaces: self.device_surfaces.as_ref(),

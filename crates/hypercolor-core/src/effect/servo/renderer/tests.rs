@@ -1751,6 +1751,7 @@ fn queued_frames_do_not_retain_undemanded_input_domains() {
         sources: crate::effect::traits::FrameDataSources {
             input_availability: crate::effect::traits::InputSourceAvailability::default(),
             media: Some(&media),
+            media_time: None,
             net: Some(&net),
             lighting: Some(&lighting),
             device_surfaces: Some(&surfaces),

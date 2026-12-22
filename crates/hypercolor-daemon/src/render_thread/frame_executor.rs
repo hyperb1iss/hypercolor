@@ -378,6 +378,7 @@ pub(crate) async fn execute_frame(
         state,
         &mut scene.snapshot_cache,
         &mut scene.render_state,
+        scheduled_start,
         delta_secs,
     )
     .await;
