@@ -55,7 +55,10 @@ below assume you are in this skill's folder.
 Before the first write, record what you are about to change so it can go back: which
 scene each zone shows (`hypercolor zones list`), the active layout (`GET /layouts/active`),
 and the current bindings of each controller (`GET /devices/{id}/attachments`). `apply`
-replaces a controller's bindings wholesale.
+replaces a controller's bindings wholesale. It also overwrites a layout or scene that already
+has the rig's `name`, so save both documents to files first (`GET /layouts/{id}`,
+`GET /scenes/{id}`), or pick a new name. For a bridged hub, save
+`hypercolor config get drivers.openrgb.zone_sizes` too.
 
 ## Phase 1: inventory
 
@@ -213,7 +216,8 @@ zone's lighting and placement, so do it when the owner is ready to look: the
 `hypercolor scenes deactivate <name>` goes back to it.
 
 To undo the setup rather than just the scene, apply the layout that was active before
-(`hypercolor layouts apply <name>`) and `PUT` the bindings you recorded in Phase 0.
+(`hypercolor layouts apply <name>`) and `PUT` the bindings you recorded in Phase 0. If `apply`
+overwrote a layout, a scene, or the bridge's zone sizes, put those back from your copies as well.
 
 Expect the daemon to auto-place devices the layout does not mention (keyboards, desk
 strips) at default positions once the layout applies. Tell the owner; it is not a bug.

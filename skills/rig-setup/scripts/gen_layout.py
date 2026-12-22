@@ -37,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
@@ -650,6 +651,14 @@ def warn_unsized_bridge_zones(api: Api, rig: dict, zones: list[dict]) -> None:
                   f"(hypercolor openrgb resize, or bridge.zone_sizes in this rig)")
 
 
+def cli(base: str) -> str:
+    """The CLI invocation that reaches the daemon at `base`."""
+    if base == DEFAULT_BASE:
+        return "hypercolor"
+    url = urllib.parse.urlsplit(base)
+    return f"hypercolor --host {url.hostname} --port {url.port or 80}"
+
+
 def warn_canvas_mismatch(api: Api, rig: dict) -> None:
     """Say so when effects render at another size than the one the rig was drawn for.
 
@@ -663,8 +672,8 @@ def warn_canvas_mismatch(api: Api, rig: dict) -> None:
         return
     print(f"  ! the daemon renders at {have['width']}x{have['height']}, this rig is drawn for "
           f"{want['width']}x{want['height']}: placement is unaffected, effects stretch to fit. To match it, "
-          f"`hypercolor config set daemon.canvas_width {want['width']}` and "
-          f"`hypercolor config set daemon.canvas_height {want['height']}`")
+          f"`{cli(api.base)} config set daemon.canvas_width {want['width']}` and "
+          f"`{cli(api.base)} config set daemon.canvas_height {want['height']}`")
 
 
 def device_fingerprint(detail: dict) -> str | None:
@@ -866,7 +875,7 @@ def main() -> None:
     # 5. bridge zone sizes, so a daemon reinstall or OpenRGB restart keeps the hub's LED counts
     if rig.get("bridge", {}).get("zone_sizes") and not args.skip_zone_sizes:
         push_zone_sizes(api, rig, rig["bridge"]["zone_sizes"])
-    print(f"  activate with: hypercolor scenes activate {scene_id} (or the activate_scene MCP tool)")
+    print(f"  activate with: {cli(api.base)} scenes activate {scene_id} (or the activate_scene MCP tool)")
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ Picks one effect for a mood and tunes it.
 
 | Argument | | |
 |---|---|---|
-| `mood` | optional | Such as `relaxing evening` or `deep focus`. Left empty, it goes for "a cozy vibe" and does not ask |
+| `mood` | optional | Such as `relaxing evening` or `deep focus`. Left out, it goes for "a cozy vibe" and does not ask |
 | `audio_reactive` | optional | `yes` for effects that react to sound only, `no` for none, `auto` to let the assistant judge |
 
 The assistant looks at your state, devices, and catalog, applies one effect, adjusts its controls, and tells you what it chose. If you name a zone in the mood, such as `calm at the desk`, it can keep to that zone. Otherwise the effect goes to the primary zone.
@@ -49,7 +49,7 @@ Prepares a scene that something else can switch on.
 |---|---|---|
 | `description` | optional | Such as `dim lights at 10pm` or `warm colors at sunset` |
 
-The assistant builds a scene and leaves it saved. **That is all it does.** Hypercolor has no timer and no triggers, so a clock, a script, or your smart home has to put the scene on. An assistant with a terminal can set that up in the same conversation: [Lights on a schedule](@/agents/cli-scripting.md#lights-on-a-schedule) has what to write on each system.
+The assistant creates a scene, puts it on, and fills it, so your lights change while it works. The scene stays on until you [take it off](@/agents/workflows.md#put-it-back). **It does not schedule anything.** Hypercolor has no timer and no triggers, so a clock, a script, or your smart home has to put the scene on. An assistant with a terminal can set that up in the same conversation: [Lights on a schedule](@/agents/cli-scripting.md#lights-on-a-schedule) has what to write on each system.
 
 ## openrgb_setup
 

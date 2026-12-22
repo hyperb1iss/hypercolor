@@ -103,6 +103,8 @@ With the command line, the agent deletes its scene by the ID that `create_scene`
 hypercolor scenes delete <scene-id> --yes
 ```
 
+If your lights were paused before, applying the effect turned the whole rig back on. Deleting the scene doesn't undo that, so the agent should pause them again.
+
 There is no MCP tool that takes one scene off or deletes one. With MCP alone, the agent clears the saved scenes from that zone, then puts back the one it saw in step 1:
 
 ```json

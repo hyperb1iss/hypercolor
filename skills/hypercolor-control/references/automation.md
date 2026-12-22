@@ -119,4 +119,6 @@ else
 fi
 ```
 
+The red stays until the next build succeeds, or until someone takes the scene off.
+
 `|| true` matters: the lights being unreachable must never fail somebody's build.

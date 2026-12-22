@@ -43,18 +43,21 @@ curl -s http://127.0.0.1:9420/api/v1/system | jq '.data.status | {version, confi
     [ "$shown" = "$scene" ] && echo "ready: $scene" || echo "STOP: do not apply anything"
   ```
 
-  After `ready`, apply and look. Then delete the scene, which uncovers exactly
-  what was there. Do that after `STOP` too, if it was created:
+  After `ready`, apply with the same `--zone` and look. Without it the effect goes
+  to the primary zone, which your scene does not cover. Then delete the scene, which
+  uncovers exactly what was there. Do that after `STOP` too, if it was created:
 
   ```bash
+  hypercolor effects activate borealis --zone Desk
   hypercolor scenes delete "$scene" --yes
   ```
 
   The two variables matter: without them the CLI may follow a saved connection to
   another machine, not the daemon `curl` just showed you. A key saved in that
   connection is still sent, which on localhost is harmless. Brightness and power
-  of the whole rig belong to no scene, so note their old values. The
-  `hypercolor-control` skill has the rest.
+  of the whole rig belong to no scene, so note their old values. Applying an effect
+  resumes a paused rig, so run `hypercolor effects pause` afterwards if it was paused.
+  The `hypercolor-control` skill has the rest.
 - **Do not stop it to free the port.** Run your own beside it, as below.
 
 These recipes look harmless and are not. Each one drives or changes whatever

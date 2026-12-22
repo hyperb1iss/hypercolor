@@ -53,7 +53,7 @@ match yours.
    how many fans are chained there, and which end connects to the controller. Detection
    can identify a controller; it cannot see what you plugged into its headers.
 3. **Review the preview.** The agent checks your answers against the parts Hypercolor
-   knows, then shows you a picture of the layout. Nothing has changed on your rig yet.
+   knows, then shows you a picture of the layout. Your lights and layouts have not changed yet. If a part of yours was unknown, its description has already been saved for reuse.
    Check that each group sits where you see it through the case glass.
 4. **Apply and activate.** The agent tells Hypercolor what hangs on each port, saves the
    layout, and creates a scene. It notes what was there before, so it can go back.

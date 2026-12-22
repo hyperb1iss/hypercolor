@@ -118,6 +118,9 @@ hypercolor effects activate borealis --zone Desk
 hypercolor scenes delete <scene-id> --yes
 ```
 
+If the rig was paused, applying the effect turned **every** zone back on, and deleting the scene
+does not change that. Pause it again with `effects pause` or `set_output_power`.
+
 Name the zones. A scene that covers every zone also covers the ones you never fill, and
 those go dark. If they love it, leave the scene on: it is already saved.
 
@@ -129,6 +132,10 @@ hypercolor effects activate borealis --zone Desk
 # undo
 hypercolor scenes activate <snapshot-id> --zone Desk
 ```
+
+The snapshot goes on top as a locked scene and brings the look back. If the zone was showing a
+saved `live` scene, that scene keeps your change underneath, so use a scene of your own when it
+must stay as it was.
 
 **Always use the ID you noted.** Two scenes can have the same name, and then the name finds
 neither.

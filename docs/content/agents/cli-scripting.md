@@ -106,7 +106,7 @@ hypercolor scenes activate <scene-id> --zone Desk
 
 Use the ID and not the name. Two scenes can have the same name, and then the name finds neither of them.
 
-To try things without touching any scene you have, use a scene of your own:
+This brings the look back, but not the scene. If the zone was showing a saved scene that is not locked, the new effect was saved into it. To try things without touching any scene you have, use a scene of your own:
 
 ```bash
 hypercolor scenes create "Trying out" --zone Desk -j | jq -r .id
@@ -208,7 +208,7 @@ else
 fi
 ```
 
-With `|| true`, a build never fails because the lights could not be reached.
+The red stays until the next build succeeds, or until you take the scene off. With `|| true`, a build never fails because the lights could not be reached.
 
 ## Find out what is wrong
 

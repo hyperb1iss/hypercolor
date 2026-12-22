@@ -30,7 +30,8 @@ hypercolor zones list -j | jq -r '.items[] | select(.name == "Desk") | .scene.id
 
 Go on only if the last command prints your ID. A scene with a higher priority stays on top of
 yours, and then everything you apply is saved into that one. When you are done, run
-`hypercolor scenes delete <scene-id> --yes`.
+`hypercolor scenes delete <scene-id> --yes`. If the rig was paused when you started, applying
+the effect resumed all of it, so pause it again.
 
 ## The loop
 
