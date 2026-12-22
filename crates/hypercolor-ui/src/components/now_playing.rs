@@ -139,6 +139,9 @@ pub struct NowPlaying {
     /// Whether this page shows its own preview, which turns the player's
     /// thumbnail into a palette swatch.
     pub canvas_mode: Signal<NowPlayingCanvasMode>,
+    /// Whether the open Effects page has room for one column only. The page
+    /// measures itself and says so here.
+    pub effects_one_column: RwSignal<bool>,
     /// The state of the zone the main preview shows, which the player
     /// steers.
     pub shown_zone_effect: Memo<Option<ZoneEffectState>>,
@@ -251,13 +254,19 @@ pub fn provide_now_playing() -> NowPlaying {
                         .any(|state| state.effect_id.is_some() || state.zone.top_layer.is_some())
                 }))
     });
-    // A phone's Effects page shows its own preview only in Controls, which
-    // the `view` query value names, so the mode reads it and the layout too.
+    // An Effects page with one column shows its own preview only in
+    // Controls, which the `view` query value names, so the mode reads both.
+    // A phone is known to have one before its page measures anything.
     let phone = crate::viewport::is_phone_layout();
+    let effects_one_column = RwSignal::new(false);
     let canvas_mode = Signal::derive(move || {
         let pathname = location.pathname.get();
         location.query.with(|query| {
-            crate::route_ui::mounted_canvas_mode(&pathname, query.get_str(VIEW_PARAM), phone.get())
+            crate::route_ui::mounted_canvas_mode(
+                &pathname,
+                query.get_str(VIEW_PARAM),
+                phone.get() || effects_one_column.get(),
+            )
         })
     });
 
@@ -364,6 +373,7 @@ pub fn provide_now_playing() -> NowPlaying {
     let model = NowPlaying {
         has_active,
         canvas_mode,
+        effects_one_column,
         shown_zone_effect,
         primary_rgb,
         secondary_rgb,

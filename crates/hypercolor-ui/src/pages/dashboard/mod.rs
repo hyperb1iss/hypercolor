@@ -637,15 +637,20 @@ fn LayoutMenu(
 ) -> impl IntoView {
     view! {
         <div
-            class="absolute right-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border \
-                   border-edge-default bg-surface-raised dropdown-glow animate-enter-down"
+            // As tall as the page under the header leaves it, which on a phone
+            // ends at the player strip and the tab bar. The list scrolls, so
+            // Reset stays in reach.
+            class="absolute right-0 top-full z-50 mt-2 flex max-h-[calc(100dvh-5rem)] w-72 flex-col \
+                   overflow-hidden rounded-xl border border-edge-default bg-surface-raised \
+                   dropdown-glow animate-enter-down \
+                   max-md:max-h-[calc(100dvh-13rem-env(safe-area-inset-bottom))]"
             role="group"
             aria-label="Dashboard panels"
             on:pointerdown=|ev: ev::PointerEvent| ev.stop_propagation()
         >
-            <p class="px-4 pb-1.5 pt-3 text-xs font-medium text-fg-primary">"Panels on the dashboard"</p>
+            <p class="shrink-0 px-4 pb-1.5 pt-3 text-xs font-medium text-fg-primary">"Panels on the dashboard"</p>
 
-            <div class="px-2 pb-2 flex flex-col gap-0.5">
+            <div class="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-2 pb-2">
                 {move || {
                     layout
                         .read()
@@ -658,7 +663,7 @@ fn LayoutMenu(
                                 <button
                                     type="button"
                                     aria-pressed=visible.to_string()
-                                    class="flex min-h-8 items-center gap-2.5 rounded-md px-2 text-left text-xs \
+                                    class="flex min-h-8 shrink-0 items-center gap-2.5 rounded-md px-2 text-left text-xs \
                                            transition-colors hover:bg-surface-hover/40 pointer-coarse:min-h-[44px]"
                                     on:click=move |_| {
                                         if visible {
@@ -698,7 +703,7 @@ fn LayoutMenu(
 
             <button
                 type="button"
-                class="flex w-full items-center gap-2.5 border-t border-edge-subtle px-4 py-2.5 text-xs \
+                class="flex w-full shrink-0 items-center gap-2.5 border-t border-edge-subtle px-4 py-2.5 text-xs \
                        text-fg-secondary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary"
                 on:click=move |_| on_reset.run(())
             >

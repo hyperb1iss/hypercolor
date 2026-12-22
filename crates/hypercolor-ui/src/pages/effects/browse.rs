@@ -154,10 +154,12 @@ pub fn BrowsePane(
                         <CardPlaceholders />
                     </Show>
                     // Keyed, so narrowing the grid keeps the cards that stay.
-                    // The index only staggers a card's entrance.
+                    // An effect installed again keeps its id, so the key also
+                    // holds what its card says. The index only staggers a
+                    // card's entrance.
                     <For
                         each=move || shown_effects.get().into_iter().enumerate()
-                        key=|(_, effect)| effect.id.clone()
+                        key=|(_, effect)| card_key(effect)
                         children=move |(index, effect)| card(index, effect)
                     />
                 </div>
@@ -201,6 +203,23 @@ pub fn BrowsePane(
             </div>
         </div>
     }
+}
+
+/// What a card is keyed by: the effect, and everything the card says about
+/// it that a new version can change.
+fn card_key(effect: &EffectSummary) -> impl Eq + std::hash::Hash + use<> {
+    (
+        effect.id.clone(),
+        effect.name.clone(),
+        effect.description.clone(),
+        effect.author.clone(),
+        effect.version.clone(),
+        effect.cover_image_url.clone(),
+        effect.category.to_string(),
+        effect.tags.clone(),
+        effect.runnable,
+        effect.audio_reactive,
+    )
 }
 
 /// Card-shaped stand-ins while the catalog loads.

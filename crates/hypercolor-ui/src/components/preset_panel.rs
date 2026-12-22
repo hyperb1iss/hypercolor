@@ -91,6 +91,20 @@ pub fn PresetToolbar(
         eid
     });
 
+    // A name being typed or a delete being confirmed belongs to the effect and
+    // zone it was opened on.
+    let shown_on = Memo::new(move |_| {
+        let zone = zones_ctx.target_zone().map(|zone| zone.id);
+        (effect_id.get(), zone)
+    });
+    Effect::new(move |previous: Option<(Option<String>, Option<String>)>| {
+        let next = shown_on.get();
+        if previous.is_some_and(|previous| previous != next) {
+            set_mode.set(ToolbarMode::Idle);
+        }
+        next
+    });
+
     // The daemon owns preset provenance for both bundled and saved entries.
     Effect::new(move |_| {
         let next_selected = active_preset_id_signal
@@ -284,14 +298,7 @@ pub fn PresetToolbar(
     };
 
     // Rename preset
-    let on_rename = move |new_name: String| {
-        let Some(preset) = selected_preset.get() else {
-            return;
-        };
-        if !preset.editable {
-            return;
-        }
-        let eid = effect_id.get().unwrap_or_default();
+    let on_rename = move |(preset, new_name): (api::EffectPresetSummary, String)| {
         let pid = preset.id.clone();
         let refresh = refresh_presets;
         set_mode.set(ToolbarMode::Idle);
@@ -299,7 +306,7 @@ pub fn PresetToolbar(
             let req = api::SavePresetRequest {
                 name: new_name,
                 description: None,
-                effect: eid,
+                effect: preset.effect_id,
                 controls: Some(serde_json::Value::Object(controls_to_json(
                     &preset.controls,
                 ))),
@@ -316,17 +323,13 @@ pub fn PresetToolbar(
     };
 
     // Delete preset
-    let on_delete = move |()| {
-        let Some(preset) = selected_preset.get() else {
-            return;
-        };
-        if !preset.editable {
-            return;
-        }
+    let on_delete = move |preset: api::EffectPresetSummary| {
         let previous_selection = selected_id.get_untracked();
-        let pid = preset.id.clone();
+        let pid = preset.id;
         let refresh = refresh_presets;
-        set_selected_id.set(None);
+        if previous_selection.as_ref() == Some(&pid) {
+            set_selected_id.set(None);
+        }
         set_mode.set(ToolbarMode::Idle);
         leptos::task::spawn_local(async move {
             match api::delete_preset(&pid).await {
@@ -342,14 +345,20 @@ pub fn PresetToolbar(
         });
     };
 
+    // Rename and Delete keep hold of the preset they were opened on, so the
+    // one they name is the one they change whatever is selected by then.
+    let open_on_selected = move |mode: fn(api::EffectPresetSummary) -> ToolbarMode| {
+        if let Some(preset) = selected_preset
+            .get_untracked()
+            .filter(|preset| preset.editable)
+        {
+            set_mode.set(mode(preset));
+        }
+    };
+
     view! {
         <div class="py-0.5">
             {move || {
-                // Untracked: a refreshed preset list must not rebuild a form
-                // someone is typing in.
-                let selected_name = selected_preset
-                    .with_untracked(|preset| preset.as_ref().map(|preset| preset.name.clone()))
-                    .unwrap_or_default();
                 match mode.get() {
                     ToolbarMode::Idle => view! {
                         <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -366,8 +375,8 @@ pub fn PresetToolbar(
                                 modified=active_preset_modified
                                 on_save=Callback::new(on_save)
                                 on_new=Callback::new(move |()| set_mode.set(ToolbarMode::Creating))
-                                on_rename=Callback::new(move |()| set_mode.set(ToolbarMode::Renaming))
-                                on_delete=Callback::new(move |()| set_mode.set(ToolbarMode::Deleting))
+                                on_rename=Callback::new(move |()| open_on_selected(ToolbarMode::Renaming))
+                                on_delete=Callback::new(move |()| open_on_selected(ToolbarMode::Deleting))
                             />
                         </div>
                     }
@@ -381,19 +390,19 @@ pub fn PresetToolbar(
                         />
                     }
                         .into_any(),
-                    ToolbarMode::Renaming => view! {
+                    ToolbarMode::Renaming(preset) => view! {
                         <InlineNameInput
                             prompt="Rename this preset"
-                            initial=selected_name
-                            on_submit=Callback::new(on_rename)
+                            initial=preset.name.clone()
+                            on_submit=Callback::new(move |name| on_rename((preset.clone(), name)))
                             on_cancel=to_idle
                         />
                     }
                         .into_any(),
-                    ToolbarMode::Deleting => view! {
+                    ToolbarMode::Deleting(preset) => view! {
                         <DeletePrompt
-                            name=selected_name
-                            on_confirm=Callback::new(on_delete)
+                            name=preset.name.clone()
+                            on_confirm=Callback::new(move |()| on_delete(preset.clone()))
                             on_cancel=to_idle
                         />
                     }
@@ -404,12 +413,12 @@ pub fn PresetToolbar(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 enum ToolbarMode {
     Idle,
     Creating,
-    Renaming,
-    Deleting,
+    Renaming(api::EffectPresetSummary),
+    Deleting(api::EffectPresetSummary),
 }
 
 fn preset_controls_modified(

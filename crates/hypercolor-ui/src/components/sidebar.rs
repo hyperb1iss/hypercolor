@@ -91,6 +91,11 @@ pub fn Sidebar(#[prop(into)] on_search: Callback<()>) -> impl IntoView {
     let rail_choice = RwSignal::new(RailChoice::load());
     let collapsed = Memo::new(move |_| rail_choice.get().is_rail(narrow.get()));
 
+    // The rail has no thumbnail or name, so it steps through effects only
+    // where the page itself offers no way to.
+    let canvas_mode = use_now_playing().canvas_mode;
+    let rail_steps = Memo::new(move |_| canvas_mode.get() == NowPlayingCanvasMode::Preview);
+
     let location = use_location();
     // Extension-contributed nav items and footer widgets (both empty in the
     // standalone OSS app).
@@ -283,7 +288,12 @@ pub fn Sidebar(#[prop(into)] on_search: Callback<()>) -> impl IntoView {
             // a palette or name change never rebuilds the live thumbnail.
             {move || has_active.get().then(|| if collapsed.get() {
                 view! {
-                    <div class="flex shrink-0 justify-center border-t border-edge-subtle py-2">
+                    <div class="flex shrink-0 flex-col items-center gap-1 border-t border-edge-subtle py-2">
+                        <Show when=move || rail_steps.get()>
+                            <StepButtons class=format!(
+                                "{LEVEL_BUTTON_CLASS} text-fg-tertiary hover:text-fg-primary"
+                            ) />
+                        </Show>
                         <OutputToggle />
                     </div>
                 }.into_any()

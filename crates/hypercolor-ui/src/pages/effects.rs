@@ -237,6 +237,17 @@ pub fn EffectsPage() -> impl IntoView {
     let phone = crate::viewport::is_phone_layout();
     let narrow = Memo::new(move |_| phone.get() || !space.get().fits_two_columns());
 
+    // The player stands in for the preview Browse leaves out.
+    let now_playing = crate::components::now_playing::use_now_playing();
+    Effect::new(move |_| {
+        now_playing
+            .effects_one_column
+            .set(measured.get() && narrow.get());
+    });
+    on_cleanup(move || {
+        now_playing.effects_one_column.try_set(false);
+    });
+
     // A narrow page shows Browse (the grid) or Controls (the live preview
     // and controls), so neither scrolls past the other. The view lives in
     // the URL (see `phone_view`): every switch writes it and the page reads

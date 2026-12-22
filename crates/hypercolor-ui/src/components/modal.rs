@@ -7,6 +7,8 @@
 //! backdrop classes through untouched and render their panel as children, so
 //! adopting the wrapper never changes how a modal looks.
 
+use std::cell::{Cell, RefCell};
+
 use hypercolor_leptos_ext::events::document as browser_document;
 use leptos::ev;
 use leptos::portal::Portal;
@@ -41,6 +43,42 @@ fn focusable_elements(dialog: &web_sys::HtmlElement) -> Vec<web_sys::HtmlElement
             is_tab_stop(element.tab_index(), inert, rendered)
         })
         .collect()
+}
+
+thread_local! {
+    /// The dialogs open now, in the order they opened.
+    static OPEN: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static NEXT_ID: Cell<u64> = const { Cell::new(0) };
+}
+
+/// One open dialog's place in the pile. Every dialog hears every key on the
+/// window, so each asks whether it is the one on top before it answers.
+#[derive(Debug, Clone, Copy)]
+pub struct ModalPlace(u64);
+
+impl ModalPlace {
+    /// Join the pile, on top.
+    #[must_use]
+    pub fn open() -> Self {
+        let id = NEXT_ID.with(|next| {
+            let id = next.get();
+            next.set(id + 1);
+            id
+        });
+        OPEN.with_borrow_mut(|open| open.push(id));
+        Self(id)
+    }
+
+    /// Leave the pile, from wherever in it this dialog is.
+    pub fn close(self) {
+        OPEN.with_borrow_mut(|open| open.retain(|id| *id != self.0));
+    }
+
+    /// Whether no dialog opened after this one is still open.
+    #[must_use]
+    pub fn is_on_top(self) -> bool {
+        OPEN.with_borrow(|open| open.last() == Some(&self.0))
+    }
 }
 
 fn active_element() -> Option<web_sys::Element> {
@@ -139,7 +177,9 @@ pub fn Modal(
     // removes a window listener on its own, so the handle is removed when
     // the modal unmounts; a leaked one would keep answering Escape and Tab
     // for a dialog that is gone.
+    let place = ModalPlace::open();
     let keydown = window_event_listener(ev::keydown, move |event| match event.key().as_str() {
+        _ if !place.is_on_top() => {}
         "Escape" if !event.default_prevented() && can_dismiss() => {
             event.prevent_default();
             on_close.run(());
@@ -197,7 +237,10 @@ pub fn Modal(
         }
         _ => {}
     });
-    on_cleanup(move || keydown.remove());
+    on_cleanup(move || {
+        place.close();
+        keydown.remove();
+    });
 
     view! {
         <Portal>

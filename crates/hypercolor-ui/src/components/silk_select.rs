@@ -150,7 +150,14 @@ pub fn SilkSelect(
                 .flatten()?;
             options.with(|opts| opts.get(index).map(|(value, _)| value.clone()))
         });
-        Effect::new(move |_| on_highlight.run(lit.get()));
+        Effect::new(move |previous: Option<Option<String>>| {
+            let next = lit.get();
+            // Opening on nothing says nothing.
+            if previous.unwrap_or_default() != next {
+                on_highlight.run(next.clone());
+            }
+            next
+        });
     }
 
     // Keep the keyboard highlight in sync with open state and scroll it
@@ -161,11 +168,16 @@ pub fn SilkSelect(
             if highlighted.get_untracked().is_some() {
                 highlighted.set(None);
             }
+            // A panel that unmounts under the pointer never sees it leave.
+            pointed.set(None);
             return;
         }
         let Some(index) = highlighted.get() else {
             return;
         };
+        // Only the keyboard moves this, and it takes over from a pointer
+        // left resting on the list.
+        pointed.set(None);
         let id = format!("silk-select-{select_id}-opt-{index}");
         request_animation_frame(move || {
             if let Some(doc) = browser_document()

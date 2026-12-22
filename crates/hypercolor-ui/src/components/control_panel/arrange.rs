@@ -20,7 +20,7 @@ pub struct WideControl {
 pub enum Row {
     /// The group's colors, side by side.
     Colors(Vec<ControlDefinition>),
-    Control(ControlDefinition),
+    Control(Box<ControlDefinition>),
 }
 
 /// Controls the effect put under one name.
@@ -97,7 +97,7 @@ pub fn arrange(controls: Vec<ControlDefinition>) -> Arrangement {
 
 fn place(rows: &mut Vec<Row>, control: ControlDefinition) {
     if !matches!(control.control_type, ControlType::ColorPicker) {
-        rows.push(Row::Control(control));
+        rows.push(Row::Control(Box::new(control)));
         return;
     }
     let colors = rows.iter_mut().find_map(|row| match row {

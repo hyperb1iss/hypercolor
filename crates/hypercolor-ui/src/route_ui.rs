@@ -120,13 +120,13 @@ pub fn route_is_active(pathname: &str, route: &str) -> bool {
 pub fn mounted_canvas_mode(
     pathname: &str,
     view: Option<&str>,
-    phone: bool,
+    one_column: bool,
 ) -> NowPlayingCanvasMode {
     let mount = use_context::<UiMount>().unwrap_or_default();
     now_playing_canvas_mode(
         mount.relative_path(pathname).unwrap_or_default(),
         view,
-        phone,
+        one_column,
     )
 }
 
@@ -138,14 +138,14 @@ pub enum NowPlayingCanvasMode {
 
 /// The player's thumbnail for an application-relative `path`: a palette
 /// swatch where the page shows its own preview, the live canvas elsewhere.
-/// `view` and `phone` are as in [`page_has_own_preview`].
+/// `view` and `one_column` are as in [`page_has_own_preview`].
 #[must_use]
 pub fn now_playing_canvas_mode(
     path: &str,
     view: Option<&str>,
-    phone: bool,
+    one_column: bool,
 ) -> NowPlayingCanvasMode {
-    if page_has_own_preview(path, view, phone) {
+    if page_has_own_preview(path, view, one_column) {
         NowPlayingCanvasMode::Palette
     } else {
         NowPlayingCanvasMode::Preview
@@ -157,14 +157,16 @@ pub fn now_playing_canvas_mode(
 /// list. The player hides its live thumbnail on these pages. Every preview
 /// follows the shared selected zone, including the player thumbnail.
 ///
-/// `view` is the address's `view` query value and `phone` the phone
-/// layout. A phone splits Effects into Browse and Controls, and only
-/// Controls mounts the cabinet, so Effects counts as having its own
-/// preview there only in Controls. Wider layouts ignore the view.
+/// `view` is the address's `view` query value. `one_column` says Effects
+/// has no room for the grid beside the cabinet: every phone, and a wider
+/// window whose sidebar leaves too little. It splits into Browse and
+/// Controls there, and only Controls mounts the cabinet, so Effects counts
+/// as having its own preview only in Controls. With room for both, the
+/// view is ignored.
 #[must_use]
-pub fn page_has_own_preview(path: &str, view: Option<&str>, phone: bool) -> bool {
+pub fn page_has_own_preview(path: &str, view: Option<&str>, one_column: bool) -> bool {
     if path.starts_with("/effects") {
-        return !phone || PhoneView::from_query(view) == PhoneView::Controls;
+        return !one_column || PhoneView::from_query(view) == PhoneView::Controls;
     }
     path == "/" || path.starts_with("/studio")
 }
