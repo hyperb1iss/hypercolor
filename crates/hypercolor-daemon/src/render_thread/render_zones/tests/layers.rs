@@ -567,29 +567,77 @@ fn cpu_frame_pixel(frame: &ProducerFrame, x: u32, y: u32) -> Rgba {
     canvas.get_pixel(x, y)
 }
 
+fn blinking_media_zone(root: &std::path::Path, width: u16, height: u16) -> (ZoneRuntime, Zone) {
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let mut library = AssetLibrary::open(root.join("assets")).expect("asset library should open");
+    let upload = library
+        .add_bytes(
+            &two_frame_gif_bytes(width, height, RED, BLUE),
+            AssetUploadOptions::new("blink.gif"),
+        )
+        .expect("GIF upload should be accepted");
+    let asset_library = Arc::new(RwLock::new(library));
+    let mut zone = sample_zone(4, 4);
+    zone.layers = vec![media_layer("Blink", upload.record.id)];
+    (ZoneRuntime::with_asset_library(4, 4, asset_library), zone)
+}
+
+#[test]
+fn native_size_media_keeps_its_pixels_without_occupying_scene_slots() {
+    let tempdir = tempfile::tempdir().expect("test asset directory");
+    let (mut runtime, zone) = blinking_media_zone(tempdir.path(), 4, 4);
+    let registry = EffectRegistry::new(Vec::new());
+    let mut zones = Vec::new();
+    let mut render = |runtime: &mut ZoneRuntime, elapsed_ms| {
+        render_scene_for_test(
+            runtime,
+            std::slice::from_ref(&zone),
+            1,
+            elapsed_ms,
+            &HashMap::new(),
+            &registry,
+            &mut zones,
+        )
+        .expect("media zone should render")
+    };
+    render(&mut runtime, 0);
+    runtime.settle_media_for_test();
+    let mut held = Vec::new();
+    for tick in 0..40 {
+        let result = render(&mut runtime, 1_000 + tick * 50);
+        assert_eq!(result.producer_full_frame_copy.count, 0);
+        let ProducerFrame::Surface(surface) = result.scene_frame else {
+            panic!("media should publish an immutable surface");
+        };
+        held.push(surface);
+    }
+    assert_ne!(held[0].storage_identity(), held[2].storage_identity());
+    for (index, surface) in held.iter().enumerate() {
+        let picture = index / 2 % 2;
+        assert_eq!(
+            surface.storage_identity(),
+            held[picture * 2].storage_identity()
+        );
+        assert_eq!(
+            surface.get_pixel(1, 1),
+            [Rgba::new(255, 0, 0, 255), Rgba::new(0, 0, 255, 255)][picture]
+        );
+    }
+    assert_eq!(runtime.scene_surface_pool_shared_published_slots(), 0);
+    assert_eq!(runtime.scene_surface_pool_grown_slots(), 0);
+    assert_eq!(runtime.scene_surface_pool_saturation_reallocs(), 0);
+}
+
 /// A media layer whose frame has not changed is blended from the drawing
 /// the compositor already made of it, and the render that first reaches a
 /// new frame draws and shows that frame.
 #[test]
 fn cpu_compositor_draws_a_media_frame_once_until_it_changes() {
-    const RED: [u8; 4] = [255, 0, 0, 255];
-    const BLUE: [u8; 4] = [0, 0, 255, 255];
     let tempdir = tempfile::tempdir().expect("test asset tempdir should be created");
-    let mut library =
-        AssetLibrary::open(tempdir.path().join("assets")).expect("asset library should open");
-    // Larger than the zone, so every composition of it has to be drawn
-    // down to the zone's size.
-    let upload = library
-        .add_bytes(
-            &two_frame_gif_bytes(8, 6, RED, BLUE),
-            AssetUploadOptions::new("blink.gif"),
-        )
-        .expect("GIF upload should be accepted");
-    let asset_library = Arc::new(RwLock::new(library));
-    let mut runtime = ZoneRuntime::with_asset_library(4, 4, asset_library);
+    // Larger than the zone, so every new picture has to be drawn down to size.
+    let (mut runtime, zone) = blinking_media_zone(tempdir.path(), 8, 6);
     let registry = EffectRegistry::new(Vec::new());
-    let mut zone = sample_zone(4, 4);
-    zone.layers = vec![media_layer("Blink", upload.record.id)];
     let mut sparkleflinger = SparkleFlinger::cpu();
     let mut zone_colors = Vec::new();
     let mut render = |runtime: &mut ZoneRuntime, elapsed_ms| {

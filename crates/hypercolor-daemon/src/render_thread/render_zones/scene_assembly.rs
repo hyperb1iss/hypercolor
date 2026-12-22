@@ -261,6 +261,7 @@ impl ZoneRuntime {
             frame
         };
         let Some(scene_frame) = self.surface_backed_scene_frame(
+            scene_zone,
             scene_frame,
             &mut rendered_zones.producer_full_frame_copy,
         )?

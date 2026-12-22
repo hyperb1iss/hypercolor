@@ -1,8 +1,9 @@
 use hypercolor_types::canvas::{RenderSurfacePool, SurfaceStateCounts};
-use hypercolor_types::scene::ZoneId;
+use hypercolor_types::layer::LayerSource;
+use hypercolor_types::scene::{Zone, ZoneId};
 
 use super::ZoneRuntime;
-use super::frame_helpers::surface_backed_frame;
+use super::frame_helpers::{single_unscoped_layer, surface_backed_frame};
 use crate::performance::FullFrameCopyMetrics;
 use crate::render_thread::producer_queue::ProducerFrame;
 
@@ -34,12 +35,21 @@ impl ZoneRuntime {
 
     pub(super) fn surface_backed_scene_frame(
         &mut self,
+        zone: &Zone,
         frame: ProducerFrame,
         full_frame_copy: &mut FullFrameCopyMetrics,
     ) -> anyhow::Result<Option<ProducerFrame>> {
         let Some(surface_pool) = &mut self.scene_surface_pool else {
             return Ok(Some(frame));
         };
+        // The decoder already owns these immutable pixels. Sharing the
+        // backing with a pool slot would pin the slot until eviction.
+        if matches!(&frame, ProducerFrame::Surface(surface) if surface.generation() == 0)
+            && single_unscoped_layer(zone)
+                .is_some_and(|layer| matches!(layer.source, LayerSource::Media { .. }))
+        {
+            return Ok(Some(frame));
+        }
         surface_backed_frame(surface_pool, frame, full_frame_copy)
     }
 
