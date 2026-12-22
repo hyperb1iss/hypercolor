@@ -39,7 +39,7 @@ These paths sit outside the `/api/v1` tree:
 
 | Path | Purpose |
 | --- | --- |
-| `/health` | Liveness and readiness check. No authentication and no envelope. |
+| `/health` | Liveness and readiness check. No authentication, and a plain JSON object instead of the envelope. |
 | `/mcp` | MCP server (Streamable HTTP), mounted only when `mcp.enabled` is true. |
 
 Everything else lives under `/api/v1`. Path parameters use brace syntax, so a
@@ -54,8 +54,12 @@ device route is `/api/v1/devices/{id}`, not `:id`.
 - **Collections.** List routes put `items` and `total` under `data`, plus a
   `page` block on the routes that genuinely page. See
   [list responses](@/api/rest-envelope-and-errors.md#list-responses).
-- **Authentication.** Loopback clients need no key, except for screen capture
-  and host input. Remote clients send
+- **Request bodies.** Send `Content-Type: application/json` with every JSON body.
+  Where a body is optional, a request without that header counts as having none.
+  See [always send the content type](@/api/rest-envelope-and-errors.md#always-send-the-content-type).
+- **Authentication.** Loopback clients need no key for ordinary control. Screen
+  capture, the audio source, host input, macOS media access, and a full config
+  reset need a control key even there. Remote clients send
   `Authorization: Bearer <key>`: `HYPERCOLOR_API_KEY` grants control and
   `HYPERCOLOR_READ_API_KEY` grants reads. See
   [auth & security](@/api/auth-and-security.md).
@@ -63,8 +67,8 @@ device route is `/api/v1/devices/{id}`, not `:id`.
   `If-Match`, so a stale write returns `412 Precondition Failed` instead of
   overwriting a concurrent edit. Control-value patches never use `If-Match`.
   See [Zone API and concurrency](@/studio/zone-api-and-concurrency.md#optimistic-concurrency).
-- **Daemon restarts.** Every response carries a `hypercolor-run-epoch` header
-  that changes when the daemon restarts. See
+- **Daemon restarts.** Once startup is done, every response carries a
+  `hypercolor-run-epoch` header that changes when the daemon restarts. See
   [the run epoch header](@/api/rest-envelope-and-errors.md#the-run-epoch-header).
 
 # @outro
@@ -85,13 +89,19 @@ generated Python client.
 
 Use this in your reconnect loop and readiness probes.
 
+`200` with `"status": "healthy"` means the daemon is ready. `503` with
+`"status": "degraded"` means it is up but a check failed: the render loop has
+stopped, or there are devices and no backend to drive them. `checks` says which.
+
 The daemon answers as soon as its port is bound, before startup finishes. While
-it is still starting, `/health` returns `503` with `"status": "starting"` and a
-`startup` block naming the current `phase`, a `sequence` counter that advances
+it is still starting, a request from the same machine gets `503` with
+`"status": "starting"` and a `startup` block naming the current `phase`, a
+`sequence` counter that advances
 each time startup completes a unit of work (a phase, or a step inside one such
 as loading one effect file or compiling one compositor pipeline), and, while a
 step is running, a `detail` naming it. Every other route returns
-`503 service_unavailable`. Only `200` means the daemon is ready.
+`503 service_unavailable` until startup is done, and so does `/health` for a
+request from another machine.
 
 ```json
 {
@@ -499,6 +509,9 @@ applied transition, and the output-wake outcome. A post-commit wake failure is
 reported inside a `200` response. Repair output through `PATCH /output` instead
 of retrying apply, because every apply creates another layer id.
 
+Send `Content-Type: application/json` with the body. Without it the daemon reads
+no body, so the effect goes to the primary zone with its default controls.
+
 # GET /api/v1/effects/{id}/presets
 
 Lists the bundled and saved presets available for this effect.
@@ -506,8 +519,10 @@ Lists the bundled and saved presets available for this effect.
 # POST /api/v1/effects/{id}/presets/{preset}/apply
 
 Applies the preset through the same stack-replacement contract as
-`POST /effects/{id}/apply`. Preset CRUD remains under `/library/presets`, but
-the library does not expose a second apply route.
+`POST /effects/{id}/apply`, content type included. `{id}` is the effect's ID or
+name, but `{preset}` is the preset's ID only, and a name is `404`. The IDs of
+bundled and saved presets are in `GET /effects/{id}/presets`. Preset CRUD remains
+under `/library/presets`, but the library does not expose a second apply route.
 
 # POST /api/v1/effects/rescan
 
@@ -838,6 +853,11 @@ to take every saved scene off at once, or off the zones in `zones`.
 }
 ```
 
+Send `Content-Type: application/json` with the body. Without it the daemon reads
+no body and ignores `zones`, which puts the scene on in every zone it covers. The
+same happens when `zones` is misspelled, because this route ignores fields it
+does not know.
+
 Send `{}` to use the scene's authored transition for all of its zones. The
 response reports the post-commit layout and brightness outcomes separately,
 because either side effect may fail after the scene switch has committed. A
@@ -893,9 +913,12 @@ body, with any content type, is the same as none.
 
 # POST /api/v1/scene/clear
 
-Clears every lighting layer stack, or pass `{ "zone": "<zone_uuid>" }` to
-clear one zone. A screen's view remains owned by the display API, and a
-targeted clear of one is rejected. This is the canonical stop gesture. It
+Clears every lighting layer stack, or pass `{ "zone": "<zone_uuid>" }` with
+`Content-Type: application/json` to clear one zone. Without that header the daemon
+reads no body and clears them all.
+
+A screen's view remains owned by the display API, and a targeted clear of one is
+rejected. This is the canonical stop gesture. It
 removes whole-zone and scoped layers alike, with one exception: a layer whose
 scope reaches only screens is a face, not lighting, and stays. A zone whose
 scene is snapshot-locked answers `409 conflict`, and so does clearing every zone
@@ -1214,7 +1237,8 @@ A preset is an effect plus a set of control values. Apply one through
 is the only apply contract, and the library owns storage and CRUD.
 
 Every `/library/presets/{id}` route takes the preset's ID or its name in any
-case. The list starts with the most recently changed.
+case. The apply route takes only the ID, which every preset carries as `id`. The
+list starts with the most recently changed.
 
 # POST /api/v1/library/presets
 
@@ -1232,6 +1256,11 @@ Saves the effect and control values you send; it does not read what is playing.
 Control values are plain JSON here: a number, `true` or `false`, text, or four
 numbers from 0 to 1 for a color with alpha. They are checked against the effect's
 controls. The answer carries them in the typed form the rest of the API uses.
+
+# PUT /api/v1/library/presets/{id}
+
+Replaces the whole preset, so send all of it. `name` and `effect` are required,
+and `description`, `controls`, and `tags` are cleared when you leave them out.
 
 # @section library Playlists /api/v1/library/playlists
 
@@ -1257,8 +1286,9 @@ An item without `duration_ms` plays for 30 seconds. `loop_enabled` defaults to
 
 # PUT /api/v1/library/playlists/{id}
 
-Replaces the name, the description, and the whole item list. Only `loop_enabled`
-keeps its value when you leave it out.
+Replaces the name, the description, and the whole item list, so send every item
+you want to keep. Leaving out `items`, or misspelling it, saves an empty playlist.
+Only `loop_enabled` keeps its value when you leave it out.
 
 # GET /api/v1/library/playlists/active
 

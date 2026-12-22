@@ -4,15 +4,19 @@ description = "The shared REST envelope: meta fields, success and error shapes, 
 weight = 20
 +++
 
-Every JSON response under `/api/v1` is wrapped in one of two envelopes. Success
+JSON responses under `/api/v1` are wrapped in one of two envelopes. Success
 bodies carry their payload under `data`; error bodies carry an error detail under
 `error`. Both always include a `meta` block with the API version, a correlation
 ID, and a generation timestamp.
 
-Two kinds of success body are not wrapped. Routes that serve a file or a picture
-(asset contents, effect covers, canvas and display frames, a backup) answer with
-the bytes themselves, and `GET /health` answers with a plain JSON object so that
-simple health checks can read it. Their errors use the envelope like any other.
+These answers are not wrapped:
+
+- **Files and pictures** (asset contents, effect covers, canvas and display frames,
+  a backup) are the bytes themselves. Their errors use the envelope.
+- **`GET /api/v1/openapi.json`** is the bare OpenAPI document, and `/api/v1/docs` is
+  a web page.
+- **`GET /health`** is a plain JSON object that simple health checks can read, with
+  `200` when the daemon is healthy and with `503` when it is not.
 
 ## Success envelope
 
@@ -175,9 +179,9 @@ decoder reports one (`zones[0].brightness`, `limit`).
 | Rejection | `code` | HTTP status |
 | --- | --- | --- |
 | Body is not valid JSON, or a path segment will not parse | `malformed_request` | `400 Bad Request` |
-| JSON body has an unknown field, misses a required one, or has a wrong type | `validation_error` | `422 Unprocessable Entity` |
+| JSON body misses a required field, has a wrong type, or has an unknown field on a route that [refuses them](#unknown-fields) | `validation_error` | `422 Unprocessable Entity` |
 | Query parameter has an unknown value or the wrong type | `validation_error` | `422 Unprocessable Entity` |
-| Body sent without `Content-Type: application/json` | `unsupported_media_type` | `415 Unsupported Media Type` |
+| Body sent with a `Content-Type` other than `application/json`, or with none where the body is required | `unsupported_media_type` | `415 Unsupported Media Type` |
 | Body larger than the route accepts (2 MiB unless the route documents its own limit; `details.limit_bytes` is omitted here) | `payload_too_large` | `413 Payload Too Large` |
 
 For example, a scene replacement carrying a field the contract does not define
@@ -194,11 +198,35 @@ returns:
 }
 ```
 
+### Always send the content type
+
+Send `Content-Type: application/json` with every JSON body. On a route whose body is
+optional, a request without the header counts as having no body, and the route does
+what it does by default. `POST /scene/clear` meant for one zone then clears every
+zone, `POST /scenes/{id}/activate` puts the scene on everywhere it covers, and an
+effect or preset apply goes to the primary zone with the default controls.
+
+`curl -d` and `fetch` send another type unless you set the header, which is a `415`.
+Python's `requests` sends none for `data=` with a string; pass `json=` instead.
+
+### Unknown fields
+
+A route refuses a field it doesn't know when its request schema in the
+[OpenAPI document](@/api/openapi.md) has `"additionalProperties": false`. The writes
+to the live scene, its zones and layers, the output, and effect applies all do. The
+other routes ignore the field, so a misspelled optional one acts as if you had left
+it out. Read the answer back where leaving a field out means something:
+
+- `items` on a playlist update: the playlist ends up empty.
+- `controls`, `tags`, or `description` on a preset update: they are cleared.
+- `zones` when you create or activate a scene: the scene takes every zone.
+
 ### While the daemon starts
 
-The daemon answers before it has finished starting. Until then every route but
-`/health` returns `503` with `service_unavailable`. From the same machine,
-`details` says how far startup has got. Wait a moment and retry.
+The daemon answers before it has finished starting. Until then every route returns
+`503`, with the code `service_unavailable`. From the same machine, `details` says
+how far startup has got, and `/health` answers with its plain object, whose `status`
+is `starting`. Wait a moment and retry.
 
 ## The run epoch header
 

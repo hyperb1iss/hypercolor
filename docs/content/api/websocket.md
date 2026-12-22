@@ -266,7 +266,8 @@ A failed command has the real HTTP status and the same `error` object REST uses:
 ### zone_layout_preview
 
 Try out positions for one zone's outputs without saving them, the way Studio
-does while you drag. Needs a control key once keys are configured.
+does while you drag. From the same machine it needs no key. Over the network it
+needs a control key, and a connection opened with a read key is refused.
 
 ```json
 {
@@ -321,8 +322,12 @@ has nothing on it shows black. If the ID doesn't match a zone, the preview opens
 and stays silent until one with that ID appears.
 
 Subscribe again with the same key to resize or point somewhere else. Each entry
-in the reply has a `publication_id`. Closing a preview and opening it again under
-the same key makes a new one, so ignore frames that belong to an older ID.
+in the reply has a `publication_id`, which changes when you close a preview and open
+it again under the same key. Frames don't carry it, and you have nothing to filter:
+the daemon sends no more frames of the old preview once it answers the new
+subscription. The `publication_id` in a
+[chunk header](@/api/websocket-binary-frames.md#preview-chunk-envelope-0x0f) is a
+separate number that ties the chunks of one frame together.
 
 Send input to it by name:
 
@@ -538,14 +543,15 @@ Sent when a message of yours is refused.
 
 | `code` | You sent |
 | --- | --- |
-| `malformed_request` | Bad JSON, an unknown field or topic, an empty `topics` list, a missing or unwanted `key`, the same subscription twice, or a layout preview that doesn't fit the zone |
+| `malformed_request` | Bad JSON, an unknown field or topic, an empty `topics` list, a missing or unwanted `key`, the same subscription twice, input for an interactive preview that isn't open, or a layout preview that doesn't fit the zone |
 | `validation_error` | A config value out of range; `details.field` and `details.reason` say which |
 | `forbidden` | Something your credential doesn't allow |
 | `conflict` | A claim another preview already holds |
 | `service_unavailable` | A request for something the daemon can't provide right now |
 
-These are the same codes REST uses. Errors about an interactive preview name it
-in `details.preview_id`. A failed `command` comes back as a `response` instead.
+These are the same codes REST uses. An error about an interactive preview may name
+it in `details.preview_id`; the `message` always does when the preview isn't open.
+A failed `command` comes back as a `response` instead.
 
 ## Events
 

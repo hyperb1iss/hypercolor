@@ -18,9 +18,9 @@ server alternative.
 
 {% <callout type="info"> %}
 **The daemon must be running.** The CLI talks to the daemon on `:9420`. If
-nothing is listening, you will get a connection error. Start it with
-`hypercolor service start`, or launch the desktop app, and verify with
-`hypercolor status`. The one exception is `hypercolor service`, which manages
+nothing is listening, you will get a connection error. Launch the
+desktop app, or run `hypercolor service start` on Linux or `brew services start
+hypercolor` with Homebrew, and verify with `hypercolor status`. The one exception is `hypercolor service`, which manages
 the daemon process directly and never touches the API.
 {% </callout> %}
 
@@ -60,12 +60,18 @@ output: the daemon's `data` payload with the envelope stripped), and
 a shell loop).
 {% </callout> %}
 
-### Loopback needs no key
+### When you need a key
 
-Connecting from the same machine? You do not need an API key. The daemon exempts
-loopback clients from authentication, which is why local CLI, TUI, and web UI
-all work with zero configuration. You only need `--api-key` (or
-`HYPERCOLOR_API_KEY`) when reaching a daemon over the network with auth enabled.
+From the same machine, everyday control needs no API key: effects, scenes, devices,
+brightness, and most settings all work with zero configuration.
+
+Pass a control key with `--api-key` or `HYPERCOLOR_API_KEY` in two cases:
+
+- You reach a daemon over the network with auth enabled.
+- You run a command that starts or chooses a capture (screen, audio source, keyboard
+  and mouse), or a full `config reset`. These need the key
+  [even on the same machine](@/api/auth-and-security.md#the-loopback-exemption).
+
 The full auth model lives on the [auth and security](@/api/auth-and-security.md)
 page.
 
@@ -536,32 +542,46 @@ hypercolor library favorites remove borealis
 
 # Presets
 hypercolor library presets create "Warm Pulse" --effect breathing \
-  -c speed=8 -c max_brightness=0.8 -t cozy --description "Slow amber breathing"
+  -c speed=8 -c maxBrightness=80 -t cozy --description "Slow amber breathing"
 hypercolor library presets list
 hypercolor library presets info "Warm Pulse"
-hypercolor library presets apply "Warm Pulse"
-hypercolor library presets update "Warm Pulse" --data '{"description": "Updated"}'
-hypercolor library presets delete "Warm Pulse" --yes
+hypercolor library presets update "Warm Pulse" --data '{
+  "name": "Warm Pulse", "effect": "breathing", "description": "Slower still",
+  "controls": {"speed": 6, "maxBrightness": 80}, "tags": ["cozy"]}'
+hypercolor library presets apply \
+  "$(hypercolor library presets info "Warm Pulse" --json | jq -r '.id')"
 
 # Playlists
 hypercolor library playlists create "Evening" \
-  -i effect:borealis:30000 -i preset:warm-pulse:60000:1500
+  -i effect:borealis:30000 -i "preset:Warm Pulse:60000"
 hypercolor library playlists list
 hypercolor library playlists info "Evening"
-hypercolor library playlists update "Evening" \
-  --data '{"name": "Evening", "items": [{"target": {"type": "effect", "effect": "borealis"}, "duration_ms": 60000}]}'
+hypercolor library playlists update "Evening" --data '{
+  "name": "Evening", "items": [
+    {"target": {"type": "effect", "effect": "borealis"}, "duration_ms": 60000},
+    {"target": {"type": "preset", "preset_id": "Warm Pulse"}, "duration_ms": 60000}]}'
 hypercolor library playlists activate "Evening"
 hypercolor library playlists active
 hypercolor library playlists deactivate
+
+# Clean up
 hypercolor library playlists delete "Evening" --yes
+hypercolor library presets delete "Warm Pulse" --yes
 ```
 
 `presets create` takes repeatable `-c`/`--control key=value` pairs and
-`-t`/`--tag` values. `playlists create` takes repeatable `-i`/`--item` specs in
-the form `effect:<name>` or `preset:<name>`, optionally suffixed with
-`:duration_ms` and `:duration_ms:transition_ms`. The transition time is saved but
-not used yet. `playlists update` replaces the description and the whole item list,
-so send every item you want to keep. Playlists loop by default; pass `--no-loop` to play through once.
+`-t`/`--tag` values. The keys are the effect's own control IDs, which
+`hypercolor effects info breathing --json` lists. A preset or playlist can be named by
+its ID or its full name, except in `presets apply`, which takes the ID.
+
+`playlists create` takes repeatable `-i`/`--item` specs in the form `effect:<name>`
+or `preset:<name>`, optionally suffixed with `:duration_ms` and
+`:duration_ms:transition_ms`. The transition time is saved but not used yet.
+Playlists loop by default; pass `--no-loop` to play through once.
+
+Both `update` commands replace what is saved, so send all of it: `name`, `effect`,
+the description, and every control and tag for a preset; `name`, the description, and
+every item for a playlist. Only a playlist's loop setting stays when you leave it out.
 
 ## Network
 
@@ -630,7 +650,7 @@ hypercolor config get daemon.canvas_width
 hypercolor config set audio.smoothing 0.6
 hypercolor config set daemon.target_fps 60 --no-live  # Persist without touching the daemon
 hypercolor config reset audio.smoothing
-hypercolor config reset --yes                  # Full reset
+hypercolor config reset --yes                  # Full reset; needs a control key
 hypercolor config path                         # Print the config file location
 ```
 
@@ -726,10 +746,14 @@ hypercolor status --json | jq -r '.active_effect'
 hypercolor effects list --audio --json | jq -r '.items[].name'
 
 # Apply an effect only if a device is connected
-if [ "$(hypercolor devices list --json | jq '.items | length')" -gt 0 ]; then
+if hypercolor devices list --json |
+  jq -e 'any(.items[]; .status == "connected" or .status == "active")' > /dev/null; then
   hypercolor effects activate borealis
 fi
 ```
+
+`devices list` also returns devices that are switched off or unplugged, so check
+`status` and not only the number of rows.
 
 On error the CLI prints the message to stderr and exits `1`, or `2` for a mistake
 on the command line, so the usual shell control flow (`&&`, `||`, `set -e`) works as expected. Pair `--quiet` with

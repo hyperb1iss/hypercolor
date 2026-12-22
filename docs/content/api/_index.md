@@ -47,9 +47,10 @@ that are on. The [Studio docs](@/studio/_index.md) explain both.
 
 ## The response envelope
 
-Every JSON response under `/api/v1` has the same envelope: the payload in `data`,
-or the problem in `error`, and `meta` beside it. Routes that serve pictures or
-files send the bytes themselves, and `/health` answers with a plain object.
+JSON responses under `/api/v1` share one envelope: the payload in `data`, or the
+problem in `error`, and `meta` beside it. Routes that serve pictures or files send
+the bytes themselves, `/api/v1/openapi.json` is the bare OpenAPI document, and
+`/health` answers with a plain object.
 
 ```json
 {
@@ -89,9 +90,11 @@ Once you expose the daemon beyond loopback, two-tier bearer auth applies:
 - `HYPERCOLOR_READ_API_KEY`: read-only access
 
 Both are sent as `Authorization: Bearer <token>`; the CLI's `--api-key` flag does
-that for you. Screen capture and keyboard input always need the control key, even
-from the same machine. [Auth & security](@/api/auth-and-security.md) has the
-details, along with CORS, rate limits, and reverse proxies.
+that for you. Screen capture, choosing the audio source, turning on keyboard and mouse
+input, and a full config reset need the control key even
+[from the same machine](@/api/auth-and-security.md#the-loopback-exemption).
+[Auth & security](@/api/auth-and-security.md) also covers CORS, rate limits, and
+reverse proxies.
 
 ## MCP transport
 
