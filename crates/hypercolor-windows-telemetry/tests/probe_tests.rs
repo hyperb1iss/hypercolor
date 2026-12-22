@@ -54,7 +54,7 @@ fn smbus_broker_is_reported_on_windows_only() {
         match report.state {
             HardwareBrokerState::NotInstalled => {
                 assert!(
-                    report.remedy.contains("Install support"),
+                    report.remedy.contains("Motherboard and memory lighting"),
                     "{}",
                     report.remedy
                 );
