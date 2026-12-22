@@ -100,7 +100,8 @@ pub fn scene_outputs(scene: Option<&SceneDocument>) -> Vec<SceneOutput<'_>> {
 ///
 /// A device alone under its name keeps it. Twins take the name their one
 /// output carries in the scene, which is where people name them, and are
-/// numbered in the order of their addresses when the scene has none.
+/// numbered in the order of their addresses when the scene has none. A
+/// number another device already goes by is passed over.
 #[must_use]
 pub fn device_titles(
     devices: &[DeviceSummary],
@@ -116,7 +117,8 @@ pub fn device_titles(
     }
 
     let mut titles = HashMap::with_capacity(devices.len());
-    for (_, mut group) in groups {
+    let mut numbered = Vec::new();
+    for (key, mut group) in groups {
         let twins = group.len();
         if twins == 1 {
             let (device, title) = group.remove(0);
@@ -133,22 +135,48 @@ pub fn device_titles(
         group.sort_by(|(left, _), (right, _)| {
             natural_cmp(address(left), address(right)).then_with(|| left.id.cmp(&right.id))
         });
-        let given = given_names(&group, outputs);
-        for (index, (device, name)) in group.into_iter().enumerate() {
-            let given = given.as_ref().and_then(|given| given.get(&device.id));
-            let title = match given {
-                Some(given) => DeviceTitle {
-                    title: given.clone(),
-                    product: Some(name),
-                    twins,
-                },
-                None => DeviceTitle {
-                    title: format!("{name} {}", index + 1),
+        let Some(mut given) = given_names(&group, outputs) else {
+            numbered.push((key, group));
+            continue;
+        };
+        for (device, name) in group {
+            if let Some(title) = given.remove(&device.id) {
+                titles.insert(
+                    device.id.clone(),
+                    DeviceTitle {
+                        title,
+                        product: Some(name),
+                        twins,
+                    },
+                );
+            }
+        }
+    }
+
+    // Numbers come last, so they go around the names already taken.
+    let mut taken = titles
+        .values()
+        .map(|title| title.title.to_lowercase())
+        .collect::<HashSet<_>>();
+    numbered.sort_by(|(left, _), (right, _)| left.cmp(right));
+    for (_, group) in numbered {
+        let twins = group.len();
+        let mut numbers = 1_usize..;
+        for (device, name) in group {
+            let title = numbers
+                .by_ref()
+                .map(|number| format!("{name} {number}"))
+                .find(|title| !taken.contains(&title.to_lowercase()))
+                .unwrap_or(name);
+            taken.insert(title.to_lowercase());
+            titles.insert(
+                device.id.clone(),
+                DeviceTitle {
+                    title,
                     product: None,
                     twins,
                 },
-            };
-            titles.insert(device.id.clone(), title);
+            );
         }
     }
     titles

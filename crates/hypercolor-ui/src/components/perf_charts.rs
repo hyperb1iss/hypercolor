@@ -519,6 +519,11 @@ struct DistributionScale {
     budget_pct: f64,
 }
 
+/// The columns of a named reading: its label, a bar or line, and its value.
+/// In the narrowest panels the label and value give the bar their spare room.
+pub const READING_ROW: &str = "grid grid-cols-[5.5rem_minmax(0,1fr)_3rem] items-center gap-2 text-caption \
+     @[22rem]:grid-cols-[8.5rem_1fr_4rem] @[22rem]:gap-3";
+
 /// One percentile row — a label, a bar with the target marked on it, and the
 /// value. The skeleton is static, so per-tick updates only re-patch strings.
 #[component]
@@ -533,7 +538,7 @@ fn DistributionMarker(
     });
 
     view! {
-        <div class="grid grid-cols-[8.5rem_1fr_4rem] items-center gap-3 text-caption">
+        <div class=READING_ROW>
             <span class="truncate text-fg-secondary">{label}</span>
             <div class="relative h-1.5 rounded-full bg-surface-active">
                 <div
@@ -624,7 +629,7 @@ pub fn HitRateBar(
     });
 
     view! {
-        <div class="grid grid-cols-[8.5rem_1fr_4rem] items-center gap-3 text-caption">
+        <div class=READING_ROW>
             <span class="truncate text-fg-secondary">{label}</span>
             <div class="relative h-1.5 overflow-hidden rounded-full bg-surface-active">
                 <div

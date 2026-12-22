@@ -42,6 +42,13 @@ pub fn DeviceDriverControls(#[prop(into)] device_id: Signal<String>) -> impl Int
     });
     let surface_overrides = RwSignal::new(BTreeMap::<String, ControlSurfaceDocument>::new());
 
+    // Revisions start over with the daemon, so what an earlier connection
+    // delivered can't be compared with what this one lists.
+    Effect::new(move |_| {
+        ws_ctx.connection_generation.track();
+        surface_overrides.update(BTreeMap::clear);
+    });
+
     Effect::new(move |_| {
         let Some(event) = ws_ctx.last_control_surface_event.get() else {
             return;
@@ -109,13 +116,17 @@ pub fn DeviceDriverControls(#[prop(into)] device_id: Signal<String>) -> impl Int
     }
 }
 
+/// The listed surfaces with every newer copy an event brought in.
 fn merge_control_surface_overrides(
     mut surfaces: Vec<ControlSurfaceDocument>,
     overrides: BTreeMap<String, ControlSurfaceDocument>,
     device_id: &str,
 ) -> Vec<ControlSurfaceDocument> {
     for surface in &mut surfaces {
-        if let Some(fresh) = overrides.get(&surface.surface_id) {
+        if let Some(fresh) = overrides
+            .get(&surface.surface_id)
+            .filter(|fresh| fresh.revision > surface.revision)
+        {
             *surface = fresh.clone();
         }
     }

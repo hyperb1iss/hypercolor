@@ -24,6 +24,10 @@ pub const PHONE_MEDIA_QUERY: &str = "(width < 48rem)";
 /// below 1120px. Phones match too, where there is no sidebar at all.
 pub const NARROW_MEDIA_QUERY: &str = "(width < 70rem)";
 
+/// The media query matching windows too short for a live preview in the
+/// sidebar: the page links above it need the room.
+pub const SHORT_MEDIA_QUERY: &str = "(height < 48rem)";
+
 /// App-wide phone layout flag, provided once at the app root.
 #[derive(Clone, Copy)]
 pub struct PhoneLayout(pub Signal<bool>);
@@ -39,6 +43,13 @@ pub fn provide_phone_layout() {
 #[must_use]
 pub fn is_narrow_layout() -> Signal<bool> {
     media_query_signal(NARROW_MEDIA_QUERY)
+}
+
+/// Whether the window is too short for the sidebar's live preview. The
+/// listener lives as long as the calling owner.
+#[must_use]
+pub fn is_short_layout() -> Signal<bool> {
+    media_query_signal(SHORT_MEDIA_QUERY)
 }
 
 /// Whether the viewport is below the `md` breakpoint. Without the root

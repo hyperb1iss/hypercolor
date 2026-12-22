@@ -2,7 +2,7 @@
 
 use hypercolor_types::api::effects::EffectSummary;
 use hypercolor_types::effect::EffectCategory;
-use hypercolor_ui::pages::effects::filters::{CATEGORIES, EffectFilter, Reaction};
+use hypercolor_ui::pages::effects::filters::{CATEGORIES, EffectFilter, Reaction, stored_authors};
 use strum::VariantNames;
 
 fn effect(category: &str, capabilities: serde_json::Value) -> EffectSummary {
@@ -122,4 +122,18 @@ fn the_filter_survives_a_reload() {
 
     EffectFilter::default().remember();
     assert_eq!(EffectFilter::restore(), EffectFilter::default());
+}
+
+#[test]
+fn an_author_with_a_comma_is_still_one_author() {
+    let kept = std::collections::BTreeSet::from(["Doe, Jane".to_owned(), "hypercolor".to_owned()]);
+    let stored = serde_json::to_string(&kept).expect("a set of names serializes");
+    assert_eq!(stored_authors(&stored), kept);
+}
+
+#[test]
+fn a_filter_saved_by_an_earlier_version_is_still_read() {
+    let kept = stored_authors("hypercolor,nova");
+    assert_eq!(kept.into_iter().collect::<Vec<_>>(), ["hypercolor", "nova"]);
+    assert!(stored_authors("").is_empty());
 }

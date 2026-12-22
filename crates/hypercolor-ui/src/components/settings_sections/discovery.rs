@@ -270,12 +270,15 @@ fn HardwareSupportStatusPanel(
                 </p>
             })}
             <AdvancedDisclosure label="Details">
-                <div class="grid grid-cols-1 gap-x-8 pb-1 text-xs @md:grid-cols-2">
+                <SettingBlock
+                    keywords="Motherboard and memory lighting smbus pawnio ram dram support driver service installer"
+                    class="grid grid-cols-1 gap-x-8 pb-1 text-xs @md:grid-cols-2"
+                >
                     <SupportFact label="PawnIO driver" ready=status.pawnio_runtime_installed />
                     <SupportFact label="SMBus service installed" ready=status.smbus_service.installed />
                     <SupportFact label="SMBus service running" ready=service_running />
                     <SupportFact label="Installer included" ready=payload_ready />
-                </div>
+                </SettingBlock>
             </AdvancedDisclosure>
         </HardwareSupportFrame>
     }

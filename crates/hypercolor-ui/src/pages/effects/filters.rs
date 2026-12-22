@@ -152,7 +152,9 @@ impl EffectFilter {
                 .into_iter()
                 .filter(|reaction| reactions.contains(reaction.key()))
                 .collect(),
-            authors: list(AUTHORS_KEY),
+            authors: crate::storage::get(AUTHORS_KEY)
+                .map(|stored| stored_authors(&stored))
+                .unwrap_or_default(),
         }
     }
 
@@ -163,9 +165,23 @@ impl EffectFilter {
         crate::storage::set(FAVORITES_KEY, &self.favorites.to_string());
         let reactions = self.reactions.iter().map(|reaction| reaction.key());
         crate::storage::set(REACTIONS_KEY, &reactions.collect::<Vec<_>>().join(","));
-        let authors = self.authors.iter().map(String::as_str);
-        crate::storage::set(AUTHORS_KEY, &authors.collect::<Vec<_>>().join(","));
+        if let Ok(authors) = serde_json::to_string(&self.authors) {
+            crate::storage::set(AUTHORS_KEY, &authors);
+        }
     }
+}
+
+/// The authors a browser kept: a JSON list, since a name can hold a comma,
+/// or the comma-separated one earlier versions wrote.
+#[must_use]
+pub fn stored_authors(stored: &str) -> BTreeSet<String> {
+    serde_json::from_str(stored).unwrap_or_else(|_| {
+        stored
+            .split(',')
+            .filter(|author| !author.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
 }
 
 /// Add `entry` to a set of limits, or take it back out.

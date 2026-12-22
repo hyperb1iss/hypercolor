@@ -254,7 +254,10 @@ pub(super) fn RendererHardwarePanel(
                             sub=Memo::new(move |_| {
                                 metrics.with(|m| m.as_ref().map_or_else(
                                     || "No reading yet".to_owned(),
-                                    |m| failed_sends_label(output_error_count(m)),
+                                    |m| failed_sends_label(
+                                        m.devices.output_errors,
+                                        m.display_output.write_failures_total,
+                                    ),
                                 ))
                             })
                             // Failures since the start are history. Only one
@@ -1077,17 +1080,27 @@ fn gpu_share_label(gpu_frames: u64, cpu_frames: u64) -> String {
     }
 }
 
-fn failed_sends_label(count: u64) -> String {
-    match count {
-        0 => "No failed sends".to_owned(),
-        1 => "1 failed since start".to_owned(),
-        count => format!("{count} failed since start"),
+/// What went wrong with sending: failures in the latest frame while there
+/// are any, else the running total. The two count different things, so they
+/// never add up to one number.
+fn failed_sends_label(in_latest_frame: u32, since_start: u64) -> String {
+    match (in_latest_frame, since_start) {
+        (0, 0) => "No failed sends".to_owned(),
+        (0, total) => format!("{total} failed since start"),
+        (now, _) => format!("{now} failing now"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_in_the_latest_frame_are_not_added_to_the_total() {
+        assert_eq!(failed_sends_label(0, 0), "No failed sends");
+        assert_eq!(failed_sends_label(0, 1), "1 failed since start");
+        assert_eq!(failed_sends_label(2, 40), "2 failing now");
+    }
 
     fn assert_badge(badge: DiagnosticBadge, expected_label: &str, expected_tone: DiagnosticTone) {
         assert_eq!(badge.label, expected_label);
@@ -1207,9 +1220,6 @@ mod tests {
         assert_eq!(gpu_share_label(0, 0), "No frames yet");
         assert_eq!(gpu_share_label(44_445_226, 0), "Every frame");
         assert_eq!(gpu_share_label(75, 25), "75% on the GPU");
-        assert_eq!(failed_sends_label(0), "No failed sends");
-        assert_eq!(failed_sends_label(1), "1 failed since start");
-        assert_eq!(failed_sends_label(10), "10 failed since start");
     }
 
     #[test]

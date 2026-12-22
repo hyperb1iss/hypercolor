@@ -70,6 +70,7 @@ pub(super) fn render_sensor_dropdown(
     let (selected, set_selected) = signal(initial);
     let (dropdown_open, set_dropdown_open) = signal(false);
     let (sensor_options, set_sensor_options) = signal(None::<Vec<SensorOption>>);
+    let (sensors_failed, set_sensors_failed) = signal(false);
     let (sensor_search, set_sensor_search) = signal(String::new());
     let trigger_ref = NodeRef::<leptos::html::Button>::new();
     let dropdown_class = format!("control-sensor-{}", control_id);
@@ -77,26 +78,28 @@ pub(super) fn render_sensor_dropdown(
     let dropdown_class_value = StoredValue::new(dropdown_class.clone());
     let dropdown_control_name = StoredValue::new(control_id.clone());
 
-    spawn_local(async move {
-        // A failed read lists nothing, the same as a machine without sensors.
-        let mut options: Vec<SensorOption> = api::fetch_system_sensors()
-            .await
-            .map(|snapshot| {
-                snapshot
-                    .readings()
-                    .into_iter()
-                    .map(|reading| SensorOption {
-                        group: sensor_group(&reading.label),
-                        live: format_sensor_reading(reading.value, reading.unit.symbol()),
-                        label: reading.label,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        options.sort_by(|a, b| a.group.cmp(b.group).then_with(|| a.label.cmp(&b.label)));
-        options.dedup_by(|a, b| a.label == b.label);
-        set_sensor_options.set(Some(options));
-    });
+    let load_sensors = move || {
+        set_sensors_failed.set(false);
+        spawn_local(async move {
+            let Ok(snapshot) = api::fetch_system_sensors().await else {
+                let _ = set_sensors_failed.try_set(true);
+                return;
+            };
+            let mut options = snapshot
+                .readings()
+                .into_iter()
+                .map(|reading| SensorOption {
+                    group: sensor_group(&reading.label),
+                    live: format_sensor_reading(reading.value, reading.unit.symbol()),
+                    label: reading.label,
+                })
+                .collect::<Vec<_>>();
+            options.sort_by(|a, b| a.group.cmp(b.group).then_with(|| a.label.cmp(&b.label)));
+            options.dedup_by(|a, b| a.label == b.label);
+            let _ = set_sensor_options.try_set(Some(options));
+        });
+    };
+    load_sensors();
 
     Effect::new(move |_| {
         let next = match value.get() {
@@ -135,7 +138,14 @@ pub(super) fn render_sensor_dropdown(
                     class=("rounded-lg", move || !dropdown_open.get())
                     class=("border-accent-muted", move || dropdown_open.get())
                     class=("border-edge-subtle", move || !dropdown_open.get())
-                    on:click=move |_| set_dropdown_open.update(|v| *v = !*v)
+                    on:click=move |_| {
+                        let open = !dropdown_open.get_untracked();
+                        set_dropdown_open.set(open);
+                        // Opening it again is how to retry a failed read.
+                        if open && sensors_failed.get_untracked() {
+                            load_sensors();
+                        }
+                    }
                     on:keydown=move |ev: web_sys::KeyboardEvent| {
                         if ev.key() == "Escape" && dropdown_open.get_untracked() {
                             set_dropdown_open.set(false);
@@ -200,7 +210,9 @@ pub(super) fn render_sensor_dropdown(
                                         read => {
                                             return view! {
                                                 <div class="px-3 py-2 text-xs text-fg-tertiary">
-                                                    {if read.is_none() {
+                                                    {if sensors_failed.get() {
+                                                        "Couldn't read this computer's sensors. Close this list and open it again to retry."
+                                                    } else if read.is_none() {
                                                         "Loading sensors..."
                                                     } else {
                                                         "No sensors found on this computer."

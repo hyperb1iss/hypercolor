@@ -7,7 +7,7 @@ use leptos_icons::Icon;
 use leptos_router::components::A;
 
 use crate::api::EffectSummary;
-use crate::app::EffectsContext;
+use crate::app::{CatalogState, EffectsContext};
 use crate::color;
 use crate::components::perf_charts::{DistributionBar, Sparkline, StackSegment, StackedBar};
 use crate::components::zone_now_playing::{ApplyTarget, Assignments, effect_assignments};
@@ -240,7 +240,7 @@ pub(super) fn FavoritesPanel(#[prop(into)] fill: Signal<bool>) -> impl IntoView 
                 let effects = favorite_effects.get();
                 if effects.is_empty() {
                     // Nothing to say about favorites before the library is in.
-                    let loaded = fx.effects_index.with(|effects| !effects.is_empty());
+                    let loaded = fx.catalog_state.get() == CatalogState::Ready;
                     return loaded.then(|| view! { <FavoritesEmpty /> }).into_any();
                 }
                 view! {

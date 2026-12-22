@@ -4,7 +4,7 @@
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
-use crate::components::perf_charts::{PhaseFrame, PhaseWaterfall, Sparkline};
+use crate::components::perf_charts::{PhaseFrame, PhaseWaterfall, READING_ROW, Sparkline};
 use crate::icons::*;
 use crate::ws::{BackpressureNotice, PerformanceMetrics};
 
@@ -83,7 +83,7 @@ fn PacingRow(
     #[prop(into)] values: Signal<Vec<f64>>,
 ) -> impl IntoView {
     view! {
-        <div class="grid grid-cols-[8.5rem_1fr_4rem] items-center gap-3 text-caption">
+        <div class=READING_ROW>
             <span class="truncate text-fg-secondary">{label}</span>
             <div class="h-6 min-w-0">
                 <Sparkline values=values stroke="var(--color-accent)" />

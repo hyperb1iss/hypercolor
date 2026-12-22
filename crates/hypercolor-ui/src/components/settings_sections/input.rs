@@ -284,6 +284,7 @@ pub(super) fn SourceDiagnostics(
     view! {
         <Show when=move || reported.get()>
             <AdvancedDisclosure label="Technical details">
+                <SettingBlock keywords="technical details diagnostics">
                 <dl class="space-y-1.5 pb-3 text-xs">
                     {move || fields
                         .get()
@@ -296,6 +297,7 @@ pub(super) fn SourceDiagnostics(
                         })
                         .collect_view()}
                 </dl>
+                </SettingBlock>
             </AdvancedDisclosure>
         </Show>
     }

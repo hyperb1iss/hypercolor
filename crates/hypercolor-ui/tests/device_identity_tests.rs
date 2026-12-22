@@ -341,3 +341,24 @@ fn a_device_no_zone_holds_is_unplaced_once_the_scene_is_known() {
     // A screen shows its own face and plays without a zone.
     assert!(!entry(screen("b", "LCD", "1-1"), "LCD", Some(Vec::new())).is_unplaced());
 }
+
+#[test]
+fn a_numbered_twin_never_takes_another_device_s_name() {
+    let strip = |id: &str, name: &str, address: &str| {
+        device(
+            id,
+            name,
+            json!({ "connection": { "transport": "network", "ip": address } }),
+        )
+    };
+    let devices = [
+        strip("a", "WLED", "10.0.0.1"),
+        strip("b", "WLED", "10.0.0.2"),
+        strip("c", "wled 2", "10.0.0.3"),
+    ];
+    let titles = device_titles(&devices, &[]);
+    let title = |id: &str| titles[id].title.as_str();
+    assert_eq!(title("c"), "wled 2");
+    assert_eq!(title("a"), "WLED 1");
+    assert_eq!(title("b"), "WLED 3");
+}

@@ -44,3 +44,19 @@ fn tags_drop_blanks_and_the_space_around_them() {
     assert_eq!(parse_tags(" calm , night ,, "), ["calm", "night"]);
     assert!(parse_tags("  ").is_empty());
 }
+
+/// The daemon answers with every limit, so the ones that hold are in there
+/// beside the one that was passed.
+#[test]
+fn a_livestream_limit_does_not_talk_about_videos() {
+    let error = refusal(
+        "Scene exceeds media producer caps: livestream producers 1/0",
+        Some(serde_json::json!({
+            "caps": { "video": 2, "livestream": 0 },
+            "counts": { "video": 1, "livestream": 1 },
+        })),
+    );
+    let text = show_failure_text(&error);
+    assert!(!text.contains("many videos"), "{text}");
+    assert_eq!(text, error.plain_message());
+}

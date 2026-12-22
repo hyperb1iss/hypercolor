@@ -143,7 +143,7 @@ pub fn ControlPanel(
                 let groups = arrangement
                     .groups
                     .into_iter()
-                    .map(|group| render_group(panel, group, named, &accent))
+                    .map(|group| render_section(panel, group, named, &accent))
                     .collect_view();
                 view! {
                     {wide}
@@ -155,7 +155,7 @@ pub fn ControlPanel(
     }
 }
 
-fn render_group(panel: Panel, group: Group, named: bool, accent: &str) -> impl IntoView {
+fn render_section(panel: Panel, group: Group, named: bool, accent: &str) -> impl IntoView {
     let whole = group.stays_whole();
     let heading = group.name.filter(|_| named);
     let label = heading.clone();

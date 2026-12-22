@@ -87,6 +87,8 @@ pub(super) fn HeroGauges(
     let reading = move |text: String| {
         if measured() { text } else { WAITING.to_owned() }
     };
+    let engine_status = Signal::derive(move || measured().then(|| engine_healthy.get()));
+    let frame_status = Signal::derive(move || measured().then(|| frame_healthy.get()));
 
     view! {
         <PanelCard title="Performance" note=Signal::derive(move || note.get().to_owned())>
@@ -96,14 +98,14 @@ pub(super) fn HeroGauges(
                     value=Signal::derive(move || reading(format!("{:.0} fps", engine_value.get())))
                     detail=Signal::derive(move || format!("Target {} fps", target.get()))
                     series=engine_fps_series
-                    healthy=engine_healthy
+                    on_target=engine_status
                 />
                 <StatTile
                     label="Time per frame"
                     value=Signal::derive(move || reading(format!("{:.1} ms", frame_value.get())))
                     detail=Signal::derive(move || format!("Up to {:.1} ms on target", frame_share.get()))
                     series=frame_time_series
-                    healthy=frame_healthy
+                    on_target=frame_status
                 />
                 <StatTile
                     label="This preview"
@@ -123,27 +125,36 @@ pub(super) fn HeroGauges(
 
 /// One number of the performance panel with its context line and a thin
 /// sparkline. A tile with a target shows a status dot, success while it is
-/// met and warning while it is not, and says which in the dot's label.
+/// met and warning while it is not, and says which in the dot's label. Until
+/// there is a reading the dot is gray and claims neither.
 #[component]
 fn StatTile(
     label: &'static str,
     #[prop(into)] value: Signal<String>,
     #[prop(into)] detail: Signal<String>,
     #[prop(optional, into)] series: Option<Signal<Vec<f64>>>,
-    #[prop(optional, into)] healthy: Option<Signal<bool>>,
+    #[prop(optional, into)] on_target: Option<Signal<Option<bool>>>,
 ) -> impl IntoView {
     view! {
         <div class="flex min-w-0 flex-col gap-1.5">
             <div class="flex items-center gap-2 text-caption text-fg-secondary">
-                {healthy.map(|healthy| view! {
-                    <span
-                        class="h-1.5 w-1.5 shrink-0 rounded-full"
-                        class=("bg-status-success", move || healthy.get())
-                        class=("bg-status-warning", move || !healthy.get())
-                        role="img"
-                        aria-label=move || if healthy.get() { "On target" } else { "Behind target" }
-                        title=move || if healthy.get() { "On target" } else { "Behind target" }
-                    />
+                {on_target.map(|on_target| {
+                    let words = move || match on_target.get() {
+                        Some(true) => "On target",
+                        Some(false) => "Behind target",
+                        None => "No reading yet",
+                    };
+                    view! {
+                        <span
+                            class="h-1.5 w-1.5 shrink-0 rounded-full"
+                            class=("bg-status-success", move || on_target.get() == Some(true))
+                            class=("bg-status-warning", move || on_target.get() == Some(false))
+                            class=("bg-fg-tertiary", move || on_target.get().is_none())
+                            role="img"
+                            aria-label=words
+                            title=words
+                        />
+                    }
                 })}
                 {label}
             </div>

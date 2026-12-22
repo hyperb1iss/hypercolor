@@ -183,6 +183,16 @@ pub fn VideoClipPlayer(
         }
     };
 
+    // A clip can turn out to be seekable only once more of it has arrived.
+    let recheck_seek = move || {
+        if let Some(video) = video_ref.get_untracked() {
+            let can = can_seek(&video);
+            if can != seekable.get_untracked() {
+                seekable.set(can);
+            }
+        }
+    };
+
     let on_time = move |_| {
         if let Some(video) = video_ref.get_untracked() {
             current.set(video.current_time());
@@ -221,6 +231,9 @@ pub fn VideoClipPlayer(
                     preload="metadata"
                     on:loadedmetadata=on_loaded_meta
                     on:timeupdate=on_time
+                    on:durationchange=move |_| recheck_seek()
+                    on:progress=move |_| recheck_seek()
+                    on:canplay=move |_| recheck_seek()
                     on:play=move |_| playing.set(true)
                     on:pause=move |_| playing.set(false)
                     on:ended=move |_| playing.set(false)

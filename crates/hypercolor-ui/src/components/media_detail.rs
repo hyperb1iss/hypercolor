@@ -29,10 +29,12 @@ const FIELD: &str = "mt-1.5 w-full rounded-lg border border-edge-default bg-surf
 /// videos at once, and the daemon says so in the renderer's own terms.
 #[must_use]
 pub fn show_failure_text(error: &ApiError) -> String {
+    // The daemon lists every limit, not only the one that was passed.
     let too_many_videos = matches!(
         error,
         ApiError::Http { details: Some(details), .. }
-            if details.pointer("/caps/video").is_some()
+            if details.pointer("/counts/video").and_then(serde_json::Value::as_u64)
+                > details.pointer("/caps/video").and_then(serde_json::Value::as_u64)
     );
     if too_many_videos {
         "This scene already plays as many videos as it can. Remove one in Studio, then try again."
@@ -137,12 +139,19 @@ fn Detail(
 }
 
 /// Zones of the live scene that hold the file as a layer, as id and name.
-fn zones_showing(zones: ZonesContext, asset_id: AssetId) -> Memo<Vec<(String, String)>> {
+/// A layer that is turned off holds its file without showing it, so
+/// `playing` leaves those out.
+fn zones_holding(
+    zones: ZonesContext,
+    asset_id: AssetId,
+    playing: bool,
+) -> Memo<Vec<(String, String)>> {
     let holds = move |layer: &SceneLayer| {
-        matches!(
-            &layer.source,
-            LayerSource::Media { asset_id: shown, .. } if *shown == asset_id
-        )
+        (layer.enabled || !playing)
+            && matches!(
+                &layer.source,
+                LayerSource::Media { asset_id: shown, .. } if *shown == asset_id
+            )
     };
     Memo::new(move |_| {
         zones.active_scene.with(|scene| {
@@ -180,7 +189,7 @@ fn ShowOnLights(asset_id: AssetId, name: Memo<String>) -> impl IntoView {
     let picked = RwSignal::new(None::<String>);
     let adding = RwSignal::new(false);
     let failure = RwSignal::new(None::<String>);
-    let showing = zones_showing(zones, asset_id);
+    let showing = zones_holding(zones, asset_id, true);
 
     let target = Memo::new(move |_| {
         let picked = picked.get().and_then(|id| zones.zone(&id));
@@ -428,7 +437,7 @@ fn FileActions(
 ) -> impl IntoView {
     let kind = asset_kind(&record);
     let id = record.id;
-    let showing = zones_showing(expect_context::<ZonesContext>(), id);
+    let holding = zones_holding(expect_context::<ZonesContext>(), id, false);
     // A bridged page loads only allowlisted media, so other kinds offer no
     // download there.
     let download_use = asset_media_use(kind);
@@ -486,15 +495,15 @@ fn FileActions(
                 <div role="group" aria-label="Confirm delete" class="space-y-3">
                     <p class="text-xs leading-relaxed text-fg-primary">
                         {move || {
-                            let showing = showing.get();
+                            let holding = holding.get();
                             let mut question = format!(
                                 "Delete {}? This can't be undone.",
                                 name.get(),
                             );
-                            if !showing.is_empty() {
+                            if !holding.is_empty() {
                                 question.push_str(&format!(
                                     " It's used in {}, and that layer will have nothing to play.",
-                                    names_of(&showing)
+                                    names_of(&holding)
                                 ));
                             }
                             question

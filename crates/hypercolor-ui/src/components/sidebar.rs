@@ -29,7 +29,7 @@ use crate::nav::{NavExtensionItems, nav_model};
 use crate::route_ui::NowPlayingCanvasMode;
 use crate::storage;
 use crate::tauri_bridge;
-use crate::viewport::{is_narrow_layout, is_phone_layout};
+use crate::viewport::{is_narrow_layout, is_phone_layout, is_short_layout};
 use crate::zones::ZonesContext;
 use hypercolor_leptos_ext::events::Input;
 
@@ -399,6 +399,7 @@ fn SidebarPlayer() -> impl IntoView {
     // Phones never show the sidebar; its live thumbnail must not keep a
     // preview stream running behind `hidden`.
     let phone = is_phone_layout();
+    let short = is_short_layout();
     let multi_zone = zones.multi_zone;
     // A page with its own preview already shows the light, names it, and
     // offers the zone tabs.
@@ -469,9 +470,9 @@ fn SidebarPlayer() -> impl IntoView {
             // it, so the page links above keep their room.
             <Show when=move || stands_in.get()>
                 <div class="flex flex-col gap-2 [@media(height<60rem)]:flex-row [@media(height<60rem)]:items-center">
-                    {move || (!phone.get()).then(|| view! {
+                    {move || (!phone.get() && !short.get()).then(|| view! {
                         <div class="w-full shrink-0 overflow-hidden rounded-lg bg-black \
-                                    [@media(height<60rem)]:w-24 [@media(height<48rem)]:hidden">
+                                    [@media(height<60rem)]:w-24">
                             <CanvasPreview
                                 frame=canvas_frame
                                 fps=preview_fps
