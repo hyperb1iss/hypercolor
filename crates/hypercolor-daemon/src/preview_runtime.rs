@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::Instant;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use hypercolor_core::bus::{
@@ -84,6 +85,8 @@ struct PreviewRuntimeTelemetry {
     canvas: PreviewObservation,
     scene_canvas: PreviewObservation,
     screen_canvas: PreviewObservation,
+    screen_branch: PreviewObservation,
+    screen_branch_frames: AtomicU64,
     web_viewport_canvas: PreviewObservation,
     zone_preview: PreviewObservation,
     /// Frame number of the first frame after the render loop last woke
@@ -273,12 +276,14 @@ struct PreviewRuntimeDemandState {
     internal_canvas: Mutex<Vec<(u64, PreviewStreamDemand)>>,
     scene_canvas: Mutex<Vec<(u64, PreviewStreamDemand)>>,
     screen_canvas: Mutex<Vec<(u64, PreviewStreamDemand)>>,
+    screen_branch: Mutex<Vec<(u64, PreviewStreamDemand)>>,
     web_viewport_canvas: Mutex<Vec<(u64, PreviewStreamDemand)>>,
     zone_preview: Mutex<Vec<(u64, PreviewStreamDemand)>>,
     canvas_summary: PreviewDemandSummaryState,
     internal_canvas_summary: PreviewDemandSummaryState,
     scene_canvas_summary: PreviewDemandSummaryState,
     screen_canvas_summary: PreviewDemandSummaryState,
+    screen_branch_summary: PreviewDemandSummaryState,
     web_viewport_canvas_summary: PreviewDemandSummaryState,
     zone_preview_summary: PreviewDemandSummaryState,
     zone_preview_selections: Mutex<Vec<(u64, ZonePreviewSelection)>>,
@@ -304,6 +309,7 @@ enum PreviewStreamKind {
     InternalCanvas,
     SceneCanvas,
     ScreenCanvas,
+    ScreenBranch,
     WebViewportCanvas,
     ZonePreview,
 }
@@ -320,6 +326,53 @@ struct PreviewDemandRegistration {
 pub struct PreviewFrameReceiver {
     receiver: watch::Receiver<CanvasFrame>,
     demand_registration: PreviewDemandRegistration,
+}
+
+/// An exact capture can expire while its watch stays quiet. Shared
+/// compositor surfaces follow the renderer's own continuity policy.
+#[derive(Clone, Debug)]
+pub(crate) struct ScreenPreviewFrame {
+    pub canvas: CanvasFrame,
+    pub fresh_until: Option<Instant>,
+}
+
+pub(crate) type ScreenPreviewWatch = watch::Receiver<Option<ScreenPreviewFrame>>;
+
+impl ScreenPreviewFrame {
+    pub(crate) fn is_fresh(&self) -> bool {
+        self.fresh_until
+            .is_none_or(|deadline| Instant::now() <= deadline)
+    }
+}
+
+enum ScreenPreviewFrames {
+    Branch(ScreenPreviewWatch),
+    Shared(watch::Receiver<CanvasFrame>),
+}
+
+pub(crate) struct ScreenPreviewReceiver {
+    frames: ScreenPreviewFrames,
+    _demand: PreviewDemandRegistration,
+}
+
+impl ScreenPreviewReceiver {
+    pub(crate) async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        match &mut self.frames {
+            ScreenPreviewFrames::Branch(rx) => rx.changed().await,
+            ScreenPreviewFrames::Shared(rx) => rx.changed().await,
+        }
+    }
+
+    pub(crate) fn latest(&mut self) -> Option<ScreenPreviewFrame> {
+        let frame = match &mut self.frames {
+            ScreenPreviewFrames::Branch(rx) => rx.borrow_and_update().clone()?,
+            ScreenPreviewFrames::Shared(rx) => ScreenPreviewFrame {
+                canvas: rx.borrow_and_update().clone(),
+                fresh_until: None,
+            },
+        };
+        (frame.canvas.width > 0 && frame.canvas.height > 0 && frame.is_fresh()).then_some(frame)
+    }
 }
 
 #[derive(Debug)]
@@ -655,6 +708,48 @@ impl PreviewRuntime {
         usize::try_from(self.screen_canvas_demand().subscribers).unwrap_or(usize::MAX)
     }
 
+    pub(crate) fn screen_preview_receiver(
+        &self,
+        branch: Option<ScreenPreviewWatch>,
+        demand: PreviewStreamDemand,
+    ) -> ScreenPreviewReceiver {
+        let (frames, kind) = match branch {
+            Some(rx) => (
+                ScreenPreviewFrames::Branch(rx),
+                PreviewStreamKind::ScreenBranch,
+            ),
+            None => (
+                ScreenPreviewFrames::Shared(self.event_bus.screen_canvas_receiver()),
+                PreviewStreamKind::ScreenCanvas,
+            ),
+        };
+        ScreenPreviewReceiver {
+            frames,
+            _demand: PreviewDemandRegistration::new(Arc::clone(&self.demand_state), kind, demand),
+        }
+    }
+
+    /// One stamp for all sizes in this batch. The renderer's elapsed clock
+    /// stops when outputs park, while screen capture continues.
+    pub(crate) fn screen_branch_stamp(&self) -> (u32, u32) {
+        let branch = &self.telemetry.screen_branch;
+        let number = branch
+            .latest_frame_number
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let timestamp = u32::try_from(self.event_bus.clock().mono_us() / 1_000).unwrap_or(u32::MAX);
+        branch
+            .latest_timestamp_ms
+            .store(timestamp, Ordering::Relaxed);
+        (number, timestamp)
+    }
+
+    pub(crate) fn record_screen_preview(&self) {
+        self.telemetry
+            .screen_branch_frames
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Subscribe to ambilight screen-zone frames straight from the bus.
     ///
     /// Receiver-count bookkeeping happens on the bus watch itself; capture
@@ -774,11 +869,22 @@ impl PreviewRuntime {
                 .preview(kind)
                 .snapshot(self.event_bus.lanes().preview(kind).stats())
         };
+        let mut screen_canvas = preview(PreviewKind::ScreenCanvas);
+        let branches = self.demand_state.summary(PreviewStreamKind::ScreenBranch);
+        let published = self.telemetry.screen_branch_frames.load(Ordering::Relaxed);
+        if branches.subscribers > 0 {
+            let branch = &self.telemetry.screen_branch;
+            screen_canvas.latest_frame_number = branch.latest_frame_number.load(Ordering::Relaxed);
+            screen_canvas.latest_timestamp_ms = branch.latest_timestamp_ms.load(Ordering::Relaxed);
+        }
+        screen_canvas.receivers = screen_canvas.receivers.saturating_add(branches.subscribers);
+        screen_canvas.frames_published = screen_canvas.frames_published.saturating_add(published);
+        screen_canvas.revision = screen_canvas.revision.saturating_add(published);
         PreviewRuntimeSnapshot {
             previews: PreviewLaneSnapshots {
                 canvas: preview(PreviewKind::Canvas),
                 scene_canvas: preview(PreviewKind::SceneCanvas),
-                screen_canvas: preview(PreviewKind::ScreenCanvas),
+                screen_canvas,
                 web_viewport_canvas: preview(PreviewKind::WebViewportCanvas),
             },
             zone_preview: self
@@ -808,7 +914,20 @@ impl PreviewRuntime {
 
     #[must_use]
     pub fn screen_canvas_demand(&self) -> PreviewDemandSummary {
-        self.demand_state.summary(PreviewStreamKind::ScreenCanvas)
+        merge_preview_demand_summaries(
+            self.demand_state.summary(PreviewStreamKind::ScreenCanvas),
+            self.demand_state.summary(PreviewStreamKind::ScreenBranch),
+        )
+    }
+
+    /// Only receivers of the shared reduction set the compositor's preview
+    /// size and cadence. Derive both inputs from the same demand snapshot.
+    pub(crate) fn shared_screen_canvas_demand(&self) -> (usize, PreviewDemandSummary) {
+        let demand = self.demand_state.summary(PreviewStreamKind::ScreenCanvas);
+        (
+            usize::try_from(demand.subscribers).unwrap_or(usize::MAX),
+            demand,
+        )
     }
 
     #[must_use]
@@ -836,6 +955,7 @@ impl PreviewRuntimeDemandState {
             PreviewStreamKind::InternalCanvas => &self.internal_canvas,
             PreviewStreamKind::SceneCanvas => &self.scene_canvas,
             PreviewStreamKind::ScreenCanvas => &self.screen_canvas,
+            PreviewStreamKind::ScreenBranch => &self.screen_branch,
             PreviewStreamKind::WebViewportCanvas => &self.web_viewport_canvas,
             PreviewStreamKind::ZonePreview => &self.zone_preview,
         }
@@ -847,6 +967,7 @@ impl PreviewRuntimeDemandState {
             PreviewStreamKind::InternalCanvas => &self.internal_canvas_summary,
             PreviewStreamKind::SceneCanvas => &self.scene_canvas_summary,
             PreviewStreamKind::ScreenCanvas => &self.screen_canvas_summary,
+            PreviewStreamKind::ScreenBranch => &self.screen_branch_summary,
             PreviewStreamKind::WebViewportCanvas => &self.web_viewport_canvas_summary,
             PreviewStreamKind::ZonePreview => &self.zone_preview_summary,
         }

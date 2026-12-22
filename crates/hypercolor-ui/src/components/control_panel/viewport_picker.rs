@@ -51,7 +51,6 @@ pub(super) fn ViewportPicker(
     accent_rgb: String,
     #[prop(optional_no_strip)] aspect_lock: Option<f32>,
     #[prop(optional_no_strip)] url_input: Option<UrlInputBinding>,
-    #[prop(optional_no_strip)] aspect_ratio: Option<String>,
     /// The preview shows the main composed canvas.
     #[prop(default = false)]
     main_canvas: bool,
@@ -345,37 +344,8 @@ pub(super) fn ViewportPicker(
             </div>
         }
     });
-    let viewport_style = aspect_ratio
-        .as_ref()
-        .map(|ratio| format!("aspect-ratio: {ratio};"))
-        .unwrap_or_default();
-    let preview_canvas = match (aspect_ratio.clone(), preview_consumer_count) {
-        (Some(aspect_ratio), Some(consumer_count)) => view! {
-            <CanvasPreview
-                frame=preview_source
-                main_canvas=main_canvas
-                fps=Signal::derive(|| 0.0_f32)
-                fps_target=Signal::derive(|| 0_u32)
-                max_width="100%".to_string()
-                image_rendering=preview_image_rendering.clone()
-                coordinate_aspect=aspect_ratio
-                consumer_count=consumer_count
-            />
-        }
-        .into_any(),
-        (Some(aspect_ratio), None) => view! {
-            <CanvasPreview
-                frame=preview_source
-                main_canvas=main_canvas
-                fps=Signal::derive(|| 0.0_f32)
-                fps_target=Signal::derive(|| 0_u32)
-                max_width="100%".to_string()
-                image_rendering=preview_image_rendering.clone()
-                coordinate_aspect=aspect_ratio
-            />
-        }
-        .into_any(),
-        (None, Some(consumer_count)) => view! {
+    let preview_canvas = match preview_consumer_count {
+        Some(consumer_count) => view! {
             <CanvasPreview
                 frame=preview_source
                 main_canvas=main_canvas
@@ -387,7 +357,7 @@ pub(super) fn ViewportPicker(
             />
         }
         .into_any(),
-        (None, None) => view! {
+        None => view! {
             <CanvasPreview
                 frame=preview_source
                 main_canvas=main_canvas
@@ -447,10 +417,11 @@ pub(super) fn ViewportPicker(
                     <div
                         node_ref=viewport_ref
                         class="relative overflow-hidden rounded-lg border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] select-none"
-                        style=viewport_style
+                        role="group"
+                        aria-label="Viewport preview"
                     >
                         <div class="absolute inset-0" style=preview_style.clone() />
-                        <div class="absolute inset-0">
+                        <div class="relative">
                             {preview_canvas}
                         </div>
                         <div class="absolute inset-[7%] rounded-md border border-white/[0.05]" />

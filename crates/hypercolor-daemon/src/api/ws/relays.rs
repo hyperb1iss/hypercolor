@@ -126,10 +126,27 @@ pub(super) enum PreviewOutboundError {
     ChunkEncoding(String),
 }
 
+/// Only exact screen publications have a source deadline. Keep it off the wire.
+#[derive(Clone, Debug)]
+pub(super) struct PreviewPayload {
+    pub(super) encoded: Bytes,
+    pub(super) fresh_until: Option<tokio::time::Instant>,
+}
+
+impl From<Bytes> for PreviewPayload {
+    fn from(encoded: Bytes) -> Self {
+        Self {
+            encoded,
+            fresh_until: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct PreviewPublication {
     metadata: PreviewPublicationMetadata,
     encoded: Bytes,
+    pub(super) fresh_until: Option<tokio::time::Instant>,
     interactive_fence: Option<BrowserInputPublicationId>,
     _resource_guard: Option<PreviewResourceLease>,
 }
@@ -436,10 +453,10 @@ impl PreviewOutboundSender {
     pub(super) fn publish(
         &self,
         stream: PreviewStreamId,
-        encoded: Bytes,
+        payload: impl Into<PreviewPayload>,
         interactive_fence: Option<BrowserInputPublicationId>,
     ) -> Result<PreviewPublishOutcome, PreviewOutboundError> {
-        self.publish_with_optional_resource_guard(stream, encoded, interactive_fence, None)
+        self.publish_with_optional_resource_guard(stream, payload.into(), interactive_fence, None)
     }
 
     pub(super) fn publish_with_resource_guard(
@@ -451,7 +468,7 @@ impl PreviewOutboundSender {
     ) -> Result<PreviewPublishOutcome, PreviewOutboundError> {
         self.publish_with_optional_resource_guard(
             stream,
-            encoded,
+            encoded.into(),
             interactive_fence,
             Some(resource_guard),
         )
@@ -460,11 +477,11 @@ impl PreviewOutboundSender {
     fn publish_with_optional_resource_guard(
         &self,
         stream: PreviewStreamId,
-        encoded: Bytes,
+        payload: PreviewPayload,
         interactive_fence: Option<BrowserInputPublicationId>,
         resource_guard: Option<PreviewResourceLease>,
     ) -> Result<PreviewPublishOutcome, PreviewOutboundError> {
-        let result = self.publish_inner(stream, encoded, interactive_fence, resource_guard);
+        let result = self.publish_inner(stream, payload, interactive_fence, resource_guard);
         if result.is_err() {
             WS_PREVIEW_PUBLICATION_REJECTED_COUNT.fetch_add(1, Ordering::Relaxed);
         }
@@ -474,7 +491,10 @@ impl PreviewOutboundSender {
     fn publish_inner(
         &self,
         stream: PreviewStreamId,
-        encoded: Bytes,
+        PreviewPayload {
+            encoded,
+            fresh_until,
+        }: PreviewPayload,
         interactive_fence: Option<BrowserInputPublicationId>,
         resource_guard: Option<PreviewResourceLease>,
     ) -> Result<PreviewPublishOutcome, PreviewOutboundError> {
@@ -551,6 +571,7 @@ impl PreviewOutboundSender {
                 format: fields.format,
             },
             encoded,
+            fresh_until,
             interactive_fence,
             _resource_guard: resource_guard,
         };
@@ -885,8 +906,17 @@ impl PreviewSendCursor {
         &self.publication
     }
 
+    pub(super) const fn has_started(&self) -> bool {
+        self.next_offset > 0
+    }
+
     pub(super) fn next_message(&mut self) -> Result<Option<Bytes>, PreviewOutboundError> {
-        if self.next_offset >= self.publication.encoded.len() {
+        if self.is_complete()
+            || self
+                .publication
+                .fresh_until
+                .is_some_and(|until| tokio::time::Instant::now() > until)
+        {
             return Ok(None);
         }
         if !self.chunked {
@@ -1326,9 +1356,10 @@ impl Drop for BackpressureReporter {
 pub(super) async fn publish_preview(
     preview_tx: &PreviewOutboundSender,
     stream: PreviewStreamId,
-    payload: Bytes,
+    payload: impl Into<PreviewPayload>,
     channel: &'static str,
 ) -> bool {
+    let payload: PreviewPayload = payload.into();
     loop {
         let capacity_available = preview_tx.shared.capacity_notify.notified();
         tokio::pin!(capacity_available);
@@ -1357,7 +1388,7 @@ pub(super) enum PreviewRelayPublish {
 pub(super) async fn publish_preview_while_subscribed(
     preview_tx: &PreviewOutboundSender,
     stream: PreviewStreamId,
-    payload: Bytes,
+    payload: impl Into<PreviewPayload>,
     channel: &'static str,
     subscriptions: &mut watch::Receiver<SubscriptionState>,
 ) -> PreviewRelayPublish {
@@ -1612,6 +1643,43 @@ pub(super) async fn relay_spectrum(
     }
 }
 
+/// A viewer's first frame is due immediately. Keep later ticks anchored to
+/// the schedule so encoding time and timer jitter don't slow the stream.
+struct PreviewPacer {
+    deadline: tokio::time::Instant,
+    period: Duration,
+    last_attempt: Option<tokio::time::Instant>,
+}
+
+impl PreviewPacer {
+    fn new() -> Self {
+        Self {
+            deadline: tokio::time::Instant::now(),
+            period: Duration::ZERO,
+            last_attempt: None,
+        }
+    }
+
+    fn deadline(&mut self, fps: u32) -> tokio::time::Instant {
+        let period = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
+        if period != self.period {
+            self.period = period;
+            // A retune applies the new interval to the last actual send.
+            if let Some(last) = self.last_attempt {
+                self.deadline = last + period;
+            }
+        }
+        self.deadline
+    }
+
+    fn advance(&mut self, now: tokio::time::Instant) {
+        self.last_attempt = Some(now);
+        let next = self.deadline + self.period;
+        // Don't replay missed ticks after a stall.
+        self.deadline = if next > now { next } else { now + self.period };
+    }
+}
+
 /// Relay raw canvas updates to the WebSocket client.
 #[expect(
     clippy::too_many_lines,
@@ -1628,8 +1696,7 @@ pub(super) async fn relay_canvas(
     let mut receiver_initialized = false;
     let mut last_sent_surface = None::<PreviewSurfaceIdentity>;
     let mut pending_send = false;
-    let mut active_fps = 15_u32;
-    let mut last_sent_at = preview_initial_last_sent();
+    let mut pacer = PreviewPacer::new();
 
     'relay: loop {
         if active_canvas_config.is_none() {
@@ -1650,7 +1717,7 @@ pub(super) async fn relay_canvas(
             last_sent_surface = None;
             receiver_initialized = false;
             pending_send = false;
-            last_sent_at = preview_initial_last_sent();
+            pacer = PreviewPacer::new();
             tokio::select! {
                 changed = power_state_rx.changed() => {
                     if changed.is_err() {
@@ -1673,9 +1740,6 @@ pub(super) async fn relay_canvas(
             .expect("preview canvas receiver should exist while subscribed");
         canvas_rx.update_demand(preview_stream_demand(canvas_config));
 
-        if canvas_config.fps != active_fps {
-            active_fps = canvas_config.fps.max(1);
-        }
         if !receiver_initialized {
             let _ = canvas_rx.borrow_and_update();
             receiver_initialized = true;
@@ -1704,7 +1768,7 @@ pub(super) async fn relay_canvas(
                 let _ = subscriptions.borrow_and_update();
                 active_canvas_config = None;
             }
-            () = tokio::time::sleep(preview_send_delay(last_sent_at, active_fps, Instant::now())), if pending_send => {
+            () = tokio::time::sleep_until(pacer.deadline(canvas_config.fps)), if pending_send => {
                 // Clone out of the watch borrow before encoding so the
                 // render thread's canvas lane publication isn't blocked on
                 // bilinear/JPEG work. CanvasFrame's pixel storage is
@@ -1741,12 +1805,8 @@ pub(super) async fn relay_canvas(
                     "canvas",
                     &mut subscriptions,
                 ).await {
-                    PreviewRelayPublish::Published => {}
-                    PreviewRelayPublish::Rejected => {
-                        last_sent_at = Instant::now();
-                        pending_send = false;
-                        continue;
-                    }
+                    PreviewRelayPublish::Published => last_sent_surface = Some(surface_identity),
+                    PreviewRelayPublish::Rejected => {}
                     PreviewRelayPublish::SubscriptionChanged => {
                         active_canvas_config = None;
                         continue 'relay;
@@ -1754,8 +1814,7 @@ pub(super) async fn relay_canvas(
                     PreviewRelayPublish::SubscriptionsClosed => break 'relay,
                 }
 
-                last_sent_at = Instant::now();
-                last_sent_surface = Some(surface_identity);
+                pacer.advance(tokio::time::Instant::now());
                 pending_send = false;
             }
         }
@@ -1765,121 +1824,129 @@ pub(super) async fn relay_canvas(
 /// Relay raw screen-source canvas updates to the WebSocket client.
 pub(super) async fn relay_screen_canvas(
     preview_runtime: Arc<crate::preview_runtime::PreviewRuntime>,
+    demands: crate::render_thread::InputPublicationDemandHandle,
     preview_tx: PreviewOutboundSender,
     mut subscriptions: watch::Receiver<SubscriptionState>,
 ) {
-    let mut canvas_rx = None::<crate::preview_runtime::PreviewFrameReceiver>;
-    let mut active_canvas_config = None::<CanvasConfig>;
-    let mut receiver_initialized = false;
+    use hypercolor_core::input::screen::planner::ScreenNativeExecutionPolicy;
+
+    let mut active = None::<(CanvasConfig, crate::preview_runtime::ScreenPreviewReceiver)>;
     let mut last_sent_surface = None::<PreviewSurfaceIdentity>;
     let mut pending_send = false;
-    let mut active_fps = 15_u32;
-    let mut last_sent_at = preview_initial_last_sent();
+    let mut pacer = PreviewPacer::new();
+    let mut refresh = true;
 
     'relay: loop {
-        if active_canvas_config.is_none() {
-            active_canvas_config = {
-                let subs = subscriptions.borrow();
-                if subs.contains(TopicId::ScreenCanvas) {
-                    Some(subs.config_of::<CanvasConfig>(TopicId::ScreenCanvas, None))
-                } else {
-                    None
-                }
+        if refresh {
+            refresh = false;
+            let config = {
+                let subs = subscriptions.borrow_and_update();
+                subs.contains(TopicId::ScreenCanvas)
+                    .then(|| subs.config_of::<CanvasConfig>(TopicId::ScreenCanvas, None))
             };
+            let previous = active.as_ref().map(|(config, _)| *config);
+            if previous != config {
+                let surface = |config: CanvasConfig| (config.width, config.height, config.format);
+                if previous.map(surface) != config.map(surface) {
+                    last_sent_surface = None;
+                    pacer = PreviewPacer::new();
+                }
+                active = config.and_then(|config| {
+                    let demand = preview_stream_demand(&config);
+                    let branch = match demands.native_execution_policy() {
+                        ScreenNativeExecutionPolicy::Preferred => {
+                            Some(demands.screen_preview_receiver(
+                                super::session::screen_canvas_extent(config),
+                            )?)
+                        }
+                        // Native-only sources share the renderer's completed reduction.
+                        ScreenNativeExecutionPolicy::Required => None,
+                    };
+                    let receiver = preview_runtime.screen_preview_receiver(branch, demand);
+                    Some((config, receiver))
+                });
+                pending_send = active.is_some();
+            }
         }
-        sync_preview_receiver(&mut canvas_rx, active_canvas_config.is_some(), || {
-            preview_runtime.screen_canvas_receiver()
-        });
-
-        let Some(canvas_config) = active_canvas_config.as_ref() else {
-            last_sent_surface = None;
-            receiver_initialized = false;
-            pending_send = false;
-            last_sent_at = preview_initial_last_sent();
+        let Some((canvas_config, receiver)) = active.as_mut() else {
             if subscriptions.changed().await.is_err() {
                 break;
             }
-            let _ = subscriptions.borrow_and_update();
-            active_canvas_config = None;
+            refresh = true;
             continue;
         };
-        let canvas_rx = canvas_rx
-            .as_mut()
-            .expect("screen preview receiver should exist while subscribed");
-        canvas_rx.update_demand(preview_stream_demand(canvas_config));
-
-        if canvas_config.fps != active_fps {
-            active_fps = canvas_config.fps.max(1);
-        }
-        if !receiver_initialized {
-            let _ = canvas_rx.borrow_and_update();
-            receiver_initialized = true;
-            pending_send = true;
-        }
 
         tokio::select! {
-            changed = canvas_rx.changed() => {
+            changed = receiver.changed() => {
                 if changed.is_err() {
-                    break;
+                    // A resize or unsubscribe retires the old route before
+                    // the new subscription snapshot reaches this task.
+                    active = None;
+                    refresh = true;
+                    continue;
                 }
-                let _ = canvas_rx.borrow_and_update();
                 pending_send = true;
             }
             changed = subscriptions.changed() => {
                 if changed.is_err() {
                     break;
                 }
-                let _ = subscriptions.borrow_and_update();
-                active_canvas_config = None;
+                refresh = true;
             }
-            () = tokio::time::sleep(preview_send_delay(last_sent_at, active_fps, Instant::now())), if pending_send => {
-                // See relay_canvas for why we clone out of the borrow before
-                // encoding — avoids blocking the render thread's watch writer.
-                let (canvas_snapshot, surface_identity) = {
-                    let latest_canvas = canvas_rx.borrow();
-                    let surface_identity = preview_surface_identity(&latest_canvas);
-                    if last_sent_surface == Some(surface_identity) {
-                        pending_send = false;
-                        continue;
-                    }
-                    (latest_canvas.clone(), surface_identity)
+            () = tokio::time::sleep_until(pacer.deadline(canvas_config.fps)), if pending_send => {
+                let Some(frame) = receiver.latest() else {
+                    last_sent_surface = None;
+                    pending_send = false;
+                    continue;
                 };
+                let surface_identity = preview_surface_identity(&frame.canvas);
+                if last_sent_surface == Some(surface_identity) {
+                    pending_send = false;
+                    continue;
+                }
 
                 let payload = try_encode_cached_canvas_binary_with_header_scaled(
-                    &canvas_snapshot,
+                    &frame.canvas,
                     canvas_config.format,
                     WS_SCREEN_CANVAS_HEADER,
                     canvas_config.width,
                     canvas_config.height,
                 );
 
-                let Some(payload) = payload else {
+                let Some(payload) = payload.filter(|_| frame.is_fresh()) else {
                     pending_send = false;
                     continue;
                 };
 
-                match publish_preview_while_subscribed(
+                let fresh_until = frame.fresh_until.map(tokio::time::Instant::from_std);
+                let send = publish_preview_while_subscribed(
                     &preview_tx,
                     PreviewStreamId::Passive(PreviewFrameChannel::ScreenCanvas),
-                    payload,
+                    PreviewPayload { encoded: payload, fresh_until },
                     "screen_canvas",
                     &mut subscriptions,
-                ).await {
-                    PreviewRelayPublish::Published => {}
-                    PreviewRelayPublish::Rejected => {
-                        last_sent_at = Instant::now();
+                );
+                // A full connection can outlive the source's delivery window.
+                let outcome = if let Some(until) = fresh_until {
+                    let Ok(result) = tokio::time::timeout_at(until, send).await else {
                         pending_send = false;
                         continue;
-                    }
+                    };
+                    result
+                } else {
+                    send.await
+                };
+                match outcome {
+                    PreviewRelayPublish::Published => last_sent_surface = Some(surface_identity),
+                    PreviewRelayPublish::Rejected => {}
                     PreviewRelayPublish::SubscriptionChanged => {
-                        active_canvas_config = None;
+                        refresh = true;
                         continue 'relay;
                     }
                     PreviewRelayPublish::SubscriptionsClosed => break 'relay,
                 }
 
-                last_sent_at = Instant::now();
-                last_sent_surface = Some(surface_identity);
+                pacer.advance(tokio::time::Instant::now());
                 pending_send = false;
             }
         }
@@ -1900,7 +1967,7 @@ pub(super) async fn relay_screen_zones(
     let mut active_config = None::<ScreenZonesConfig>;
     let mut receiver_initialized = false;
     let mut pending_send = false;
-    let mut last_sent_at = preview_initial_last_sent();
+    let mut pacer = PreviewPacer::new();
 
     'relay: loop {
         if active_config.is_none() {
@@ -1923,7 +1990,7 @@ pub(super) async fn relay_screen_zones(
         let Some(ref config) = active_config else {
             receiver_initialized = false;
             pending_send = false;
-            last_sent_at = preview_initial_last_sent();
+            pacer = PreviewPacer::new();
             if subscriptions.changed().await.is_err() {
                 break;
             }
@@ -1955,9 +2022,7 @@ pub(super) async fn relay_screen_zones(
                 let _ = subscriptions.borrow_and_update();
                 active_config = None;
             }
-            () = tokio::time::sleep(
-                preview_send_delay(last_sent_at, config.fps.max(1), Instant::now())
-            ), if pending_send => {
+            () = tokio::time::sleep_until(pacer.deadline(config.fps)), if pending_send => {
                 let frame = receiver.borrow().clone();
                 let payload = match encode_screen_zones_frame(&frame) {
                     Ok(payload) => payload,
@@ -1975,7 +2040,7 @@ pub(super) async fn relay_screen_zones(
                     &mut subscriptions,
                 ).await {
                     PreviewRelayPublish::Published => {
-                        last_sent_at = Instant::now();
+                        pacer.advance(tokio::time::Instant::now());
                     }
                     PreviewRelayPublish::Rejected => {}
                     PreviewRelayPublish::SubscriptionChanged => {
@@ -2032,8 +2097,7 @@ pub(super) async fn relay_web_viewport_canvas(
     let mut receiver_initialized = false;
     let mut last_sent_surface = None::<PreviewSurfaceIdentity>;
     let mut pending_send = false;
-    let mut active_fps = 15_u32;
-    let mut last_sent_at = preview_initial_last_sent();
+    let mut pacer = PreviewPacer::new();
 
     'relay: loop {
         if active_canvas_config.is_none() {
@@ -2054,7 +2118,7 @@ pub(super) async fn relay_web_viewport_canvas(
             last_sent_surface = None;
             receiver_initialized = false;
             pending_send = false;
-            last_sent_at = preview_initial_last_sent();
+            pacer = PreviewPacer::new();
             if subscriptions.changed().await.is_err() {
                 break;
             }
@@ -2067,9 +2131,6 @@ pub(super) async fn relay_web_viewport_canvas(
             .expect("web viewport preview receiver should exist while subscribed");
         canvas_rx.update_demand(preview_stream_demand(canvas_config));
 
-        if canvas_config.fps != active_fps {
-            active_fps = canvas_config.fps.max(1);
-        }
         if !receiver_initialized {
             let _ = canvas_rx.borrow_and_update();
             receiver_initialized = true;
@@ -2091,7 +2152,7 @@ pub(super) async fn relay_web_viewport_canvas(
                 let _ = subscriptions.borrow_and_update();
                 active_canvas_config = None;
             }
-            () = tokio::time::sleep(preview_send_delay(last_sent_at, active_fps, Instant::now())), if pending_send => {
+            () = tokio::time::sleep_until(pacer.deadline(canvas_config.fps)), if pending_send => {
                 // See relay_canvas for why we clone out of the borrow before
                 // encoding — avoids blocking the render thread's watch writer.
                 let (canvas_snapshot, surface_identity) = {
@@ -2124,12 +2185,8 @@ pub(super) async fn relay_web_viewport_canvas(
                     "web_viewport_canvas",
                     &mut subscriptions,
                 ).await {
-                    PreviewRelayPublish::Published => {}
-                    PreviewRelayPublish::Rejected => {
-                        last_sent_at = Instant::now();
-                        pending_send = false;
-                        continue;
-                    }
+                    PreviewRelayPublish::Published => last_sent_surface = Some(surface_identity),
+                    PreviewRelayPublish::Rejected => {}
                     PreviewRelayPublish::SubscriptionChanged => {
                         active_canvas_config = None;
                         continue 'relay;
@@ -2137,8 +2194,7 @@ pub(super) async fn relay_web_viewport_canvas(
                     PreviewRelayPublish::SubscriptionsClosed => break 'relay,
                 }
 
-                last_sent_at = Instant::now();
-                last_sent_surface = Some(surface_identity);
+                pacer.advance(tokio::time::Instant::now());
                 pending_send = false;
             }
         }
@@ -2156,8 +2212,7 @@ pub(super) async fn relay_zone_preview(
     let mut receiver_initialized = false;
     let mut last_sent_surfaces = HashMap::<PreviewStreamId, PreviewSurfaceIdentity>::new();
     let mut pending_send = false;
-    let mut active_fps = 15_u32;
-    let mut last_sent_at = preview_initial_last_sent();
+    let mut pacer = PreviewPacer::new();
 
     'relay: loop {
         if active_config.is_none() {
@@ -2185,7 +2240,7 @@ pub(super) async fn relay_zone_preview(
             applied_selection = None;
             receiver_initialized = false;
             pending_send = false;
-            last_sent_at = preview_initial_last_sent();
+            pacer = PreviewPacer::new();
             if subscriptions.changed().await.is_err() {
                 break;
             }
@@ -2206,9 +2261,6 @@ pub(super) async fn relay_zone_preview(
             applied_selection = Some(selection.clone());
         }
 
-        if canvas_config.fps != active_fps {
-            active_fps = canvas_config.fps.max(1);
-        }
         if !receiver_initialized {
             let _ = preview_rx.borrow_and_update();
             receiver_initialized = true;
@@ -2230,7 +2282,7 @@ pub(super) async fn relay_zone_preview(
                 let _ = subscriptions.borrow_and_update();
                 active_config = None;
             }
-            () = tokio::time::sleep(preview_send_delay(last_sent_at, active_fps, Instant::now())), if pending_send => {
+            () = tokio::time::sleep_until(pacer.deadline(canvas_config.fps)), if pending_send => {
                 let zone_previews = {
                     let latest = preview_rx.borrow();
                     latest.clone()
@@ -2293,7 +2345,7 @@ pub(super) async fn relay_zone_preview(
                         }
                     }
                 }
-                last_sent_at = Instant::now();
+                pacer.advance(tokio::time::Instant::now());
                 pending_send = false;
             }
         }
@@ -2527,7 +2579,7 @@ async fn follow_display_preview(
     cancel: CancellationToken,
 ) {
     let mut last_frame_number: Option<u64> = None;
-    let mut last_sent_at = preview_initial_last_sent();
+    let mut pacer = PreviewPacer::new();
 
     'attach: loop {
         let mut frames = display_frames.write().await.subscribe(device_id);
@@ -2538,7 +2590,7 @@ async fn follow_display_preview(
         let mut pending_send = frames.borrow().is_some();
 
         loop {
-            let fps = (*cadence.borrow()).max(1);
+            let fps = *cadence.borrow();
             tokio::select! {
                 () = cancel.cancelled() => return,
                 changed = frames.changed() => {
@@ -2557,7 +2609,7 @@ async fn follow_display_preview(
                         return;
                     }
                 }
-                () = tokio::time::sleep(preview_send_delay(last_sent_at, fps, Instant::now())), if pending_send => {
+                () = tokio::time::sleep_until(pacer.deadline(fps)), if pending_send => {
                     pending_send = false;
                     let Some(snapshot) = frames.borrow().as_ref().map(Arc::clone) else {
                         if let Err(error) = preview_tx.cancel(&PreviewStreamId::Display(wire_key.clone())) {
@@ -2570,7 +2622,7 @@ async fn follow_display_preview(
                         continue;
                     }
                     let Some(payload) = cached_display_preview_payload(device_id, &snapshot) else {
-                        last_sent_at = Instant::now();
+                        pacer.advance(tokio::time::Instant::now());
                         continue;
                     };
                     let Some(published) = publish_preview_until_cancelled(
@@ -2585,10 +2637,9 @@ async fn follow_display_preview(
                     if published {
                         last_frame_number = Some(snapshot.frame_number);
                     }
-                    // Either way the clock advances, so a rejected
-                    // publication waits out a full interval instead of
-                    // spinning the encoder.
-                    last_sent_at = Instant::now();
+                    // A rejected frame also consumes this tick so the encoder
+                    // won't spin on an undeliverable payload.
+                    pacer.advance(tokio::time::Instant::now());
                 }
             }
         }
@@ -3004,18 +3055,6 @@ fn should_emit(last_sent: &mut Instant, fps: u32) -> bool {
     }
     *last_sent = now;
     true
-}
-
-fn preview_initial_last_sent() -> Instant {
-    Instant::now()
-        .checked_sub(Duration::from_secs(1))
-        .unwrap_or_else(Instant::now)
-}
-
-fn preview_send_delay(last_sent: Instant, fps: u32, now: Instant) -> Duration {
-    let clamped_fps = fps.max(1);
-    let interval = Duration::from_secs_f64(1.0 / f64::from(clamped_fps));
-    interval.saturating_sub(now.saturating_duration_since(last_sent))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3630,7 +3669,7 @@ mod transport_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use axum::extract::ws::Utf8Bytes;
     use hypercolor_core::bus::CanvasFrame;
@@ -3639,25 +3678,47 @@ mod tests {
 
     use super::{
         BACKPRESSURE_REPORT_INTERVAL, BackpressureAdvice, BackpressureReporter, Cadence,
-        preview_send_delay, preview_surface_identity,
+        PreviewPacer, preview_surface_identity,
     };
 
     #[test]
-    fn preview_send_delay_is_zero_after_interval_elapses() {
-        let now = Instant::now();
-        let last_sent = now.checked_sub(Duration::from_millis(100)).unwrap_or(now);
-
-        assert_eq!(preview_send_delay(last_sent, 60, now), Duration::ZERO);
+    fn preview_deadlines_absorb_timer_jitter_and_encoding_cost() {
+        let mut pacer = PreviewPacer::new();
+        let start = pacer.deadline(60);
+        assert!(start <= tokio::time::Instant::now());
+        let period = Duration::from_secs_f64(1.0 / 60.0);
+        for tick in 0..1800 {
+            let deadline = pacer.deadline(60);
+            assert_eq!(deadline, start + tick * period);
+            pacer.advance(deadline + Duration::from_millis(1 + u64::from(tick % 4)));
+        }
+        assert_eq!(pacer.deadline(60), start + 1800 * period);
     }
 
     #[test]
-    fn preview_send_delay_returns_remaining_budget() {
-        let now = Instant::now();
-        let last_sent = now.checked_sub(Duration::from_millis(5)).unwrap_or(now);
-        let delay = preview_send_delay(last_sent, 60, now);
+    fn preview_stalls_resume_one_full_interval_after_the_attempt() {
+        let mut pacer = PreviewPacer::new();
+        let period = Duration::from_millis(100);
+        for intervals in [1, 5] {
+            let stalled = pacer.deadline(10) + intervals * period;
+            pacer.advance(stalled);
+            assert_eq!(pacer.deadline(10), stalled + period);
+        }
+    }
 
-        assert!(delay > Duration::ZERO);
-        assert!(delay <= Duration::from_millis(12));
+    #[test]
+    fn preview_retunes_follow_the_last_actual_attempt_in_both_directions() {
+        let mut pacer = PreviewPacer::new();
+        let start = pacer.deadline(60);
+        assert_eq!(pacer.deadline(10), start);
+        let sent = start + Duration::from_millis(5);
+        pacer.advance(sent);
+        assert_eq!(pacer.deadline(10), start + Duration::from_millis(100));
+        assert_eq!(pacer.deadline(50), sent + Duration::from_millis(20));
+        let sent = sent + Duration::from_millis(22);
+        pacer.advance(sent);
+        assert_eq!(pacer.deadline(5), sent + Duration::from_millis(200));
+        assert_eq!(pacer.deadline(0), sent + Duration::from_secs(1));
     }
 
     #[test]

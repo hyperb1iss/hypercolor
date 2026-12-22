@@ -547,33 +547,12 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
     ));
     provide_context(crate::extensions::UiChromeFlags::default());
 
-    // Global WebSocket connection
-    let ws = WsManager::new();
     let (config, set_config) = signal(None::<hypercolor_types::config::HypercolorConfig>);
     let (api_key_required, set_api_key_required) = signal(false);
     let (preview_presenter, set_preview_presenter) = signal(PreviewPresenterTelemetry::default());
     let (live_canvas_analysis, set_live_canvas_analysis) = signal(None::<CanvasFrameAnalysis>);
     let (last_canvas_analysis_at, set_last_canvas_analysis_at) = signal(0.0_f64);
-    let refresh_config = Callback::new(move |()| {
-        leptos::task::spawn_local(async move {
-            match api::fetch_config_typed().await {
-                Ok(fresh) => {
-                    set_api_key_required.set(false);
-                    set_config.set(Some(fresh));
-                }
-                Err(api::client::ApiError::Http { status, .. })
-                    if status == 401 || status == 403 =>
-                {
-                    set_api_key_required.set(true);
-                }
-                Err(error) => {
-                    leptos::logging::warn!(
-                        "Config fetch failed (retries on the next socket open): {error}"
-                    );
-                }
-            }
-        });
-    });
+    let config_reload = RwSignal::new(0_u64);
     let unlock_api = Callback::new(move |api_key: String| {
         api::client::save_api_key(&api_key);
         set_api_key_required.set(false);
@@ -584,18 +563,69 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
     provide_context(ConfigContext {
         config,
         set_config,
-        refresh: refresh_config,
+        refresh: Callback::new(move |()| {
+            config_reload.update(|generation| *generation = generation.wrapping_add(1));
+        }),
         audio_enabled,
     });
-    // A one-shot fetch at wasm init loses the race when the daemon is
-    // still binding (app boot) or mid-restart, and nothing would retry.
-    // Keying the fetch to the socket generation refires it on every
-    // WebSocket open, so config heals on the same reconnect that
-    // refreshes the hint-driven resources.
-    let config_connection_generation = ws.connection_generation;
+    let ws = WsManager::new();
+    // Reconnects and explicit reloads refresh the whole document. A live
+    // canvas edit refreshes only its dimensions, preserving settings drafts.
+    let config_request = Memo::new(move |_| {
+        let full = (ws.connection_generation.get(), config_reload.get());
+        (full, ws.canvas_config_generation.get())
+    });
+    let loaded = StoredValue::new(None);
+    let config_resource = LocalResource::new(move || {
+        let request = config_request.get();
+        let before = config.with_untracked(|cfg| {
+            cfg.as_ref()
+                .map(|cfg| (cfg.daemon.canvas_width, cfg.daemon.canvas_height))
+        });
+        async move { (request, before, api::fetch_config_typed().await) }
+    });
     Effect::new(move |_| {
-        let _generation = config_connection_generation.get();
-        refresh_config.run(());
+        let Some((request, before, result)) = config_resource.get() else {
+            return;
+        };
+        if request != config_request.get_untracked() {
+            return;
+        }
+        match result {
+            Ok(fresh) => {
+                set_api_key_required.set(false);
+                if loaded.get_value() == Some(request.0) {
+                    // Keep edits made during the fetch and skip our own save echoes.
+                    set_config.maybe_update(|cfg| {
+                        let (Some(current), Some((width, height))) = (cfg, before) else {
+                            return false;
+                        };
+                        let daemon = &mut current.daemon;
+                        let original = (daemon.canvas_width, daemon.canvas_height);
+                        if daemon.canvas_width == width {
+                            daemon.canvas_width = fresh.daemon.canvas_width;
+                        }
+                        if daemon.canvas_height == height {
+                            daemon.canvas_height = fresh.daemon.canvas_height;
+                        }
+                        original != (daemon.canvas_width, daemon.canvas_height)
+                    });
+                } else {
+                    loaded.set_value(Some(request.0));
+                    set_config.set(Some(fresh));
+                }
+            }
+            Err(api::client::ApiError::Http {
+                status: 401 | 403, ..
+            }) => {
+                set_api_key_required.set(true);
+            }
+            Err(error) => {
+                leptos::logging::warn!(
+                    "Config fetch failed (retries on the next socket open): {error}"
+                );
+            }
+        }
     });
 
     let ws_ctx = WsContext {

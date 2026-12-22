@@ -555,10 +555,11 @@ pub(crate) async fn execute_frame(
         canvas_preview_demand.tracked_receivers,
         canvas_preview_demand.max_fps,
     );
+    let (screen_receivers, screen_demand) = state.preview_runtime.shared_screen_canvas_demand();
     let screen_canvas_preview_demand = PreviewLaneDemand {
         total_receivers: state.event_bus.screen_canvas_receiver_count(),
-        tracked_receivers: state.preview_runtime.screen_canvas_receiver_count(),
-        max_fps: state.preview_runtime.screen_canvas_demand().max_fps,
+        tracked_receivers: screen_receivers,
+        max_fps: screen_demand.max_fps,
     };
     let screen_canvas_preview_due = frame_loop.publication_cadence.screen_canvas_preview_due(
         screen_canvas_preview_demand.total_receivers,

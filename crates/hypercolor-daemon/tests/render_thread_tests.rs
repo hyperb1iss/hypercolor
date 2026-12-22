@@ -7534,6 +7534,105 @@ async fn pipeline_with_no_effect_produces_black_canvas() {
     assert!(frame_data.zones.is_empty());
 }
 
+#[cfg(not(all(target_os = "macos", feature = "wgpu")))]
+#[tokio::test]
+async fn lone_screen_socket_streams_while_device_output_stays_parked() {
+    use axum::extract::ws::Message;
+    use hypercolor_daemon::{api::local::TrustedLocalApi, app_state::AppState};
+    use hypercolor_leptos_ext::ws::{PreviewFrame, PreviewFrameChannel};
+
+    let state = make_render_state(
+        idle_effect(),
+        SpatialEngine::new(test_layout(Vec::new())),
+        BackendManager::new(),
+    );
+    // Only the requested branch receives pixels. A bus receiver, second
+    // subscription or output device would independently wake the renderer.
+    let pixels = [23, 87, 147, 255].repeat(160 * 100);
+    state
+        .input_manager
+        .add_source(ManagedSourceRole::screen(Box::new(ExactScreenSource::new(
+            pixels.clone(),
+        ))))
+        .expect("screen source should register");
+    state.input_manager.start_all().expect("start input");
+    state.render_loop.write().await.start();
+    let mut rt = RenderThread::spawn(state.clone());
+    wait_until("initial park", || {
+        state
+            .performance
+            .try_read()
+            .is_ok_and(|tracker| tracker.output_demand_telemetry().parked_since.is_some())
+    })
+    .await;
+    let parked_frame = state.render_loop.read().await.frame_number();
+
+    let mut app = AppState::new();
+    app.event_bus = Arc::clone(&state.event_bus);
+    app.preview_runtime = Arc::clone(&state.preview_runtime);
+    app.input_publication_demands = rt.input_publication_demands();
+    let api = TrustedLocalApi::new(Arc::new(app));
+    let mut socket = api.open_websocket("/api/v1/ws").expect("open socket");
+    socket
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "subscribe",
+                "topics": [{"topic": "screen_canvas", "config": {
+                    "width": 160, "height": 100, "fps": 60, "format": "rgba"
+                }}]
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("subscribe to the screen");
+
+    tokio::time::timeout(WAIT_DEADLINE, async {
+        let mut previous = None;
+        loop {
+            let Message::Binary(bytes) = socket.recv().await.expect("socket stays open") else {
+                continue;
+            };
+            let frame = PreviewFrame::decode_bytes(&bytes).expect("decode preview");
+            assert_eq!(frame.channel, PreviewFrameChannel::ScreenCanvas);
+            assert_eq!((frame.width, frame.height), (160, 100));
+            assert_eq!(frame.payload.as_ref(), pixels.as_slice());
+            if let Some((first, timestamp)) = previous {
+                assert!(frame.frame_number > first);
+                assert!(frame.timestamp_ms > timestamp);
+                break;
+            }
+            previous = Some((frame.frame_number, frame.timestamp_ms));
+        }
+    })
+    .await
+    .expect("screen socket alone should deliver advancing frames");
+    let demand = state.performance.read().await.output_demand_telemetry();
+    assert!(demand.parked_since.is_some());
+    assert_eq!(demand.consumers.demand_holds, 0);
+    assert_eq!(demand.consumers.stream_receivers, 0);
+    assert_eq!(state.render_loop.read().await.frame_number(), parked_frame);
+    let preview = state
+        .preview_runtime
+        .snapshot()
+        .preview(PreviewKind::ScreenCanvas);
+    assert!(preview.frames_published >= 2);
+    assert!(preview.latest_frame_number >= 2);
+    assert!(preview.latest_timestamp_ms > 0);
+
+    socket.shutdown().await;
+    wait_until("capture release after disconnect", || {
+        rt.input_publication_demands()
+            .requested_hz(SourceKind::Screen)
+            == 0
+            && state.preview_runtime.screen_canvas_receiver_count() == 0
+    })
+    .await;
+    assert_eq!(state.event_bus.output_demand().hold_count(), 0);
+    state.render_loop.write().await.stop();
+    rt.shutdown().await.expect("shutdown");
+}
+
 #[tokio::test]
 async fn pipeline_uses_screen_input_canvas_when_available() {
     let layout = test_layout(vec![
