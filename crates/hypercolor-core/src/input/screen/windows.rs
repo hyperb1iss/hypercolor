@@ -23,17 +23,18 @@ use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
 use hypercolor_windows_capture::{
-    CaptureError, CaptureExtent as NativeCaptureExtent, CaptureLane, CapturePumpRequest,
-    CaptureRegion, CaptureResourceAdmission, CaptureResourceKind, CaptureResourceLease,
-    CaptureResourceReservation, CpuDesktopFrame, CpuDesktopReadbackResourceQuote,
-    DesktopDuplicator, DisplayRotation, GpuAdapterLuid, GpuReductionAdmission,
-    GpuReductionPublicationDisposition, GpuReductionPublishOutcome, GpuSurfaceAdmission,
-    GpuSurfaceColorPipeline, GpuSurfaceCoordinateSpace, GpuSurfaceCursorPolicy,
-    GpuSurfaceDescriptor, GpuSurfaceDescriptorConfig, GpuSurfaceDescriptorId, GpuSurfaceFilter,
-    GpuSurfaceFormat, GpuSurfacePlanGeneration, GpuSurfacePublicationDisposition,
-    GpuSurfacePublishOutcome, GpuSurfaceSourceColorSpace, GpuSurfaceTargetPreparation,
-    GpuSurfaceTargetPreparationResourceQuote, PreparedCpuDesktopReadback, PreparedGpuReductionPlan,
-    PreparedGpuSurfacePlan, ReductionTelemetry,
+    CaptureError, CaptureExtent as NativeCaptureExtent, CaptureLane, CapturePumpReport,
+    CapturePumpRequest, CaptureRegion, CaptureResourceAdmission, CaptureResourceKind,
+    CaptureResourceLease, CaptureResourceReservation, CpuDesktopFrame,
+    CpuDesktopReadbackResourceQuote, DesktopDuplicator, DisplayRotation, GpuAdapterLuid,
+    GpuReductionAdmission, GpuReductionPublicationDisposition, GpuReductionPublishOutcome,
+    GpuSurfaceAdmission, GpuSurfaceColorPipeline, GpuSurfaceCoordinateSpace,
+    GpuSurfaceCursorPolicy, GpuSurfaceDescriptor, GpuSurfaceDescriptorConfig,
+    GpuSurfaceDescriptorId, GpuSurfaceFilter, GpuSurfaceFormat, GpuSurfacePlanGeneration,
+    GpuSurfacePublicationDisposition, GpuSurfacePublishOutcome, GpuSurfaceSourceColorSpace,
+    GpuSurfaceTargetPreparation, GpuSurfaceTargetPreparationResourceQuote,
+    PreparedCpuDesktopReadback, PreparedGpuReductionPlan, PreparedGpuSurfacePlan,
+    ReductionTelemetry,
 };
 use tracing::{debug, info, warn};
 
@@ -1541,22 +1542,23 @@ fn resolve_windows_publication_branch(
         return Ok(None);
     }
     let selector = selector.clone();
-    if matches!(
-        demand.request().executor(),
-        ScreenPublicationExecutorRequest::Cpu
-    ) {
-        return Ok(Some(demand.resolve_with_color_capabilities(
-            &source.cpu_source(selector)?,
-            windows_cpu_color_capabilities(),
-        )?));
-    }
+    let target = match demand.request().executor() {
+        ScreenPublicationExecutorRequest::Cpu => {
+            return Ok(Some(demand.resolve_with_color_capabilities(
+                &source.cpu_source(selector)?,
+                windows_cpu_color_capabilities(),
+            )?));
+        }
+        ScreenPublicationExecutorRequest::SourceNative(target)
+        | ScreenPublicationExecutorRequest::SourceNativeRequired(target) => target,
+    };
 
     let gpu_source = source.gpu_source(selector.clone())?;
     let gpu_resolution = demand.resolve_with_executor_capabilities(
         &gpu_source,
         ScreenExecutorColorCapabilities::new(
             windows_cpu_color_capabilities(),
-            ScreenColorTransformCapabilities::NONE,
+            target.color_capabilities(),
         ),
     );
     if let Ok(resolved) = gpu_resolution
@@ -1600,47 +1602,36 @@ fn capture_gpu_descriptor(
     ) {
         anyhow::bail!("Windows native descriptor requires source-native execution");
     }
-    let physical = descriptor.physical();
-    let source_region = physical.source_region();
-    let region = CaptureRegion::new(
-        capture_integer_coordinate(source_region.x())?,
-        capture_integer_coordinate(source_region.y())?,
-        capture_integer_coordinate(source_region.width())?,
-        capture_integer_coordinate(source_region.height())?,
-    )
-    .ok_or_else(|| anyhow!("Windows native source region must be non-empty"))?;
-    let filter = match physical.reduction_filter() {
-        ScreenReductionFilter::Nearest => GpuSurfaceFilter::Nearest,
-        other => anyhow::bail!("Windows native capture does not implement {other:?} filtering"),
-    };
-    if physical.target_pixel_format() != CapturePixelFormat::Rgba8 {
-        anyhow::bail!("Windows native capture requires RGBA8 output");
-    }
-    if physical.color_pipeline().transform() != ResolvedScreenColorTransform::PreserveEncodedSamples
+    let profile = descriptor.processing_profile();
+    if profile.content_bars() != super::ScreenContentBarsPolicy::Disabled
+        || profile.tuning() != super::ScreenColorTuning::default()
+        || (!descriptor.geometry().content_fills_output()
+            && profile.letterbox_fill() != super::ScreenLetterboxFill::Solid([0, 0, 0, 255]))
     {
-        anyhow::bail!("Windows native capture requires encoded-sample preservation");
+        anyhow::bail!("Windows native capture does not implement this branch processing");
     }
-    let cursor = match physical.cursor() {
-        ScreenCursorPolicy::Exclude => GpuSurfaceCursorPolicy::Exclude,
-        ScreenCursorPolicy::Include => GpuSurfaceCursorPolicy::Include,
-    };
-    let output = physical.reduction_extent();
-    let descriptor = GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+    let physical = descriptor.physical();
+    let native = capture_gpu_raster(
+        physical,
+        source,
         id,
-        source_region: region,
-        coordinate_space: GpuSurfaceCoordinateSpace::LogicalDisplay,
-        source_rotation: display_rotation(source.rotation)?,
-        source_color_space: source.source_color_space,
-        output_extent: NativeCaptureExtent::try_new(output.width(), output.height())?,
-        filter,
-        format: GpuSurfaceFormat::Rgba8Unorm,
-        color_pipeline: GpuSurfaceColorPipeline::PreserveEncoded,
-        cursor,
-        algorithm_revision: physical.algorithm_revision(),
         freshness,
-    });
-    descriptor.validate_exact_gpu()?;
-    Ok(descriptor)
+        descriptor.geometry().output_extent(),
+    )?
+    .with_centered_content(native_capture_extent(physical.reduction_extent()))
+    .ok_or_else(|| anyhow!("Windows native content exceeds the output extent"))?;
+    let native = match profile.smoothing() {
+        super::ScreenSmoothingPolicy::Disabled => native,
+        super::ScreenSmoothingPolicy::Exponential {
+            time_constant,
+            scene_cut: super::ScreenSceneCutPolicy::MeanAbsoluteDelta { threshold },
+        } => native
+            .with_temporal_smoothing(time_constant, threshold.value())
+            .ok_or_else(|| anyhow!("invalid Windows scene-cut threshold"))?,
+        _ => anyhow::bail!("Windows native capture does not implement this smoothing policy"),
+    };
+    native.validate_exact_gpu()?;
+    Ok(native)
 }
 
 fn capture_gpu_reduction_descriptor(
@@ -1666,6 +1657,19 @@ fn capture_gpu_reduction_descriptor(
     {
         anyhow::bail!("Windows GPU readback does not implement this source transform");
     }
+    let descriptor =
+        capture_gpu_raster(physical, source, id, freshness, physical.reduction_extent())?;
+    descriptor.validate_exact_gpu_readback()?;
+    Ok(descriptor)
+}
+
+fn capture_gpu_raster(
+    physical: &ScreenPhysicalReductionDescriptor,
+    source: &WindowsPublicationSource,
+    id: GpuSurfaceDescriptorId,
+    freshness: Duration,
+    output: PixelExtent,
+) -> anyhow::Result<GpuSurfaceDescriptor> {
     let source_region = physical.source_region();
     let region = CaptureRegion::new(
         capture_integer_coordinate(source_region.x())?,
@@ -1673,43 +1677,40 @@ fn capture_gpu_reduction_descriptor(
         capture_integer_coordinate(source_region.width())?,
         capture_integer_coordinate(source_region.height())?,
     )
-    .ok_or_else(|| anyhow!("Windows GPU readback source region must be non-empty"))?;
+    .ok_or_else(|| anyhow!("Windows GPU reduction source region must be non-empty"))?;
     let filter = match physical.reduction_filter() {
         ScreenReductionFilter::Nearest => GpuSurfaceFilter::Nearest,
         ScreenReductionFilter::Bilinear => GpuSurfaceFilter::Bilinear,
         ScreenReductionFilter::Area => GpuSurfaceFilter::Area,
     };
     if physical.target_pixel_format() != CapturePixelFormat::Rgba8 {
-        anyhow::bail!("Windows GPU readback requires RGBA8 output");
+        anyhow::bail!("Windows GPU reduction requires RGBA8 output");
     }
     let color_pipeline = match physical.color_pipeline().transform() {
         ResolvedScreenColorTransform::PreserveEncodedSamples => {
             GpuSurfaceColorPipeline::PreserveEncoded
         }
         ResolvedScreenColorTransform::LinearLightSdr => GpuSurfaceColorPipeline::LinearSdr,
-        transform => anyhow::bail!("Windows GPU readback does not implement {transform:?}"),
+        transform => anyhow::bail!("Windows GPU reduction does not implement {transform:?}"),
     };
     let cursor = match physical.cursor() {
         ScreenCursorPolicy::Exclude => GpuSurfaceCursorPolicy::Exclude,
         ScreenCursorPolicy::Include => GpuSurfaceCursorPolicy::Include,
     };
-    let output = physical.reduction_extent();
-    let descriptor = GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+    Ok(GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
         id,
         source_region: region,
         coordinate_space: GpuSurfaceCoordinateSpace::LogicalDisplay,
         source_rotation: display_rotation(source.rotation)?,
         source_color_space: source.source_color_space,
-        output_extent: NativeCaptureExtent::try_new(output.width(), output.height())?,
+        output_extent: native_capture_extent(output),
         filter,
         format: GpuSurfaceFormat::Rgba8Unorm,
         color_pipeline,
         cursor,
         algorithm_revision: physical.algorithm_revision(),
         freshness,
-    });
-    descriptor.validate_exact_gpu_readback()?;
-    Ok(descriptor)
+    }))
 }
 
 fn capture_integer_coordinate(value: super::ScreenRational) -> anyhow::Result<u32> {
@@ -2405,11 +2406,15 @@ fn prepare_windows_exact_runtime(
                 *resource == ScreenResourceKind::ApiAllocation && *native
             })
             .map_or("worker-runtime-total", |(name, _, _, _, _)| name.as_ref());
+        // Private smoothing resources retire with the capture plan. Only
+        // shared slots can outlive the worker through a renderer lease.
         let plan_resource_bytes = gpu
-            .plan
-            .metadata_byte_len()
-            .checked_add(gpu.plan.constant_buffer_byte_len())
-            .ok_or_else(|| anyhow!("Windows GPU plan resource accounting overflow"))?;
+            .routes
+            .iter()
+            .try_fold(gpu.plan.retained_byte_len(), |bytes, route| {
+                bytes.checked_sub(route.capture_allocation_byte_len)
+            })
+            .ok_or_else(|| anyhow!("Windows shared slots exceed the GPU plan byte quote"))?;
         if plan_resource_bytes > 0 {
             ledger.report_scoped(
                 "windows-gpu-plan-resources",
@@ -2598,6 +2603,7 @@ fn publish_windows_gpu_outcome(
     runtime_plan_generation: super::ScreenPlanGeneration,
     hub: &ScreenPublicationHub,
     outcome: GpuSurfacePublishOutcome,
+    accepted_at: &mut Option<Instant>,
 ) -> anyhow::Result<GpuSurfacePublicationDisposition> {
     let publication = match outcome {
         GpuSurfacePublishOutcome::Published(publication) => publication,
@@ -2638,7 +2644,7 @@ fn publish_windows_gpu_outcome(
         && provenance.coordinate_space == GpuSurfaceCoordinateSpace::LogicalDisplay
         && provenance.source_color_space == source.source_color_space
         && provenance.output_format == GpuSurfaceFormat::Rgba8Unorm
-        && provenance.color_pipeline == GpuSurfaceColorPipeline::PreserveEncoded
+        && provenance.color_pipeline == route.native.color_pipeline()
         && provenance.pending_rotation == DisplayRotation::Identity;
     if !valid {
         anyhow::bail!("Windows GPU publication provenance violated its exact route contract");
@@ -2662,6 +2668,11 @@ fn publish_windows_gpu_outcome(
         .target
         .retain_on_surface_with_capture_allocation(surface, route.capture_lifetime.clone())?;
     let published_at = Instant::now();
+    // A retained frame can expire while the GPU submission is being queued.
+    // Leave history and health unchanged and wait for a newer sequence.
+    if published_at > provenance.freshness_deadline {
+        return Ok(GpuSurfacePublicationDisposition::Retry);
+    }
     let metadata = ScreenPublicationMetadata::try_new(
         source.epoch.clone(),
         publisher.plan_generation(),
@@ -2682,6 +2693,7 @@ fn publish_windows_gpu_outcome(
             route.next_publish_at = route
                 .pacer
                 .advance_deadline(route.next_publish_at, published_at)?;
+            *accepted_at = Some(provenance.captured_at);
             Ok(GpuSurfacePublicationDisposition::Accepted)
         }
         Err(
@@ -2690,6 +2702,9 @@ fn publish_windows_gpu_outcome(
             | super::ScreenPublicationHubError::BranchRetired { .. },
         ) => {
             tracing::debug!("discarded a GPU frame during a screen plan change");
+            Ok(GpuSurfacePublicationDisposition::Retry)
+        }
+        Err(super::ScreenPublicationHubError::PublicationFreshnessExpired) => {
             Ok(GpuSurfacePublicationDisposition::Retry)
         }
         Err(super::ScreenPublicationHubError::PublicationPressure { .. }) => {
@@ -2706,6 +2721,7 @@ fn publish_windows_reduction_outcome(
     hub: &ScreenPublicationHub,
     fanout: &mut PreparedCpuPublicationFanout,
     outcome: GpuReductionPublishOutcome<'_>,
+    accepted_at: &mut Option<Instant>,
 ) -> anyhow::Result<GpuReductionPublicationDisposition> {
     let provenance = outcome.provenance();
     let route = routes
@@ -2738,7 +2754,7 @@ fn publish_windows_reduction_outcome(
     {
         anyhow::bail!("Windows GPU reduction provenance violated its physical route contract");
     }
-    fanout.publish_prereduced_physical(
+    let report = fanout.publish_prereduced_physical(
         hub,
         route.physical_index,
         outcome.pixels(),
@@ -2747,6 +2763,9 @@ fn publish_windows_reduction_outcome(
         Instant::now(),
         ScreenPublicationHealth::Healthy,
     )?;
+    if report.published() > 0 {
+        *accepted_at = (*accepted_at).max(Some(provenance.captured_at));
+    }
     Ok(GpuReductionPublicationDisposition::Accepted)
 }
 
@@ -2840,25 +2859,36 @@ fn build_exact_cpu_frame(
     .map_err(anyhow::Error::from)
 }
 
-fn exact_runtime_wait(runtime: &WindowsExactRuntime, now: Instant) -> Duration {
+fn exact_runtime_deadlines(runtime: &WindowsExactRuntime) -> impl Iterator<Item = Instant> {
     let gpu_due = runtime
         .gpu
         .as_ref()
-        .and_then(|gpu| gpu.routes.iter().map(windows_gpu_route_attempt_at).min());
+        .into_iter()
+        .flat_map(|gpu| gpu.routes.iter().map(windows_gpu_route_attempt_at));
     let cpu_due = runtime
         .cpu
         .as_ref()
         .and_then(|cpu| cpu.fanout.as_ref())
         .and_then(PreparedCpuPublicationFanout::next_due_at);
+    gpu_due.chain(cpu_due)
+}
+
+// DXGI may block while an already-due route waits for a desktop update.
+// Wake for the next sibling that could still consume the retained desktop.
+fn acquisition_deadline(selected_at: Instant, deadlines: impl Iterator<Item = Instant>) -> Instant {
+    deadlines
+        .filter(|deadline| *deadline > selected_at)
+        .fold(selected_at + FRAME_WAIT, Instant::min)
+}
+
+fn exact_runtime_wait(runtime: &WindowsExactRuntime, now: Instant) -> Duration {
     let reduction_poll = runtime
         .cpu
         .as_ref()
         .and_then(|cpu| cpu.reduction.as_ref())
         .is_some_and(|reduction| reduction.plan.has_pending_routes())
         .then_some(READBACK_POLL_WAIT);
-    gpu_due
-        .into_iter()
-        .chain(cpu_due)
+    exact_runtime_deadlines(runtime)
         .map(|deadline| deadline.saturating_duration_since(now))
         .chain(reduction_poll)
         .min()
@@ -2894,6 +2924,24 @@ fn pump_windows_exact_runtime(
                 .as_ref()
                 .is_some_and(PreparedCpuDesktopReadback::has_pending);
         if let Some(reduction) = &mut cpu.reduction {
+            // One reduction can serve branches with different deadlines.
+            // Let the fanout check each branch's sequence and freshness first.
+            for (index, route) in reduction.routes.iter().enumerate() {
+                if fanout.physical_pending(route.physical_index)
+                    && let Some(retained) = reduction.plan.retained(index)
+                {
+                    let provenance = retained.provenance();
+                    fanout.publish_prereduced_physical(
+                        hub,
+                        route.physical_index,
+                        retained.pixels(),
+                        provenance.source_sequence,
+                        provenance.captured_at,
+                        now,
+                        ScreenPublicationHealth::Healthy,
+                    )?;
+                }
+            }
             reduction
                 .plan
                 .select_routes_for_next_acquisition(|descriptor| {
@@ -2927,8 +2975,11 @@ fn pump_windows_exact_runtime(
         return Ok(exact_runtime_wait(runtime, now));
     }
 
+    let deadline = acquisition_deadline(now, exact_runtime_deadlines(runtime));
     let source = runtime.source.clone();
     let runtime_plan_generation = runtime.binding.plan_generation();
+    let mut gpu_accepted_at = None;
+    let mut reduction_accepted_at = None;
     let mut gpu_error = None;
     let mut reduction_error = None;
     let (gpu_plan, mut gpu_routes) = if gpu_requested {
@@ -2965,7 +3016,7 @@ fn pump_windows_exact_runtime(
     let request = CapturePumpRequest::with_reduction(gpu_plan, reduction_plan, native_readback);
     let report = session.pump_with_reduction_feedback(
         request,
-        FRAME_WAIT,
+        deadline.saturating_duration_since(Instant::now()),
         |outcome| {
             let result = gpu_routes
                 .as_deref_mut()
@@ -2977,6 +3028,7 @@ fn pump_windows_exact_runtime(
                         runtime_plan_generation,
                         hub,
                         outcome,
+                        &mut gpu_accepted_at,
                     )
                 });
             match result {
@@ -2997,7 +3049,14 @@ fn pump_windows_exact_runtime(
                         .as_deref_mut()
                         .ok_or_else(|| anyhow!("Windows reduction callback has no bound fanout"))
                         .and_then(|fanout| {
-                            publish_windows_reduction_outcome(routes, &source, hub, fanout, outcome)
+                            publish_windows_reduction_outcome(
+                                routes,
+                                &source,
+                                hub,
+                                fanout,
+                                outcome,
+                                &mut reduction_accepted_at,
+                            )
                         })
                 });
             match result {
@@ -3017,10 +3076,33 @@ fn pump_windows_exact_runtime(
     if let Some(error) = reduction_error {
         return Err(error);
     }
+    finish_windows_capture(
+        report,
+        gpu_accepted_at.max(reduction_accepted_at),
+        runtime.cpu.as_mut(),
+        &source,
+        hub,
+        on_frame,
+    )
+}
+
+// Report a single sample after every requested lane has succeeded. Busy slots,
+// stale publications and pending retries do not advance native capture health.
+fn finish_windows_capture(
+    report: CapturePumpReport,
+    mut latest_sample: Option<Instant>,
+    cpu: Option<&mut WindowsCpuRuntime>,
+    source: &WindowsPublicationSource,
+    hub: &ScreenPublicationHub,
+    on_frame: &mut impl FnMut(Instant),
+) -> anyhow::Result<Duration> {
     if let CaptureLane::Failed(error) = report.gpu {
         return Err(error.into());
     }
-    let mut poll_again = false;
+    let mut poll_again = cpu
+        .as_ref()
+        .and_then(|cpu| cpu.readback.as_ref())
+        .is_some_and(PreparedCpuDesktopReadback::has_pending);
     match report.reduction {
         CaptureLane::Failed(error) => return Err(error.into()),
         CaptureLane::Ready(info) => {
@@ -3031,9 +3113,7 @@ fn pump_windows_exact_runtime(
                 readback_bytes = info.readback_bytes(),
                 "advanced Windows descriptor-keyed GPU reductions"
             );
-            on_frame(Instant::now());
-            poll_again = runtime
-                .cpu
+            poll_again |= cpu
                 .as_ref()
                 .and_then(|cpu| cpu.reduction.as_ref())
                 .is_some_and(|reduction| reduction.plan.has_pending_routes());
@@ -3044,12 +3124,10 @@ fn pump_windows_exact_runtime(
     match report.cpu {
         CaptureLane::Failed(error) => return Err(error.into()),
         CaptureLane::Ready(frame) => {
-            let frame = build_exact_cpu_frame(frame, &source)?;
-            on_frame(frame.metadata().captured_at);
-            let cpu = runtime
-                .cpu
-                .as_mut()
-                .ok_or_else(|| anyhow!("Windows CPU readback completed without a runtime"))?;
+            let frame = build_exact_cpu_frame(frame, source)?;
+            latest_sample = latest_sample.max(Some(frame.metadata().captured_at));
+            let cpu =
+                cpu.ok_or_else(|| anyhow!("Windows CPU readback completed without a runtime"))?;
             cpu.fanout
                 .as_mut()
                 .ok_or_else(|| anyhow!("Windows CPU fanout is not bound"))?
@@ -3064,6 +3142,9 @@ fn pump_windows_exact_runtime(
         }
         CaptureLane::Busy => poll_again = true,
         CaptureLane::NotRequested | CaptureLane::Idle => {}
+    }
+    if let Some(captured_at) = latest_sample {
+        on_frame(captured_at);
     }
     Ok(if poll_again {
         READBACK_POLL_WAIT

@@ -8,6 +8,15 @@ fn dispatch(
     device: &wgpu::Device,
     verify_output: bool,
 ) -> (wgpu::CommandEncoder, OutputResult) {
+    dispatch_stage(timings, device, GpuStage::Compose, verify_output)
+}
+
+fn dispatch_stage(
+    timings: &GpuTimings,
+    device: &wgpu::Device,
+    stage: GpuStage,
+    verify_output: bool,
+) -> (wgpu::CommandEncoder, OutputResult) {
     let (sender, receiver) = std::sync::mpsc::channel();
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("timestamp test shader"),
@@ -49,7 +58,7 @@ fn dispatch(
             resource: output.as_entire_binding(),
         }],
     });
-    timings.compute(&mut encoder, GpuStage::Compose, "timestamp test", |pass| {
+    timings.compute(&mut encoder, stage, "timestamp test", |pass| {
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.dispatch_workgroups(1024, 1, 1);
@@ -88,6 +97,77 @@ fn assert_output(receiver: OutputResult) {
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("the compute output callback must finish")
         .expect("the measured compute output must match");
+}
+
+#[test]
+fn scene_and_display_share_one_timing_session_until_both_retire() {
+    use super::super::GpuSparkleFlinger;
+
+    let render = GpuRenderDevice::new_required_for_test("GPU timing session")
+        .expect("GPU timing coverage requires an adapter");
+    assert!(render.gpu_pass_timings().is_none());
+    // Enable profiling for just this device without changing the environment
+    // under other tests that construct compositors in parallel.
+    let seed = render.compositor_timings(true);
+    let scene = GpuSparkleFlinger::with_render_device(render.clone()).expect("scene compositor");
+    let display =
+        GpuSparkleFlinger::with_render_device(render.clone()).expect("display compositor");
+    drop(seed);
+    let status = || render.gpu_pass_timings().expect("live compositor session");
+    let initial = status();
+    assert_ne!(initial.instance_id, 0);
+    let preview = render
+        .independent_device("interactive preview")
+        .expect("independent device");
+    let preview_timings = preview.compositor_timings(false);
+    assert_ne!(initial.instance_id, preview_timings.snapshot().instance_id);
+    assert_eq!(initial, status());
+
+    let device = render.device();
+    // Encode both before submitting either so both query pairs are live.
+    let (scene_pass, scene_output) =
+        dispatch_stage(&scene.pipeline.timings, device, GpuStage::Sample, true);
+    let (display_pass, display_output) = dispatch_stage(
+        &display.pipeline.timings,
+        device,
+        GpuStage::DisplayYuv,
+        true,
+    );
+    let submission = render
+        .queue()
+        .submit([scene_pass.finish(), display_pass.finish()]);
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .expect("both timing readbacks should retire");
+    assert_output(scene_output);
+    assert_output(display_output);
+    let measured = status();
+    assert_eq!(measured.instance_id, initial.instance_id);
+    assert_eq!(measured.enabled, measured.supported);
+    for stage in [GpuStage::Sample, GpuStage::DisplayYuv] {
+        let counts = &measured.stages[stage as usize];
+        assert_eq!(counts.attempts, u64::from(measured.enabled));
+        assert_eq!(counts.completed, counts.attempts);
+    }
+
+    drop(display);
+    assert_eq!(status(), measured);
+    let pending = scene.pipeline.timings.begin(GpuStage::Compose);
+    drop(scene);
+    assert!(render.gpu_pass_timings().is_none());
+    let replacement = render.compositor_timings(true);
+    drop(pending);
+    assert_ne!(status().instance_id, measured.instance_id);
+    assert!(
+        replacement
+            .snapshot()
+            .stages
+            .iter()
+            .all(|stage| stage.attempts == 0 && stage.cancelled == 0)
+    );
 }
 
 #[test]

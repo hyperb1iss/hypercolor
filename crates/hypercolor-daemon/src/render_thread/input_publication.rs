@@ -32,6 +32,8 @@ use tracing::{debug, info};
 use super::capture_demand::{
     CaptureDemand, CaptureDemandReconcile, CaptureDemandState, CaptureDomain,
 };
+use super::screen_canvas::{ScreenCanvasRoute, run_screen_previews};
+use crate::preview_runtime::{PreviewRuntime, ScreenPreviewWatch};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 const LIFECYCLE_PROBE_INTERVAL: Duration = Duration::from_millis(250);
@@ -484,6 +486,7 @@ struct InputPublicationDemandSnapshot {
     entries: Arc<[InputPublicationDemandEntry]>,
     cadence: InputPublicationCadence,
     screen_branches: Arc<[RegisteredScreenBranchDemand]>,
+    screen_previews: Arc<[ScreenCanvasRoute]>,
     native_zone_grid: Option<(NonZeroU32, NonZeroU32)>,
     revision: InputPublicationDemandRevision,
     screen_renderer_execution: ScreenRendererExecutionState,
@@ -494,6 +497,7 @@ impl InputPublicationDemandSnapshot {
         entries: Vec<InputPublicationDemandEntry>,
         revision: InputPublicationDemandRevision,
         policy: ScreenNativeExecutionPolicy,
+        previous_previews: &[ScreenCanvasRoute],
     ) -> Self {
         let mut cadence = InputPublicationCadence::default();
         let renderer_target = entries
@@ -503,6 +507,7 @@ impl InputPublicationDemandSnapshot {
         let mut native_zone_grid = None;
         let mut native_stream_hz = 0;
         let mut resolved_screens = Vec::new();
+        let mut screen_previews = Vec::new();
         for entry in &entries {
             cadence.merge_demand(&entry.demand);
             resolved_screens.extend(
@@ -534,11 +539,19 @@ impl InputPublicationDemandSnapshot {
                     }
                 }
                 ScreenNativeExecutionPolicy::Preferred => {
-                    resolved_screens.extend(entry.demand.renderer_screen.iter().cloned().map(
-                        |request| ResolvedInputScreenDemand {
-                            screen: request.bind(ScreenPublicationExecutorRequest::Cpu),
-                        },
-                    ));
+                    for request in &*entry.demand.renderer_screen {
+                        let screen = request.clone().bind(ScreenPublicationExecutorRequest::Cpu);
+                        if entry.consumer == InputPublicationConsumer::PassiveStream
+                            && request.kind == ScreenPublicationKind::Surface
+                        {
+                            ScreenCanvasRoute::register(
+                                &mut screen_previews,
+                                previous_previews,
+                                &screen.branch,
+                            );
+                        }
+                        resolved_screens.push(ResolvedInputScreenDemand { screen });
+                    }
                 }
             }
         }
@@ -571,6 +584,7 @@ impl InputPublicationDemandSnapshot {
             entries: entries.into(),
             cadence,
             screen_branches: screen_branches.into(),
+            screen_previews: screen_previews.into(),
             native_zone_grid,
             revision,
             screen_renderer_execution,
@@ -794,6 +808,26 @@ impl InputPublicationDemandHandle {
         Arc::clone(&self.snapshot().screen_branches)
     }
 
+    pub(super) fn screen_previews(
+        &self,
+    ) -> (InputPublicationDemandRevision, Arc<[ScreenCanvasRoute]>) {
+        let snapshot = self.registry.latest.load();
+        (snapshot.revision(), Arc::clone(&snapshot.screen_previews))
+    }
+
+    pub(crate) fn screen_preview_receiver(
+        &self,
+        extent: ScreenExtentRequest,
+    ) -> Option<ScreenPreviewWatch> {
+        self.registry
+            .latest
+            .load()
+            .screen_previews
+            .iter()
+            .find(|route| route.extent() == extent)
+            .map(ScreenCanvasRoute::subscribe)
+    }
+
     pub(super) fn native_zone_grid(&self) -> Option<(NonZeroU32, NonZeroU32)> {
         self.registry.latest.load().native_zone_grid
     }
@@ -917,6 +951,7 @@ impl InputPublicationDemandRegistry {
                 entries,
                 revision,
                 self.native_execution_policy,
+                &current.screen_previews,
             ))
         });
         self.publish_revision(self.latest.load().revision());
@@ -995,10 +1030,6 @@ impl OwnedInputPublicationDemand {
 #[derive(Clone)]
 pub(crate) struct InputPublicationReader {
     graph: InputGraphHandle,
-    #[allow(
-        dead_code,
-        reason = "screen publication leases are optional for pump consumers"
-    )]
     screen_publications: Arc<ScreenPublicationHub>,
     native_execution_policy: ScreenNativeExecutionPolicy,
 }
@@ -1029,10 +1060,6 @@ impl InputPublicationReader {
         self.graph.snapshot()
     }
 
-    #[allow(
-        dead_code,
-        reason = "screen publication leases are optional for pump consumers"
-    )]
     pub(crate) fn screen_publications(&self) -> Arc<ScreenPublicationHub> {
         Arc::clone(&self.screen_publications)
     }
@@ -1154,6 +1181,7 @@ impl InputPublicationPump {
         manager: InputManager,
         demands: InputPublicationDemandHandle,
         device_input: Option<DeviceInputHandle>,
+        previews: Arc<PreviewRuntime>,
     ) -> Result<Self> {
         let reader = InputPublicationReader::new(
             manager.input_graph_handle(),
@@ -1167,6 +1195,18 @@ impl InputPublicationPump {
         let worker_reader = reader.clone();
         let supervisor = tokio::spawn(async move {
             let worker_status = status_tx.clone();
+            // Native-only sources use the compositor's completed reduction.
+            // Exact CPU branches instead wake on the capture worker's clock.
+            let preview_worker = (demands.native_execution_policy()
+                == ScreenNativeExecutionPolicy::Preferred)
+                .then(|| {
+                    AbortOnDropTask::new(tokio::spawn(run_screen_previews(
+                        worker_reader.screen_publications(),
+                        demands.clone(),
+                        previews,
+                        worker_cancel.clone(),
+                    )))
+                });
             let worker = tokio::spawn(run_pump(
                 manager,
                 worker_reader,
@@ -1177,7 +1217,12 @@ impl InputPublicationPump {
                 ready_tx,
             ));
             let worker = AbortOnDropTask::new(worker);
-            match worker.join().await {
+            let result = if let Some(preview_worker) = preview_worker {
+                tokio::try_join!(worker.join(), preview_worker.join()).map(|_| ())
+            } else {
+                worker.join().await
+            };
+            match result {
                 Ok(()) => {
                     status_tx.send_replace(InputPublicationStatus::Stopped);
                     Ok(())
@@ -1769,27 +1814,37 @@ async fn run_pump(
             && !recovery_waits_for_retirement
             && exact_screen_transition.is_none()
         {
-            let purpose = if recovery_active && !committed_exact_plan_is_empty {
-                ExactScreenTransitionPurpose::RetireForRetry
+            // Viewers can stay subscribed while capture is disabled. Retire
+            // once and keep their demand ready for the next screen source.
+            let has_screen = graph
+                .slots()
+                .iter()
+                .any(|slot| slot.kind() == SourceKind::Screen);
+            if !has_screen && committed_exact_plan_is_empty {
+                applied_exact_screen = Some(exact_screen_key);
+                exact_screen_retry = None;
+                exact_screen_recovery = None;
             } else {
-                ExactScreenTransitionPurpose::ApplyDemand
-            };
-            let exact_demand = match purpose {
-                ExactScreenTransitionPurpose::ApplyDemand => {
-                    demand.exact_screen_demand(graph.generation())
-                }
-                ExactScreenTransitionPurpose::RetireForRetry => {
-                    demand.exact_screen_retirement_demand(graph.generation())
-                }
-            };
-            exact_screen_transition = Some(ExactScreenTransitionTask::spawn(
-                manager.clone(),
-                reader.clone(),
-                demands.clone(),
-                exact_demand,
-                source_resolution_revision,
-                purpose,
-            ));
+                let purpose = if has_screen && recovery_active && !committed_exact_plan_is_empty {
+                    ExactScreenTransitionPurpose::RetireForRetry
+                } else {
+                    ExactScreenTransitionPurpose::ApplyDemand
+                };
+                let exact_demand =
+                    if !has_screen || purpose == ExactScreenTransitionPurpose::RetireForRetry {
+                        demand.exact_screen_retirement_demand(graph.generation())
+                    } else {
+                        demand.exact_screen_demand(graph.generation())
+                    };
+                exact_screen_transition = Some(ExactScreenTransitionTask::spawn(
+                    manager.clone(),
+                    reader.clone(),
+                    demands.clone(),
+                    exact_demand,
+                    source_resolution_revision,
+                    purpose,
+                ));
+            }
         }
         let active_demand = demand_for_active_sources(&graph, &demand);
         let now = Instant::now();

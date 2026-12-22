@@ -73,7 +73,7 @@ pub(crate) async fn maybe_idle_throttle(
     clippy::too_many_lines,
     reason = "sleep-throttle execution is easier to audit when frame synthesis, output, and telemetry stay in one async block"
 )]
-pub(crate) async fn maybe_sleep_throttle(
+pub(crate) async fn sleep_throttle(
     state: &RenderThreadState,
     frame_policy: &mut FramePolicy,
     scene_snapshot: &FrameSceneSnapshot,
@@ -84,11 +84,11 @@ pub(crate) async fn maybe_sleep_throttle(
     throttle: &mut ThrottleState,
     publication_cadence: &mut PublicationCadenceState,
     screens: ScreenPlacementRevision,
-) -> Option<FrameExecution> {
+) -> FrameExecution {
     let power_state = scene_snapshot.output_power;
     if throttle.sleep_black_pushed(screens) {
         let mut render_loop = state.render_loop.write().await;
-        return Some(frame_policy.sleep_throttle_execution(&mut render_loop));
+        return frame_policy.sleep_throttle_execution(&mut render_loop);
     }
 
     if power_state.effective_off_output_behavior() == OffOutputBehavior::Release {
@@ -105,8 +105,10 @@ pub(crate) async fn maybe_sleep_throttle(
             u64_to_u32(scene_snapshot.elapsed_ms),
         );
         // The sleep renders nothing after this frame, so the scene previews
-        // take it now rather than when their cadence next comes due.
+        // take it now rather than when their cadence next comes due, and an
+        // older one still being read back never replaces it.
         publication_cadence.make_scene_previews_due();
+        publication_cadence.retire_scene_previews();
         // No scene composes here, so this frame carries the screens' black
         // itself. Publishing no lanes would drop them and leave each placed
         // screen on its last picture.
@@ -161,7 +163,7 @@ pub(crate) async fn maybe_sleep_throttle(
         );
         throttle.note_sleep_frame_published(screens);
         let mut render_loop = state.render_loop.write().await;
-        return Some(frame_policy.sleep_throttle_execution(&mut render_loop));
+        return FramePolicy::complete_sleep_frame(&mut render_loop);
     }
 
     let surface = output_artifacts.static_surface(
@@ -177,7 +179,7 @@ pub(crate) async fn maybe_sleep_throttle(
     {
         warn!(%error, "Sleep frame sampling failed; preserving the last published output");
         let mut render_loop = state.render_loop.write().await;
-        return Some(frame_policy.sleep_throttle_execution(&mut render_loop));
+        return frame_policy.sleep_throttle_execution(&mut render_loop);
     }
     let zone_colors = output_artifacts.zones();
     let layout = scene_snapshot.spatial_engine.layout();
@@ -277,7 +279,7 @@ pub(crate) async fn maybe_sleep_throttle(
 
     throttle.note_sleep_frame_published(screens);
     let mut render_loop = state.render_loop.write().await;
-    Some(frame_policy.sleep_throttle_execution(&mut render_loop))
+    FramePolicy::complete_sleep_frame(&mut render_loop)
 }
 
 /// A static frame as a zone preview: the same static surface the outputs

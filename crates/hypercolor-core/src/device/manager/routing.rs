@@ -214,7 +214,14 @@ impl BackendManager {
     }
 
     pub(super) fn routing_plan(&mut self, layout: &SpatialLayout) -> Arc<RoutingPlan> {
-        let layout_signature = layout_routing_signature(layout);
+        let layout_signature = self
+            .shared_layout_signature
+            .as_ref()
+            .filter(|(shared, _)| std::ptr::eq(shared.as_ref(), layout))
+            .map_or_else(
+                || layout_routing_signature(layout),
+                |(_, signature)| *signature,
+            );
         let needs_rebuild = self.routing_plan.as_ref().is_none_or(|plan| {
             plan.layout_signature != layout_signature
                 || plan.mapping_generation != self.routing_mapping_generation
@@ -332,6 +339,22 @@ impl BackendManager {
         plan.active_target_keys
             .iter()
             .all(|key| self.is_direct_control_active_key(key) || self.output.has_queue(key))
+    }
+
+    /// Cache the immutable layout's routing hash across signature checks,
+    /// queue reuse and frame writes. Mapping and brightness generations are
+    /// still checked on every lookup.
+    #[must_use]
+    pub fn shared_routed_output_signature(&mut self, layout: &Arc<SpatialLayout>) -> u64 {
+        if self
+            .shared_layout_signature
+            .as_ref()
+            .is_none_or(|(cached, _)| !Arc::ptr_eq(cached, layout))
+        {
+            self.shared_layout_signature =
+                Some((Arc::clone(layout), layout_routing_signature(layout)));
+        }
+        self.routed_output_signature(layout)
     }
 
     /// Stable identity for the active routed-output lane.

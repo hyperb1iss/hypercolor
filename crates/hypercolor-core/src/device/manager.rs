@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use hypercolor_driver_api::{DeviceBackend, DeviceFrameSink};
 use hypercolor_types::device::{DeviceColorSpace, DeviceId};
+use hypercolor_types::spatial::SpatialLayout;
 
 mod backend_io;
 mod brightness;
@@ -128,6 +129,9 @@ pub struct BackendManager {
 
     /// Cached routing metadata for the current layout + mapping generation.
     routing_plan: Option<Arc<RoutingPlan>>,
+
+    /// Keeping the Arc pins the address and forces edits through copy-on-write.
+    shared_layout_signature: Option<(Arc<SpatialLayout>, u64)>,
 }
 
 // ── FrameWriteStats ─────────────────────────────────────────────────────────

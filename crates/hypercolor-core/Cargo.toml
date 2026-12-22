@@ -20,7 +20,6 @@ windows-capture-fixtures = []
 macos-native-fixtures = []
 macos-capture-fixtures = ["hypercolor-macos-capture/capture-fixtures"]
 media-lottie = ["dep:rlottie"]
-media-video = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video"]
 servo = [
     "dep:base",
     "dep:servo",
@@ -44,6 +43,7 @@ servo-gpu-import = [
     "dep:hypercolor-windows-gpu-interop",
     "dep:wgpu",
 ]
+screen-gpu-import = ["dep:hypercolor-linux-gpu-interop", "dep:wgpu"]
 
 [dependencies]
 hypercolor-color = { workspace = true }
@@ -71,6 +71,7 @@ hypercolor-persistence = { workspace = true }
 # to "nothing to report" elsewhere, so the sensor sampler stays neutral.
 hypercolor-windows-telemetry = { workspace = true }
 hypercolor-worker-retention = { workspace = true }
+hypercolor-video-decode = { workspace = true }
 hypercolor-linux-gpu-interop = { workspace = true, optional = true }
 hypercolor-macos-gpu-interop = { workspace = true, optional = true }
 hypercolor-windows-gpu-interop = { workspace = true, optional = true }
@@ -104,12 +105,12 @@ cpal = { workspace = true }
 tokio-util = { workspace = true }
 zerocopy = { workspace = true }
 image = { workspace = true }
+gif = { workspace = true }
+image-webp = { workspace = true }
+png = { workspace = true }
 base64 = { workspace = true }
 fast_image_resize = { workspace = true }
 rlottie = { workspace = true, optional = true }
-gstreamer = { workspace = true, optional = true }
-gstreamer-app = { workspace = true, optional = true }
-gstreamer-video = { workspace = true, optional = true }
 base = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 dpi = { workspace = true, optional = true }
@@ -157,7 +158,6 @@ tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 log = "0.4"
 criterion = { workspace = true }
-gif = { workspace = true }
 pollster = { workspace = true }
 stats_alloc = { workspace = true }
 trybuild = "1.0.121"

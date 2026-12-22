@@ -272,7 +272,15 @@ fn gpu_area_sampling_carries_across_u32_prefix_limb() {
     layout.canvas_height = 257;
     let engine = SpatialEngine::new(layout);
     let mut canvas = Canvas::new(257, 257);
-    canvas.fill(Rgba::new(255, 255, 255, 255));
+    // Red overflows the low limb. Vary the other channels independently
+    // so a swapped row or column across the tile boundary is observable.
+    for y in 0..257_u32 {
+        for x in 0..257_u32 {
+            let green = (3 * x + y).to_le_bytes()[0];
+            let blue = (x + 7 * y).to_le_bytes()[0];
+            canvas.set_pixel(x, y, Rgba::new(255, green, blue, 255));
+        }
+    }
     let expected_zones = engine.sample(&canvas);
     let plan = CompositionPlan::single(
         257,
@@ -510,4 +518,31 @@ fn gpu_sampler_matches_cpu_when_negative_area_radius_clamps_to_zero() {
             .expect("GPU sampler should accept the clamped area plan")
     );
     assert_zone_colors_within(&sampled, &expected_zones, 1);
+}
+
+#[test]
+fn probing_a_scene_preserves_the_combined_fallback_plan() {
+    use crate::render_thread::sparkleflinger::gpu_sampling::GpuSamplePassPlan;
+
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let scene = SpatialEngine::new(sampling_layout(SamplingMode::Bilinear)).sampling_plan();
+    let fallback = SpatialEngine::new(sampling_layout(SamplingMode::Nearest)).sampling_plan();
+    let passes = [&scene, &fallback].map(|zones| GpuSamplePassPlan {
+        width: 4,
+        height: 4,
+        prepared_zones: zones.as_ref(),
+    });
+    let sampler = &mut compositor.spatial_sampler;
+    let device = &compositor.device;
+    let combined = sampler.prepare_passes(device, &passes);
+    assert!(combined.is_admitted());
+    sampler.apply_preparation(combined);
+
+    // Neither the probe nor the next dispatch should consume this failure.
+    sampler.fail_next_plan_preparation();
+    assert!(sampler.can_sample_plan(device, 4, 4, &scene));
+    assert!(sampler.prepare_passes(device, &passes).is_admitted());
+    assert!(!sampler.can_sample_plan(device, 8, 4, &scene));
 }

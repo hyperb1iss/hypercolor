@@ -29,9 +29,7 @@ use hypercolor_types::scene::{SceneId, ZoneId};
 
 use hypercolor_leptos_ext::ws::registry::CanvasFormat;
 
-use super::preview_encode::{
-    PreviewJpegEncoder, PreviewRawEncoder, encode_canvas_jpeg_payload_scaled_stateless,
-};
+use super::preview_encode::{PreviewJpegEncoder, PreviewRawEncoder};
 use super::protocol::{ActiveFramesConfig, FrameZoneSelection, validate_preview_surface_bytes};
 use crate::app_state::AppState;
 use crate::display_frames::DisplayFrameSnapshot;
@@ -208,6 +206,7 @@ pub(super) fn track_ws_bytes_sent(sent_len: usize) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct CanvasBinaryCacheKey {
+    storage: PublishedSurfaceStorageIdentity,
     pub(super) generation: u64,
     pub(super) frame_number: u32,
     pub(super) timestamp_ms: u32,
@@ -220,6 +219,7 @@ pub(super) struct CanvasBinaryCacheKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ZonePreviewBinaryCacheKey {
+    storage: PublishedSurfaceStorageIdentity,
     pub(super) scene_id: SceneId,
     pub(super) zone_id: ZoneId,
     pub(super) generation: u64,
@@ -316,21 +316,26 @@ pub(super) fn cached_command_router(state: &Arc<AppState>) -> axum::Router {
 }
 
 pub(super) fn cached_frame_payload(
-    frame: &hypercolor_types::event::FrameData,
+    frames: &mut tokio::sync::watch::Receiver<hypercolor_types::event::FrameData>,
     config: &ActiveFramesConfig,
 ) -> FrameRelayMessage {
-    let key = FramePayloadCacheKey {
+    let key_for = |frame: &hypercolor_types::event::FrameData| FramePayloadCacheKey {
         frame_number: frame.frame_number,
         timestamp_ms: frame.timestamp_ms,
         selection_hash: config.selection_hash,
     };
-
+    // Release the watch borrow before locking the cache or serializing, so
+    // neither operation blocks the render thread from publishing a frame.
+    let key = key_for(&frames.borrow_and_update());
     if let Some(cached) = frame_payload_cache_get(key) {
         WS_FRAME_PAYLOAD_CACHE_HIT_COUNT.fetch_add(1, Ordering::Relaxed);
         return cached;
     }
 
-    let payload = Bytes::from(encode_frame_binary_selected(frame, &config.selection));
+    // A newer frame may have arrived during lookup. Key the actual snapshot.
+    let frame = frames.borrow_and_update().clone();
+    let key = key_for(&frame);
+    let payload = Bytes::from(encode_frame_binary_selected(&frame, &config.selection));
     WS_FRAME_PAYLOAD_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
     frame_payload_cache_put(key, payload.clone());
     payload
@@ -542,16 +547,9 @@ pub(super) fn encode_canvas_preview_binary(
     format: CanvasFormat,
     brightness: f32,
 ) -> Vec<u8> {
-    encode_canvas_binary_with_header_and_brightness(
-        canvas,
-        format,
-        WS_CANVAS_HEADER,
-        brightness,
-        0,
-        0,
-    )
-    .expect("test canvas encoding should succeed")
-    .to_vec()
+    try_encode_cached_canvas_preview_binary(canvas, format, brightness, 0, 0)
+        .expect("test canvas encoding should succeed")
+        .to_vec()
 }
 
 #[cfg(test)]
@@ -570,43 +568,14 @@ pub(super) fn try_encode_cached_canvas_preview_binary(
     requested_width: u32,
     requested_height: u32,
 ) -> Option<Bytes> {
-    let output_size = resolve_canvas_output_size(
-        canvas.width,
-        canvas.height,
+    cached_canvas_binary(
+        canvas,
+        format,
+        WS_CANVAS_HEADER,
+        brightness,
         requested_width,
         requested_height,
     )
-    .inspect_err(|error| warn!(?error, "invalid canvas preview dimensions"))
-    .ok()?;
-    if format == CanvasFormat::Jpeg {
-        return try_encode_cached_canvas_jpeg_binary(
-            canvas,
-            WS_CANVAS_HEADER,
-            brightness,
-            output_size,
-        );
-    }
-
-    if let Some(payload) = try_encode_cached_canvas_binary_from_body(
-        canvas,
-        format,
-        WS_CANVAS_HEADER,
-        brightness,
-        output_size,
-    ) {
-        return Some(payload);
-    }
-
-    encode_canvas_binary_with_header_and_brightness(
-        canvas,
-        format,
-        WS_CANVAS_HEADER,
-        brightness,
-        output_size.width,
-        output_size.height,
-    )
-    .inspect_err(|error| warn!(?error, "failed to encode canvas preview"))
-    .ok()
 }
 
 #[cfg(test)]
@@ -615,7 +584,7 @@ pub(super) fn encode_canvas_binary_with_header(
     format: CanvasFormat,
     header: u8,
 ) -> Vec<u8> {
-    encode_canvas_binary_with_header_and_brightness(canvas, format, header, 1.0, 0, 0)
+    try_encode_cached_canvas_binary_with_header(canvas, format, header)
         .expect("test canvas encoding should succeed")
         .to_vec()
 }
@@ -636,7 +605,29 @@ pub(super) fn try_encode_cached_canvas_binary_with_header_scaled(
     requested_width: u32,
     requested_height: u32,
 ) -> Option<Bytes> {
-    let output_size = resolve_canvas_output_size(
+    cached_canvas_binary(
+        canvas,
+        format,
+        header,
+        1.0,
+        requested_width,
+        requested_height,
+    )
+}
+
+fn cached_canvas_binary(
+    canvas: &hypercolor_core::bus::CanvasFrame,
+    format: CanvasFormat,
+    header: u8,
+    brightness: f32,
+    requested_width: u32,
+    requested_height: u32,
+) -> Option<Bytes> {
+    // The watch starts with CanvasFrame::empty() until a producer publishes.
+    if canvas.width == 0 && canvas.height == 0 && canvas.rgba_bytes().is_empty() {
+        return None;
+    }
+    let size = resolve_canvas_output_size(
         canvas.width,
         canvas.height,
         requested_width,
@@ -644,26 +635,47 @@ pub(super) fn try_encode_cached_canvas_binary_with_header_scaled(
     )
     .inspect_err(|error| warn!(?error, "invalid canvas preview dimensions"))
     .ok()?;
-    if format == CanvasFormat::Jpeg {
-        return try_encode_cached_canvas_jpeg_binary(canvas, header, 1.0, output_size);
+    let brightness = brightness.clamp(0.0, 1.0);
+    let cacheable = should_cache_preview(canvas, format, brightness, size);
+    let key = CanvasBinaryCacheKey {
+        storage: canvas.surface().storage_identity(),
+        generation: canvas.surface().generation(),
+        frame_number: canvas.frame_number,
+        timestamp_ms: canvas.timestamp_ms,
+        width: size.width,
+        height: size.height,
+        header,
+        format_tag: canvas_format_tag(format),
+        brightness_bits: brightness.to_bits(),
+    };
+    if cacheable && let Some(cached) = canvas_binary_cache_get(key) {
+        WS_CANVAS_PAYLOAD_CACHE_HIT_COUNT.fetch_add(1, Ordering::Relaxed);
+        return Some(cached);
     }
 
-    if let Some(payload) =
-        try_encode_cached_canvas_binary_from_body(canvas, format, header, 1.0, output_size)
-    {
-        return Some(payload);
-    }
-
-    encode_canvas_binary_with_header_and_brightness(
+    let frame = PreviewFrame {
+        channel: PreviewFrameChannel::try_from(header).ok()?,
+        frame_number: canvas.frame_number,
+        timestamp_ms: canvas.timestamp_ms,
+        width: size.width,
+        height: size.height,
+        format: wire_preview_format(format),
+        payload: Bytes::new(),
+    };
+    let payload = encode_preview(
         canvas,
         format,
-        header,
-        1.0,
-        output_size.width,
-        output_size.height,
+        brightness,
+        size,
+        &PreviewWire::Canvas(frame),
     )
     .inspect_err(|error| warn!(?error, "failed to encode canvas preview"))
-    .ok()
+    .ok()?;
+    WS_CANVAS_PAYLOAD_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
+    if cacheable {
+        canvas_binary_cache_put(key, payload.clone());
+    }
+    Some(payload)
 }
 
 pub(super) fn try_encode_cached_zone_preview_binary_scaled(
@@ -681,7 +693,9 @@ pub(super) fn try_encode_cached_zone_preview_binary_scaled(
     )
     .inspect_err(|error| warn!(?error, "invalid zone preview dimensions"))
     .ok()?;
+    let cacheable = should_cache_preview(canvas, format, 1.0, output_size);
     let key = ZonePreviewBinaryCacheKey {
+        storage: canvas.surface().storage_identity(),
         scene_id: zone_preview.scene_id,
         zone_id: zone_preview.zone_id,
         generation: canvas.surface().generation(),
@@ -691,330 +705,152 @@ pub(super) fn try_encode_cached_zone_preview_binary_scaled(
         height: output_size.height,
         format_tag: canvas_format_tag(format),
     };
-    if let Some(cached) = zone_preview_binary_cache_get(key) {
+    if cacheable && let Some(cached) = zone_preview_binary_cache_get(key) {
         WS_CANVAS_PAYLOAD_CACHE_HIT_COUNT.fetch_add(1, Ordering::Relaxed);
         return Some(cached);
     }
 
-    let body = match format {
-        CanvasFormat::Jpeg => cached_canvas_jpeg_body(canvas, 1.0, output_size)?,
-        CanvasFormat::Rgb | CanvasFormat::Rgba => {
-            cached_canvas_raw_body(canvas, format, 1.0, output_size).or_else(|| {
-                PreviewRawEncoder::new()
-                    .encode_scaled_body(canvas, format, 1.0, output_size.width, output_size.height)
-                    .ok()
-                    .map(Bytes::from)
-            })?
-        }
+    let frame = WireZonePreviewFrame {
+        scene_id: *zone_preview.scene_id.0.as_bytes(),
+        zone_id: *zone_preview.zone_id.0.as_bytes(),
+        frame_number: canvas.frame_number,
+        timestamp_ms: canvas.timestamp_ms,
+        width: output_size.width,
+        height: output_size.height,
+        format: wire_preview_format(format),
+        payload: Bytes::new(),
     };
-    let payload = build_zone_preview_binary_payload(zone_preview, format, body, output_size)
+    let payload = encode_preview(canvas, format, 1.0, output_size, &PreviewWire::Zone(frame))
         .inspect_err(|error| warn!(?error, "failed to encode zone preview"))
         .ok()?;
     WS_CANVAS_PAYLOAD_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
-    zone_preview_binary_cache_put(key, payload.clone());
+    if cacheable {
+        zone_preview_binary_cache_put(key, payload.clone());
+    }
     Some(payload)
 }
 
-fn encode_canvas_binary_with_header_and_brightness(
-    canvas: &hypercolor_core::bus::CanvasFrame,
-    format: CanvasFormat,
-    header: u8,
-    brightness: f32,
-    requested_width: u32,
-    requested_height: u32,
-) -> Result<Bytes> {
-    let output_size = resolve_canvas_output_size(
-        canvas.width,
-        canvas.height,
-        requested_width,
-        requested_height,
-    )?;
-    if format == CanvasFormat::Jpeg {
-        return encode_canvas_jpeg_payload_scaled_stateless(
-            canvas,
-            header,
-            brightness,
-            output_size.width,
-            output_size.height,
-        );
-    }
-    if format == CanvasFormat::Rgba
-        && brightness.clamp(0.0, 1.0) >= 0.999
-        && output_size.width == canvas.width
-        && output_size.height == canvas.height
-    {
-        return build_canvas_rgba_payload_from_source(canvas, header, output_size);
-    }
-
-    let body = PreviewRawEncoder::new().encode_scaled_body(
-        canvas,
-        format,
-        brightness,
-        output_size.width,
-        output_size.height,
-    )?;
-    build_canvas_binary_payload(canvas, header, format, Bytes::from(body), output_size)
+enum PreviewWire {
+    Canvas(PreviewFrame),
+    Zone(WireZonePreviewFrame),
 }
 
-fn build_zone_preview_binary_payload(
-    zone_preview: &hypercolor_core::bus::ZonePreviewFrame,
-    format: CanvasFormat,
-    body: Bytes,
-    output_size: CanvasOutputSize,
-) -> Result<Bytes> {
-    WireZonePreviewFrame {
-        scene_id: *zone_preview.scene_id.0.as_bytes(),
-        zone_id: *zone_preview.zone_id.0.as_bytes(),
-        frame_number: zone_preview.frame.frame_number,
-        timestamp_ms: zone_preview.frame.timestamp_ms,
-        width: output_size.width,
-        height: output_size.height,
-        format: wire_preview_format(format),
-        payload: body,
-    }
-    .try_encode()
-    .context("failed to encode zone preview wire frame")
-}
-
-fn build_canvas_binary_payload(
-    canvas: &hypercolor_core::bus::CanvasFrame,
-    header: u8,
-    format: CanvasFormat,
-    body: Bytes,
-    output_size: CanvasOutputSize,
-) -> Result<Bytes> {
-    PreviewFrame {
-        channel: PreviewFrameChannel::try_from(header)
-            .context("preview header is not a passive preview channel")?,
-        frame_number: canvas.frame_number,
-        timestamp_ms: canvas.timestamp_ms,
-        width: output_size.width,
-        height: output_size.height,
-        format: wire_preview_format(format),
-        payload: body,
-    }
-    .try_encode()
-    .context("failed to encode passive preview wire frame")
-}
-
-fn build_canvas_rgba_payload_from_source(
-    canvas: &hypercolor_core::bus::CanvasFrame,
-    header: u8,
-    output_size: CanvasOutputSize,
-) -> Result<Bytes> {
-    build_canvas_binary_payload(
-        canvas,
-        header,
-        CanvasFormat::Rgba,
-        shared_canvas_rgba(canvas),
-        output_size,
-    )
-}
-
-/// Retain the published surface until the wire encoder has consumed its pixels.
-/// The surface's shared ownership prevents the render pool from reusing it.
-fn shared_canvas_rgba(canvas: &hypercolor_core::bus::CanvasFrame) -> Bytes {
-    struct Pixels(hypercolor_types::canvas::PublishedSurface);
-
-    impl AsRef<[u8]> for Pixels {
-        fn as_ref(&self) -> &[u8] {
-            self.0.rgba_bytes()
+impl PreviewWire {
+    fn header_len(&self) -> usize {
+        match self {
+            Self::Canvas(frame) => frame.header_len(),
+            Self::Zone(frame) => frame.header_len(),
         }
     }
 
-    Bytes::from_owner(Pixels(canvas.surface().clone()))
-}
-
-fn try_encode_cached_canvas_binary_from_body(
-    canvas: &hypercolor_core::bus::CanvasFrame,
-    format: CanvasFormat,
-    header: u8,
-    brightness: f32,
-    output_size: CanvasOutputSize,
-) -> Option<Bytes> {
-    let brightness = brightness.clamp(0.0, 1.0);
-    if !should_cache_canvas_raw_body(canvas, format, brightness, output_size) {
-        return None;
+    fn encode(&self, body: &[u8]) -> Result<Bytes> {
+        match self {
+            Self::Canvas(frame) => frame.try_encode_payload(body),
+            Self::Zone(frame) => frame.try_encode_payload(body),
+        }
+        .context("failed to encode preview wire frame")
     }
 
-    let key = CanvasBinaryCacheKey {
-        generation: canvas.surface().generation(),
-        frame_number: canvas.frame_number,
-        timestamp_ms: canvas.timestamp_ms,
-        width: output_size.width,
-        height: output_size.height,
-        header,
-        format_tag: canvas_format_tag(format),
-        brightness_bits: brightness.to_bits(),
-    };
-    if let Some(cached) = canvas_binary_cache_get(key) {
-        WS_CANVAS_PAYLOAD_CACHE_HIT_COUNT.fetch_add(1, Ordering::Relaxed);
-        return Some(cached);
+    fn raw_buffer(&self) -> Result<Vec<u8>> {
+        match self {
+            Self::Canvas(frame) => frame.try_encode_raw_buffer(),
+            Self::Zone(frame) => frame.try_encode_raw_buffer(),
+        }
+        .context("failed to allocate preview wire frame")
     }
-
-    let body = cached_canvas_raw_body(canvas, format, brightness, output_size)?;
-    let payload = build_canvas_binary_payload(canvas, header, format, body, output_size)
-        .inspect_err(|error| warn!(?error, "failed to encode cached canvas preview"))
-        .ok()?;
-    WS_CANVAS_PAYLOAD_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
-    canvas_binary_cache_put(key, payload.clone());
-    Some(payload)
 }
 
-fn try_encode_cached_canvas_jpeg_binary(
-    canvas: &hypercolor_core::bus::CanvasFrame,
-    header: u8,
-    brightness: f32,
-    output_size: CanvasOutputSize,
-) -> Option<Bytes> {
-    let brightness = brightness.clamp(0.0, 1.0);
-    let key = CanvasBinaryCacheKey {
-        generation: canvas.surface().generation(),
-        frame_number: canvas.frame_number,
-        timestamp_ms: canvas.timestamp_ms,
-        width: output_size.width,
-        height: output_size.height,
-        header,
-        format_tag: canvas_format_tag(CanvasFormat::Jpeg),
-        brightness_bits: brightness.to_bits(),
-    };
-    if let Some(cached) = canvas_binary_cache_get(key) {
-        WS_CANVAS_PAYLOAD_CACHE_HIT_COUNT.fetch_add(1, Ordering::Relaxed);
-        return Some(cached);
-    }
-
-    let jpeg_body = cached_canvas_jpeg_body(canvas, brightness, output_size)?;
-    let payload = build_canvas_jpeg_payload(canvas, header, jpeg_body, output_size)
-        .inspect_err(|error| warn!(?error, "failed to encode cached canvas JPEG preview"))
-        .ok()?;
-    WS_CANVAS_PAYLOAD_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
-    canvas_binary_cache_put(key, payload.clone());
-    Some(payload)
-}
-
-fn cached_canvas_jpeg_body(
-    canvas: &hypercolor_core::bus::CanvasFrame,
-    brightness: f32,
-    output_size: CanvasOutputSize,
-) -> Option<Bytes> {
-    let brightness = brightness.clamp(0.0, 1.0);
-    let key = CanvasJpegBodyCacheKey {
-        generation: canvas.surface().generation(),
-        storage: canvas.surface().storage_identity(),
-        width: canvas.width,
-        height: canvas.height,
-        output_width: output_size.width,
-        output_height: output_size.height,
-        brightness_bits: brightness.to_bits(),
-    };
-    if let Some(cached) = canvas_jpeg_body_cache_get(key) {
-        WS_CANVAS_JPEG_BODY_CACHE_HIT_COUNT.fetch_add(1, Ordering::Relaxed);
-        return Some(cached);
-    }
-
-    let shard_index = cache_shard_index(&key);
-    let jpeg_body =
-        try_encode_canvas_jpeg_body_shared(canvas, brightness, output_size, shard_index)?;
-    WS_CANVAS_JPEG_BODY_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
-    canvas_jpeg_body_cache_put(key, jpeg_body.clone());
-    Some(jpeg_body)
-}
-
-fn cached_canvas_raw_body(
+// On a miss, publish one allocation to both caches. A later frame with
+// different metadata can reuse its body without rescaling or compressing.
+fn encode_preview(
     canvas: &hypercolor_core::bus::CanvasFrame,
     format: CanvasFormat,
     brightness: f32,
-    output_size: CanvasOutputSize,
-) -> Option<Bytes> {
-    let brightness = brightness.clamp(0.0, 1.0);
+    size: CanvasOutputSize,
+    wire: &PreviewWire,
+) -> Result<Bytes> {
+    if format == CanvasFormat::Jpeg {
+        return encode_jpeg_preview(canvas, brightness, size, wire);
+    }
+    if !should_cache_preview(canvas, format, brightness, size) {
+        return wire.encode(canvas.rgba_bytes());
+    }
+
     let key = CanvasRawBodyCacheKey {
         generation: canvas.surface().generation(),
         storage: canvas.surface().storage_identity(),
         width: canvas.width,
         height: canvas.height,
-        output_width: output_size.width,
-        output_height: output_size.height,
+        output_width: size.width,
+        output_height: size.height,
         format_tag: canvas_format_tag(format),
         brightness_bits: brightness.to_bits(),
     };
-    if let Some(cached) = canvas_raw_body_cache_get(key) {
+    if let Some(body) = canvas_raw_body_cache_get(key) {
         WS_CANVAS_RAW_BODY_CACHE_HIT_COUNT.fetch_add(1, Ordering::Relaxed);
-        return Some(cached);
+        return wire.encode(&body);
     }
 
-    let shard_index = cache_shard_index(&key);
-    let body =
-        try_encode_canvas_raw_body_shared(canvas, format, brightness, output_size, shard_index)?;
-    WS_CANVAS_RAW_BODY_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
-    canvas_raw_body_cache_put(key, body.clone());
-    Some(body)
-}
-
-fn try_encode_canvas_raw_body_shared(
-    canvas: &hypercolor_core::bus::CanvasFrame,
-    format: CanvasFormat,
-    brightness: f32,
-    output_size: CanvasOutputSize,
-    shard_index: usize,
-) -> Option<Bytes> {
-    if matches!(format, CanvasFormat::Jpeg) {
-        return None;
-    }
-
-    let mut encoder = WS_PREVIEW_RAW_ENCODERS[shard_index]
+    let mut out = wire.raw_buffer()?;
+    WS_PREVIEW_RAW_ENCODERS[cache_shard_index(&key)]
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    encoder
-        .encode_scaled_body(
+        .unwrap_or_else(PoisonError::into_inner)
+        .write_pixels(
             canvas,
             format,
             brightness,
-            output_size.width,
-            output_size.height,
-        )
-        .ok()
-        .map(Bytes::from)
+            size.width,
+            size.height,
+            &mut out[wire.header_len()..],
+        )?;
+    let payload = Bytes::from(out);
+    WS_CANVAS_RAW_BODY_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
+    canvas_raw_body_cache_put(key, payload.slice(wire.header_len()..));
+    Ok(payload)
 }
 
-fn try_encode_canvas_jpeg_body_shared(
+fn encode_jpeg_preview(
     canvas: &hypercolor_core::bus::CanvasFrame,
     brightness: f32,
-    output_size: CanvasOutputSize,
-    shard_index: usize,
-) -> Option<Bytes> {
-    let mut encoder = WS_PREVIEW_JPEG_ENCODERS[shard_index]
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    match &mut *encoder {
-        PreviewJpegEncoderState::Ready(encoder) => encoder
-            .encode_scaled_body(canvas, brightness, output_size.width, output_size.height)
-            .ok()
-            .map(Bytes::from),
-        PreviewJpegEncoderState::Failed => None,
-        PreviewJpegEncoderState::Uninitialized => match PreviewJpegEncoder::new() {
-            Ok(mut fresh) => {
-                let payload = fresh
-                    .encode_scaled_body(canvas, brightness, output_size.width, output_size.height)
-                    .ok()?;
-                *encoder = PreviewJpegEncoderState::Ready(fresh);
-                Some(Bytes::from(payload))
-            }
-            Err(error) => {
-                warn!(?error, "preview JPEG encoder initialization failed");
-                *encoder = PreviewJpegEncoderState::Failed;
-                None
-            }
-        },
-    }
-}
-
-fn build_canvas_jpeg_payload(
-    canvas: &hypercolor_core::bus::CanvasFrame,
-    header: u8,
-    jpeg_body: Bytes,
-    output_size: CanvasOutputSize,
+    size: CanvasOutputSize,
+    wire: &PreviewWire,
 ) -> Result<Bytes> {
-    build_canvas_binary_payload(canvas, header, CanvasFormat::Jpeg, jpeg_body, output_size)
+    let key = CanvasJpegBodyCacheKey {
+        generation: canvas.surface().generation(),
+        storage: canvas.surface().storage_identity(),
+        width: canvas.width,
+        height: canvas.height,
+        output_width: size.width,
+        output_height: size.height,
+        brightness_bits: brightness.to_bits(),
+    };
+    if let Some(body) = canvas_jpeg_body_cache_get(key) {
+        WS_CANVAS_JPEG_BODY_CACHE_HIT_COUNT.fetch_add(1, Ordering::Relaxed);
+        return wire.encode(&body);
+    }
+
+    let payload = {
+        let mut state = WS_PREVIEW_JPEG_ENCODERS[cache_shard_index(&key)]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if matches!(*state, PreviewJpegEncoderState::Uninitialized) {
+            *state = match PreviewJpegEncoder::new() {
+                Ok(encoder) => PreviewJpegEncoderState::Ready(encoder),
+                Err(error) => {
+                    *state = PreviewJpegEncoderState::Failed;
+                    return Err(error);
+                }
+            };
+        }
+        let PreviewJpegEncoderState::Ready(encoder) = &mut *state else {
+            anyhow::bail!("preview JPEG encoder unavailable");
+        };
+        let jpeg = encoder.compress_scaled_jpeg(canvas, brightness, size.width, size.height)?;
+        wire.encode(jpeg)?
+    };
+    WS_CANVAS_JPEG_BODY_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
+    canvas_jpeg_body_cache_put(key, payload.slice(wire.header_len()..));
+    Ok(payload)
 }
 
 const fn wire_preview_format(format: CanvasFormat) -> WirePreviewPixelFormat {
@@ -1316,6 +1152,14 @@ fn build_display_preview_payload(
     snapshot: &DisplayFrameSnapshot,
     key: DisplayPreviewPayloadCacheKey,
 ) -> Result<Bytes> {
+    struct Jpeg(Arc<Vec<u8>>);
+
+    impl AsRef<[u8]> for Jpeg {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
     DisplayPreviewFrame {
         device_id: key.device.to_string(),
         frame_number: key.frame_number,
@@ -1323,7 +1167,7 @@ fn build_display_preview_payload(
         width: snapshot.width,
         height: snapshot.height,
         format: WirePreviewPixelFormat::Jpeg,
-        payload: Bytes::copy_from_slice(snapshot.jpeg_data.as_ref()),
+        payload: Bytes::from_owner(Jpeg(Arc::clone(&snapshot.jpeg_data))),
     }
     .encode()
     .context("failed to encode display preview wire frame")
@@ -1348,20 +1192,19 @@ fn display_preview_timestamp_ms(captured_at: std::time::SystemTime) -> u32 {
         .unwrap_or(0) as u32
 }
 
-fn should_cache_canvas_raw_body(
+fn should_cache_preview(
     canvas: &hypercolor_core::bus::CanvasFrame,
     format: CanvasFormat,
     brightness: f32,
     output_size: CanvasOutputSize,
 ) -> bool {
     match format {
-        CanvasFormat::Rgb => true,
+        CanvasFormat::Rgb | CanvasFormat::Jpeg => true,
         CanvasFormat::Rgba => {
             brightness < 0.999
                 || output_size.width != canvas.width
                 || output_size.height != canvas.height
         }
-        CanvasFormat::Jpeg => false,
     }
 }
 

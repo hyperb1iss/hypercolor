@@ -280,30 +280,46 @@ impl GlImportedImageBinding {
         result
     }
 
-    pub(super) fn blit_from_framebuffer(
+    fn blit(
         &self,
         gl: &glow::Context,
-        _gl_external_memory: GlExternalMemoryFunctions,
-        source_framebuffer: GlFramebufferSource,
+        source: GlFramebufferSource,
         descriptor: LinuxGlFramebufferImportDescriptor,
-    ) -> Result<ImportedFrameTimings> {
-        let bindings = capture_gl_bindings(gl);
+    ) -> Result<u64> {
         clear_gl_errors(gl);
-        let result = (|| {
-            let blit_start = Instant::now();
-            bind_source_framebuffer_for_blit(gl, source_framebuffer);
-            check_gl_error(gl, "glBindFramebuffer(read)")?;
-            // SAFETY: the destination framebuffer belongs to this context and
-            // is complete and backed by external memory.
-            unsafe {
-                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, self.framebuffer);
+        let start = Instant::now();
+        // SAFETY: both bindings belong to the current context. The destination
+        // FBO already selected COLOR_ATTACHMENT0 at creation. The blit never
+        // touches the caller's draw selector or texture binding.
+        let (read, draw) = unsafe {
+            (
+                framebuffer_from_binding(gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING)),
+                framebuffer_from_binding(gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING)),
+            )
+        };
+        let selected = match source {
+            GlFramebufferSource::CurrentRead => read,
+            GlFramebufferSource::Framebuffer(fbo) => fbo,
+        };
+        // SAFETY: save the read selector on the actual source FBO. It is
+        // framebuffer state and must be restored before rebinding the caller.
+        unsafe {
+            if selected != read {
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, selected);
             }
-            check_gl_error(gl, "glBindFramebuffer(draw)")?;
-            prepare_framebuffer_buffers_for_blit(gl);
-            check_gl_error(gl, "glReadBuffer/glDrawBuffer")?;
-            // SAFETY: the source and destination framebuffer state has been
-            // selected and normalized in this current GL context.
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, self.framebuffer);
+        }
+        let result = check_gl_error(gl, "glBindFramebuffer(blit)").and_then(|()| {
+            // SAFETY: both FBOs are bound. Default framebuffers have no
+            // COLOR_ATTACHMENT0 and retain their own read selector.
+            let selector = selected
+                .and_then(|_| unsafe { enum_from_binding(gl.get_parameter_i32(glow::READ_BUFFER)) })
+                .filter(|&buffer| buffer != glow::COLOR_ATTACHMENT0);
+            // SAFETY: restore a changed selector even if the blit fails.
             unsafe {
+                if selector.is_some() {
+                    gl.read_buffer(glow::COLOR_ATTACHMENT0);
+                }
                 gl.blit_framebuffer(
                     0,
                     0,
@@ -316,22 +332,38 @@ impl GlImportedImageBinding {
                     glow::COLOR_BUFFER_BIT,
                     glow::NEAREST,
                 );
+                if let Some(buffer) = selector {
+                    gl.read_buffer(buffer);
+                }
             }
-            let blit_us = elapsed_micros(blit_start);
-            check_gl_error(gl, "glBlitFramebuffer")?;
+            check_gl_error(gl, "glBlitFramebuffer")
+        });
+        // SAFETY: the saved names came from this current context.
+        unsafe {
+            if selected != read {
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+            }
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
+        }
+        result.map(|()| elapsed_micros(start))
+    }
 
-            let sync_us = wait_for_gl_blit_completion(gl)?;
+    pub(super) fn blit_from_framebuffer(
+        &self,
+        gl: &glow::Context,
+        _gl_external_memory: GlExternalMemoryFunctions,
+        source_framebuffer: GlFramebufferSource,
+        descriptor: LinuxGlFramebufferImportDescriptor,
+    ) -> Result<ImportedFrameTimings> {
+        let blit_us = self.blit(gl, source_framebuffer, descriptor)?;
+        let sync_us = wait_for_gl_blit_completion(gl)?;
 
-            Ok(ImportedFrameTimings {
-                blit_us: Some(blit_us),
-                wrap_us: None,
-                sync_us: Some(sync_us),
-                total_us: 0,
-            })
-        })();
-
-        restore_gl_bindings(gl, bindings);
-        result
+        Ok(ImportedFrameTimings {
+            blit_us: Some(blit_us),
+            wrap_us: None,
+            sync_us: Some(sync_us),
+            total_us: 0,
+        })
     }
 
     pub(super) fn blit_from_framebuffer_pipelined(
@@ -341,65 +373,29 @@ impl GlImportedImageBinding {
         source_framebuffer: GlFramebufferSource,
         descriptor: LinuxGlFramebufferImportDescriptor,
     ) -> Result<PendingGlBlit> {
-        let bindings = capture_gl_bindings(gl);
-        clear_gl_errors(gl);
-        let result = (|| {
-            let blit_start = Instant::now();
-            bind_source_framebuffer_for_blit(gl, source_framebuffer);
-            check_gl_error(gl, "glBindFramebuffer(read)")?;
-            // SAFETY: the destination framebuffer belongs to this context and
-            // is complete and backed by external memory.
-            unsafe {
-                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, self.framebuffer);
-            }
-            check_gl_error(gl, "glBindFramebuffer(draw)")?;
-            prepare_framebuffer_buffers_for_blit(gl);
-            check_gl_error(gl, "glReadBuffer/glDrawBuffer")?;
-            // SAFETY: the source and destination framebuffer state has been
-            // selected and normalized in this current GL context.
-            unsafe {
-                gl.blit_framebuffer(
-                    0,
-                    0,
-                    descriptor.width_i32(),
-                    descriptor.height_i32(),
-                    0,
-                    descriptor.height_i32(),
-                    descriptor.width_i32(),
-                    0,
-                    glow::COLOR_BUFFER_BIT,
-                    glow::NEAREST,
-                );
-            }
-            let blit_us = elapsed_micros(blit_start);
-            check_gl_error(gl, "glBlitFramebuffer")?;
+        let blit_us = self.blit(gl, source_framebuffer, descriptor)?;
+        let sync_start = Instant::now();
+        let fence = create_gl_fence(gl)?;
+        // SAFETY: the fence was inserted after the blit on this current GL
+        // context; flushing lets later non-blocking polls observe progress.
+        unsafe {
+            gl.flush();
+        }
+        if let Err(error) = check_gl_error(gl, "glFlush") {
+            delete_gl_fence(gl, fence);
+            return Err(error);
+        }
+        let sync_us = elapsed_micros(sync_start);
 
-            let sync_start = Instant::now();
-            let fence = create_gl_fence(gl)?;
-            // SAFETY: the fence was inserted after the blit on this current GL
-            // context; flushing lets later non-blocking polls observe progress.
-            unsafe {
-                gl.flush();
-            }
-            if let Err(error) = check_gl_error(gl, "glFlush") {
-                delete_gl_fence(gl, fence);
-                return Err(error);
-            }
-            let sync_us = elapsed_micros(sync_start);
-
-            Ok(PendingGlBlit {
-                fence,
-                timings: ImportedFrameTimings {
-                    blit_us: Some(blit_us),
-                    wrap_us: None,
-                    sync_us: Some(sync_us),
-                    total_us: 0,
-                },
-            })
-        })();
-
-        restore_gl_bindings(gl, bindings);
-        result
+        Ok(PendingGlBlit {
+            fence,
+            timings: ImportedFrameTimings {
+                blit_us: Some(blit_us),
+                wrap_us: None,
+                sync_us: Some(sync_us),
+                total_us: 0,
+            },
+        })
     }
 
     pub(super) fn framebuffer_state_for_blit(

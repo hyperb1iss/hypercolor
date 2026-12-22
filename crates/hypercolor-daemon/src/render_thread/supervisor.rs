@@ -453,6 +453,7 @@ async fn start_input_pump(
         state.input_manager.clone(),
         demands,
         Some(state.interaction_routing.device_input().clone()),
+        Arc::clone(&state.preview_runtime),
     )
     .await
 }

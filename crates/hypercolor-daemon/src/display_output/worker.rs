@@ -281,7 +281,7 @@ fn capture_display_zone_source(
     })
 }
 
-fn display_source_identity(source: &CanvasFrame) -> DisplaySourceIdentity {
+pub(super) fn display_source_identity(source: &CanvasFrame) -> DisplaySourceIdentity {
     DisplaySourceIdentity::Rgba {
         generation: source.surface().generation(),
         storage: source.surface().storage_identity(),
@@ -290,7 +290,7 @@ fn display_source_identity(source: &CanvasFrame) -> DisplaySourceIdentity {
     }
 }
 
-fn display_zone_source_identity(source: &DisplayZoneFrame) -> DisplaySourceIdentity {
+pub(super) fn display_zone_source_identity(source: &DisplayZoneFrame) -> DisplaySourceIdentity {
     match source {
         DisplayZoneFrame::Canvas(source) => display_source_identity(source),
         DisplayZoneFrame::Backdrop(source) => display_source_identity(&source.frame),
@@ -498,11 +498,15 @@ async fn run_display_worker(
                     }
                 }
             }
-            next_hold_refresh_at = static_hold_refresh_deadline(
-                &power_state,
-                last_delivered_payload.is_some(),
-                static_hold_refresh_interval,
-            );
+            // Metadata-only publications can be skipped at the write deadline.
+            // They must not keep pushing a static refresh into the future.
+            if !matches!(pending, Some(DisplayWake::Fresh)) {
+                next_hold_refresh_at = static_hold_refresh_deadline(
+                    &power_state,
+                    last_delivered_payload.is_some(),
+                    static_hold_refresh_interval,
+                );
+            }
             continue;
         }
 
@@ -666,6 +670,9 @@ async fn run_display_worker(
         }
         record_display_write_attempt(&display_frames).await;
         let write_result = output_lane.write(Arc::clone(&payload)).await;
+        if let Some(interval) = send_interval {
+            next_send_at = advance_deadline(next_send_at, interval, Instant::now());
+        }
         let display_format = payload.format;
         let display_bytes = payload.data.len();
         let previous_payload = last_delivered_payload.replace(Arc::clone(&payload));
@@ -696,10 +703,6 @@ async fn run_display_worker(
             target_fps,
             "display frame delivered"
         );
-
-        if let Some(interval) = send_interval {
-            next_send_at = advance_deadline(next_send_at, interval, Instant::now());
-        }
     }
 }
 

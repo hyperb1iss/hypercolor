@@ -2170,3 +2170,37 @@ fn publication_split_enforces_advertised_message_and_chunk_limits() {
         Err(PreviewChunkError::MessageBudgetExceeded { .. })
     ));
 }
+
+#[test]
+fn direct_preview_buffers_match_compact_and_wide_messages() {
+    for width in [2, 65_536] {
+        let frame = PreviewFrame {
+            channel: PreviewFrameChannel::ScreenCanvas,
+            width,
+            height: 1,
+            format: PreviewPixelFormat::Rgb,
+            timestamp_ms: 50,
+            frame_number: 3,
+            payload: Bytes::from(vec![27; usize::try_from(width).expect("width") * 3]),
+        };
+        let mut direct = frame.try_encode_raw_buffer().expect("raw preview");
+        direct[frame.header_len()..].copy_from_slice(&frame.payload);
+        assert_eq!(direct, frame.encode());
+        assert!(frame.try_encode_payload(&frame.payload[1..]).is_err());
+
+        let zone = ZonePreviewFrame {
+            scene_id: [4; 16],
+            zone_id: [7; 16],
+            width,
+            height: 1,
+            format: PreviewPixelFormat::Rgba,
+            timestamp_ms: 51,
+            frame_number: 4,
+            payload: Bytes::from(vec![17; usize::try_from(width).expect("width") * 4]),
+        };
+        let mut direct = zone.try_encode_raw_buffer().expect("raw zone preview");
+        direct[zone.header_len()..].copy_from_slice(&zone.payload);
+        assert_eq!(direct, zone.encode());
+        assert!(zone.try_encode_payload(&zone.payload[1..]).is_err());
+    }
+}

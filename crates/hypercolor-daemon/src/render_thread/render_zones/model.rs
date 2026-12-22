@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hypercolor_core::bus::{DisplayZoneFrame, DisplayZoneOutputRoute, DisplayZoneTarget};
 use hypercolor_core::effect::media::MediaProducer;
@@ -175,10 +176,11 @@ pub(crate) struct ZoneFrameInputs<'a> {
 impl<'a> ZoneFrameInputs<'a> {
     /// Frame-wide sources. Device-surface placement is per zone, so the
     /// zone runtime fills it in for each zone it renders.
-    pub(crate) fn sources(&self) -> FrameDataSources<'a> {
+    pub(crate) fn sources(&self, media_time: Duration) -> FrameDataSources<'a> {
         FrameDataSources {
             input_availability: self.input_availability,
             media: self.media,
+            media_time: Some(media_time),
             net: self.net,
             lighting: self.lighting,
             device_surfaces: None,
@@ -192,6 +194,7 @@ pub(crate) struct RenderSceneContext<'a> {
     pub(crate) active_scene_id: Option<SceneId>,
     pub(crate) dependency_key: SceneDependencyKey,
     pub(crate) elapsed_ms: u64,
+    pub(crate) media_time: Duration,
     pub(crate) display_zone_target_fps: &'a HashMap<ZoneId, u32>,
     pub(crate) display_zone_descriptors: &'a HashMap<ZoneId, DisplayDescriptor>,
     pub(crate) registry: &'a EffectRegistry,
@@ -203,6 +206,7 @@ pub(crate) struct RenderSceneContext<'a> {
 pub(super) struct ZoneFrameContext<'a> {
     pub(super) active_scene_id: Option<SceneId>,
     pub(super) elapsed_ms: u64,
+    pub(super) media_time: Duration,
     pub(super) registry: &'a EffectRegistry,
     pub(super) inputs: ZoneFrameInputs<'a>,
 }
@@ -218,6 +222,7 @@ impl<'a> RenderSceneContext<'a> {
         ZoneFrameContext {
             active_scene_id: self.active_scene_id,
             elapsed_ms: self.elapsed_ms,
+            media_time: self.media_time,
             registry: self.registry,
             inputs,
         }
@@ -571,6 +576,7 @@ pub(super) struct RetainedBackdropFrame {
 
 pub(super) struct CachedMediaProducer {
     pub(super) hash_sha256: String,
+    pub(super) mime_type: String,
     pub(super) producer: MediaProducer,
 }
 

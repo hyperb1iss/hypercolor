@@ -1,370 +1,241 @@
 # Hypercolor Architecture
 
-Hypercolor is a daemon-first RGB lighting engine for Linux, Windows, and
-macOS. The daemon owns
-hardware access, rendering, scene state, and persistence. Every user surface
-talks to that daemon through REST, WebSocket, or MCP instead of touching devices
-directly.
+This is the map for people changing the code: which parts exist, what each one
+owns, and the rules that keep them apart. It leaves the details to the documents
+that own them:
 
-For the public documentation site version of this overview, see
-[`docs/content/architecture/_index.md`](content/architecture/_index.md).
+| You want                                               | Read                                                                                                                              |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| Every crate, the full dependency graph, build commands | [`AGENTS.md`](../AGENTS.md)                                                                                                       |
+| What happens in one frame, FPS tiers, parking          | [Render pipeline](content/architecture/render-pipeline.md)                                                                        |
+| Events, streams, timestamps                            | [Event bus](content/architecture/event-bus.md)                                                                                    |
+| Renderers, Servo, media, the GPU compositor            | [Renderer internals](content/architecture/renderer-internals.md)                                                                  |
+| Adding an endpoint, MCP tool, event, or config key     | [`daemon-development` skill](../.agents/skills/daemon-development/SKILL.md)                                                       |
+| What must not break before 2.0                         | [API stability](content/api/stability.md)                                                                                         |
+| Why a subsystem is shaped the way it is                | [Specs](specs/) and [design documents](design/), which record decisions when they were made and are not updated as the code moves |
 
-## Runtime Shape
+## Runtime shape
+
+One daemon process owns the hardware, the rendering, and the state. Every
+interface is a client of it over REST, WebSocket, or MCP on port `9420`. The
+desktop app starts and supervises the daemon as a separate process and does not
+link it.
 
 ```mermaid
 graph TD
-    subgraph Inputs
-        Audio[Audio FFT]
-        Screen[Screen Capture]
-        Interaction[Keyboard / Pointer]
-        Media[Now Playing]
-        Network[Network Input]
-        Sensors[System Sensors]
-    end
-
-    subgraph Renderers
-        Html[Servo HTML/Canvas/WebGL]
-        Native[Native Rust CPU Builtins]
+    subgraph Clients
+        Web[Web UI]
+        Cli[CLI]
+        Tui[TUI]
+        App[Desktop app]
+        Mcp[MCP clients]
     end
 
     subgraph Daemon
-        Scene[Scene Snapshot]
-        Flinger[SparkleFlinger Compositor]
-        Spatial[Spatial Sampler]
-        Manager[Backend Manager]
+        Api[API: REST, WebSocket, MCP]
+        Domain[Domain services]
+        Plan[(Scene plan snapshot)]
+        Queue[(Scene transaction queue)]
+        Pump[Input publication pump]
+        Render[Render thread]
+        Servo[Servo worker thread]
+        Out[Per-device output queues]
         Bus[HypercolorBus]
-        Api[REST + WebSocket :9420]
+        Disk[(Stores on disk)]
     end
 
-    subgraph Devices
-        Usb[USB HID / SMBus]
-        Net[Hue / Nanoleaf / WLED / Govee]
-        Sim[Virtual Displays]
-    end
+    Hw[Devices]
 
-    subgraph Clients
-        Web[Leptos Web UI]
-        Cli[hypercolor CLI]
-        Tui[Ratatui TUI]
-        Mcp[MCP Tools]
-    end
-
-    Inputs --> Html
-    Inputs --> Native
-    Html --> Flinger
-    Native --> Flinger
-    Scene --> Flinger
-    Flinger --> Spatial
-    Spatial --> Manager
-    Manager --> Usb
-    Manager --> Net
-    Manager --> Sim
+    Web & Cli & Tui & App & Mcp --> Api
+    Api --> Domain
+    Domain --> Disk
+    Domain --> Plan --> Render
+    Domain --> Queue --> Render
+    Pump -- latest values --> Render
+    Render -- demand --> Pump
+    Render <--> Servo
+    Render --> Out --> Hw
+    Domain --> Bus
+    Render --> Bus
     Bus --> Api
-    Api <-->|WebSocket| Web
-    Api <-->|HTTP| Cli
-    Api <-->|WebSocket| Tui
-    Api <--> Mcp
 ```
 
-`HypercolorBus` is in-process. Clients never attach to it directly; they reach
-the daemon over REST, WebSocket, or MCP, and the API layer relays bus traffic
-onto those transports. The six input source kinds are audio, screen,
-interaction, media, network, and sensors. MIDI is not one of them: MIDI note,
-control-change, pitch-bend, and realtime messages travel as discrete input
-events through the interaction routing path, not as a sampled source. Govee
-ships as a first-class network driver; the OpenRGB SDK bridge is an opt-in
-fallback rather than a default backend.
+What runs where:
 
-## Render Pipeline
+- **API and domain services** run on the main Tokio runtime.
+- **The render thread** is a dedicated OS thread with a Tokio runtime of its own,
+  supervised and restarted by the daemon if it fails.
+- **Servo** has one worker thread, shared by every HTML effect.
+- **Input capture** runs in a pump that samples sources at the rate somebody
+  asked for. The render thread reads the last published value.
+- **Device output** goes through one queue per device that holds only the newest
+  frame, so a slow device delays nothing but itself.
 
-The render loop runs on a dedicated thread with adaptive FPS tiers. Input
-sampling sits outside the loop: a separate publication pump drives audio,
-screen, interaction, media, network, and sensor sources at whatever cadence
-live demand requires, and writes their latest values plus bounded event queues
-into immutable input graph slots. The frame publishes its demand rather than
-pulling the sources itself. Each frame:
+The render thread never waits on the API, on an input source, on Servo, or on a
+device. Most of the structure above exists to keep that true.
 
-1. Reads the immutable input graph for this frame's shared inputs.
-2. Captures the active scene, render zones, and live control state.
-3. Renders each producer at its own cadence.
-4. Uses SparkleFlinger to latch the newest producer surfaces and compose one
-   canonical RGBA canvas.
-5. Samples that canvas through the spatial engine into per-zone LED colors.
-6. Queues hardware writes through the backend manager.
-7. Publishes frame data, canvas preview, metrics, and events on HypercolorBus.
+## State and who owns it
 
-The canvas defaults to 640x480 and is configurable. Spatial coordinates are
-normalized, so effects stay resolution-independent. Canvas size can be retuned
-through the scene transaction path at frame boundaries; target FPS can also be
-retuned live.
+### The rig, zones, and scenes
 
-`FpsController` shifts between five tiers: 10 fps on a 100ms budget, 20 fps on
-50ms, 30 fps on roughly 33.3ms, 45 fps on roughly 22.2ms, and 60 fps on roughly
-16.6ms. Downshift is fast, triggering on two consecutive budget misses. Upshift
-is slow, requiring sustained headroom over a configurable window, so the loop
-does not oscillate between tiers.
+`SceneManager` in `hypercolor-core/src/scene/` is the only thing that changes a
+zone. The rig keeps one `ZoneRecord` per LED zone: its id, name, color, and
+layout. A scene stores what it shows in each zone it covers.
 
-## Crate Boundaries
+`Scene.zones` looks like the zones themselves, but the zone details in it are a
+joined copy. `join_zones` in `rig.rs` is the only writer of that copy and runs
+after every zone edit. Change the record, never the copy.
+
+Several scenes can be on at once in a `PriorityStack`. Each zone shows the highest
+entry that covers it, and the Default scene stays at the bottom.
+
+### Committing a change
+
+Every scene write, from any transport, goes through one path. (Activating a layout
+is the exception: it commits at a frame boundary, described below, and joins the
+same revision order.)
+
+1. `SceneContext::begin_mutation()` hands out a private copy to edit. No lock is
+   held while you work on it.
+2. `commit` checks that nobody else committed in the meantime. If someone did,
+   the commit is refused as a conflict before anything changes.
+3. Under the scene lock it takes the next revision number, installs the new
+   state, and publishes a fresh `ScenePlanSnapshot` for the render thread.
+4. It writes the scene store when named scenes changed, then publishes the events
+   queued on the mutation. Events leave in revision order even when an earlier
+   commit's disk write finishes later.
+
+An error from `commit` always means nothing changed. After step 3 the change is
+live, whatever the disk does. The returned `CommitDurability` says how the write
+went: `Written`, `Superseded` by a newer commit, or `Retrying` in the background.
+Events are published only for `Written`, so a client must read current state
+after a gap and cannot rely on having heard about every commit.
+
+The revision doubles as the `If-Match` fence on the REST API.
+
+### Reaching the render thread
+
+The render thread reads the plan snapshot at the top of each frame, without a
+lock. Changes that need GPU buffers or renderers prepared first (layouts, canvas
+size, a backup restore) go through `SceneTransactionQueue`. The loop prepares the
+resources between frames and then switches over, or refuses the change and keeps
+the running state.
+
+### Shared state in handlers
+
+`AppState` in `hypercolor-daemon/src/app_state.rs` is injected into every handler.
+Its `domains` field holds the services that own each area. A handler converts
+input, calls one service, and wraps the result. It does not take a subsystem's
+lock or publish that subsystem's events, because only the service knows when a
+change has landed.
+
+### On disk
+
+User content (scenes, layouts, presets, assets) lives in the data directory.
+State that belongs to this machine (device settings, the running session, driver
+inventory) lives in the state directory. `hypercolor.toml` lives in the config
+directory. `hypercolor-daemon/src/durable_stores.rs` lists every store with its
+location and the schema versions it reads and writes, and a test holds the copy
+the packages ship equal to it.
+
+Stores write through `hypercolor-persistence`, which replaces files atomically
+and flushes everything outstanding at shutdown.
+
+## Contracts between daemon and clients
+
+- **REST types** live in `hypercolor-types::api`. The daemon serializes them, and
+  the web UI, TUI, CLI, and desktop app deserialize the same types. The Python
+  client and the REST reference are generated from the OpenAPI document the
+  daemon builds out of its route registrations.
+- **WebSocket topics and binary previews** are defined in `hypercolor-leptos-ext::ws`.
+  The daemon encodes with it, and the web UI and TUI decode with it. LED color frames
+  are the exception: the daemon encodes them in `src/api/ws/cache.rs`.
+- **MCP tools** call the same domain services as REST. Each one declares a schema for
+  its arguments and its result.
+
+## Crate boundaries
 
 ```mermaid
-graph TD
-    subgraph Foundation
-        C[hypercolor-color]
-        T[hypercolor-types]
-        CORE[hypercolor-core]
-        HAL[hypercolor-hal]
-    end
-
-    subgraph Neutral["Neutral Vocabulary"]
-        GF[hypercolor-gpu-frame]
-        WR[hypercolor-worker-retention]
-    end
-
-    subgraph Platform
-        LGPU[hypercolor-linux-gpu-interop]
-        LINP[hypercolor-linux-input]
-        LSES[hypercolor-linux-session]
-        PIPE[hypercolor-pipewire-interop]
-        MCAP[hypercolor-macos-capture]
-        MGPU[hypercolor-macos-gpu-interop]
-        MINP[hypercolor-macos-input]
-        MMED[hypercolor-macos-media]
-        MOWN[hypercolor-macos-owner]
-        MSES[hypercolor-macos-session]
-        WGPU[hypercolor-windows-gpu-interop]
-        WPAW[hypercolor-windows-pawnio]
-        WCAP[hypercolor-windows-capture]
-        WINP[hypercolor-windows-input]
-        WSES[hypercolor-windows-session]
-        WTEL[hypercolor-windows-telemetry]
-        WHLP[hypercolor-windows-helper]
-        WLCH[hypercolor-windows-launcher]
-    end
-
-    subgraph Storage
-        PFS[hypercolor-platform-fs]
-        PER[hypercolor-persistence]
-    end
-
-    subgraph Drivers
-        DAPI[hypercolor-driver-api]
-        DS[hypercolor-driver-support]
-        DBI[hypercolor-driver-builtin]
-        HUE[hypercolor-driver-hue]
-        NL[hypercolor-driver-nanoleaf]
-        WLED[hypercolor-driver-wled]
-        GOV[hypercolor-driver-govee]
-        ORS[hypercolor-openrgb-sdk]
-        ORD[hypercolor-driver-openrgb]
-        NET[hypercolor-network]
-    end
-
-    subgraph UITooling["UI Tooling"]
-        LEXT[hypercolor-leptos-ext]
-    end
-
-    subgraph Binaries
-        D[hypercolor-daemon]
-        CLI[hypercolor-cli]
-        TUI[hypercolor-tui]
-        APP[hypercolor-app]
-        UI[hypercolor-ui<br><i>excluded from workspace</i>]
-    end
-
-    C --> T
-    C & T --> HAL
-    C & T & HAL & GF & WR & PFS & PER & DAPI --> CORE
-    GF --> LGPU & MGPU & WGPU
-    WR --> LINP & MINP & WINP & MSES
-    T --> LINP & MINP & WINP & MCAP & WTEL
-    PIPE & LINP & MCAP & MINP & WCAP & WINP & WTEL --> CORE
-    LGPU & MGPU & WGPU -.->|optional| CORE
-    MMED -.->|macOS| CORE
-    WPAW -.->|Windows| HAL
-    WPAW -.->|Windows| WTEL
-    MCAP -.->|optional| MGPU
-    WCAP -.->|optional| WGPU
-    CORE & T --> LSES & MSES & WSES
-    PFS --> PER & MOWN & DAPI & DS
-    T --> DAPI
-    DAPI & PER & T --> DS
-    C & T & DAPI & DS --> HUE & NL
-    T & DAPI & DS --> WLED & GOV
-    T & ORS & DAPI --> ORD
-    T & DAPI --> NET
-    T & CORE & DAPI & DS & NET --> DBI
-    HAL & HUE & NL & WLED & GOV & ORD -.->|optional| DBI
-    C & T & CORE & GF & PFS & DAPI & DS & NET & LEXT & LSES & MOWN --> D
-    DBI -.->|optional| D
-    MCAP & MINP & MSES -.->|macOS| D
-    MGPU -.->|macOS, optional| D
-    WSES -.->|Windows| D
-    WCAP & WGPU -.->|Windows, optional| D
-    C & T & CORE & PFS --> CLI
-    MOWN -.->|macOS| CLI
-    TUI -.->|optional| CLI
-    C & T & CORE & LEXT --> TUI
-    T & CORE & MOWN --> APP
-    LSES -.->|Linux| APP
-    MINP -.->|macOS| APP
-    C & T & LEXT --> UI
+graph BT
+    Color[hypercolor-color] --> Types[hypercolor-types]
+    Neutral[Neutral leaves:<br>gpu-frame, worker-retention,<br>persistence, platform-fs] --> Core
+    Types --> DApi[driver-api]
+    DApi --> DSup[driver-support]
+    Types --> Hal[hypercolor-hal]
+    Types --> Platform[Platform crates:<br>input, capture, media, GPU import]
+    DApi & DSup --> Net[Network and serial drivers]
+    DApi & DSup & Hal --> Core[hypercolor-core]
+    Platform --> Core
+    Core & Hal & Net --> Bundle[driver-builtin]
+    Core --> Session[Session crates]
+    Core & Bundle & Session --> Daemon[hypercolor-daemon]
+    Core --> Clients[CLI and desktop app]
+    Core --> Tui[TUI]
+    Ws[leptos-ext] --> Daemon & Tui & Ui[hypercolor-ui]
+    Types --> Ui
 ```
 
-Arrows point from a dependency to the crate that depends on it. Solid edges are
-unconditional `[dependencies]`; dotted edges are optional (Cargo feature) or
-target-gated. `hypercolor-windows-helper` has no workspace dependencies and no
-edges: it is a standalone signed binary that `hypercolor-app` launches as a
-subprocess.
+Arrows run from a dependency to the crate that uses it. This shows families, and
+[`AGENTS.md`](../AGENTS.md) has the exact edges. The rules behind it:
 
-Key rules:
+- **`hypercolor-hal` never depends on `hypercolor-core`.** Core depends on the
+  HAL, so the reverse edge would be a cycle.
+- **Drivers depend on `driver-api` and `driver-support`, never on core.** They are
+  tested against `hypercolor-driver-conformance` without an engine.
+- **The daemon does not link a device driver directly.** `hypercolor-driver-builtin`
+  assembles them behind feature flags and hands over a registry.
+- **The session crates sit above core**, unlike the other platform crates. Core
+  defines the `SessionMonitor` trait and each of them implements it.
+- **`hypercolor-types` holds data, not behavior that needs a runtime.** The web UI
+  compiles it to WebAssembly.
+- **`hypercolor-ui` is outside the workspace.** It builds with Trunk, and
+  `cargo check --workspace` does not cover it.
+- **`hypercolor-windows-helper` links no other workspace crate.** It is a small
+  signed program that the desktop app runs when it needs elevated rights.
 
-- `hypercolor-color` is the bottom of the graph: the color kernel has no
-  internal dependencies at all. `hypercolor-types` is the shared data
-  vocabulary layered directly on top of it, and nearly every other crate
-  depends on `hypercolor-types`.
-- `hypercolor-gpu-frame` and `hypercolor-worker-retention` are neutral leaf
-  vocabularies with no internal dependencies. `gpu-frame` carries imported GPU
-  frame facts (format, timings, origin, leases) between the three
-  `*-gpu-interop` crates, the engine, and the daemon. `worker-retention` is the
-  process-wide reaper for workers that outlive bounded shutdown, used by the
-  engine, the three host-input crates, and `hypercolor-macos-session`.
-- `hypercolor-hal` depends on `hypercolor-types`, not on `hypercolor-core`.
-- The daemon has no direct `hypercolor-hal` dependency. The HAL reaches it
-  transitively through `hypercolor-driver-builtin`.
-- Network and hardware drivers depend on the traits and types in
-  `hypercolor-driver-api`. Native network drivers use
-  `hypercolor-driver-support` for concrete host services.
-- `hypercolor-driver-builtin` aggregates the optional driver crates behind
-  feature flags. It is the crate that pulls in `hypercolor-hal` and every
-  concrete driver (Hue, Nanoleaf, WLED, Govee, and the OpenRGB bridge)
-  alongside `hypercolor-network`.
-- `hypercolor-persistence` owns the durable write path and the process-wide
-  flush registry, so every store that must survive shutdown writes through it.
-  It sits below both the engine and the driver crates.
-- `hypercolor-leptos-ext` depends on no other internal crate.
-- Platform crates own native acquisition and OS calls behind one seam per
-  capability, and they compile on every target through stubs. That is why
-  `hypercolor-core` depends on seven of them unconditionally: `windows-input`,
-  `windows-capture`, `windows-telemetry`, `macos-input`, `macos-capture`,
-  `linux-input`, and `pipewire-interop`. Only `hypercolor-macos-media` is
-  target-gated
-  there, and only the three `*-gpu-interop` crates are behind Cargo features.
-  The daemon is the opposite shape: it target-gates its macOS and Windows
-  crates and takes `platform-fs`, `linux-session`, and `macos-owner`
-  unconditionally. `hypercolor-windows-helper` is a standalone signed binary
-  that `hypercolor-app` invokes as a subprocess.
-- The Storage crates sit outside the platform boundary.
-  `hypercolor-platform-fs` is the audited filesystem seam and is the one
-  Storage crate with an unsafe opt-out, scoped to Windows.
-  `hypercolor-persistence` inherits the workspace `forbid`.
-- `hypercolor-ui` is excluded from the Cargo workspace and builds separately
-  through Trunk.
-- Cross-crate circular dependencies are forbidden.
+## Platform code
 
-## Interfaces
+Shared engines decide policy and lifecycle. Platform crates make the operating
+system calls and hand back neutral types. Each one compiles on every target,
+with stubs where the platform is absent, so shared code needs no conditional
+compilation to use it.
 
-- **REST API:** Axum serves `/api/v1/*` on port `9420`. Success responses use
-  `{ data, meta }` envelopes with per-request IDs. The request and response
-  contracts live in `hypercolor-types::api`, seventeen domain modules plus a
-  shared `envelope` module; the daemon serializes those types and every client
-  deserializes the same ones.
-- **WebSocket:** `/api/v1/ws` carries real-time events, state, preview frames,
-  metrics, and spectrum data.
-- **MCP:** The daemon exposes twenty-seven tools, six resources, and four prompt
-  templates for AI-assisted control.
-- **CLI/TUI:** The `hypercolor` CLI and Ratatui TUI use daemon APIs rather than
-  a private local IPC channel.
-- **Web UI:** Leptos 0.8 CSR compiled to WASM via Trunk. The daemon can serve
-  the built UI for local control.
+In core and the daemon, `cfg` on a platform belongs only at the few composition
+roots where the pieces are wired together. `just platform-cfg-budget-check` counts
+the files that use one and fails when the count grows. When you remove one, lower
+the budget in `scripts/check-platform-cfg-budget.sh` so it cannot come back. Do
+not add platform-named types, variants, or fields to shared code; carry the
+difference as data. [Design 72](design/72-cross-platform-boundary-review.md) has
+the reasoning.
 
-## Event Bus
+### Unsafe code
 
-`HypercolorBus` uses the channel semantics that match each data shape:
+The workspace forbids `unsafe_code`. A crate that must call the operating system
+opts out in its own `Cargo.toml` and has to justify each block, because every
+opt-out denies `clippy::undocumented_unsafe_blocks`:
 
-- `broadcast` for discrete events where every subscriber should see every event.
-  Capacity is 256, sized to absorb a discovery burst while keeping the channel
-  under roughly 128 KB, which is about 8 to 25 seconds of runway for a stalled
-  subscriber at a steady 10 to 30 events per second.
-- `watch` for latest-value streams. There are five: frame data, spectrum data,
-  canvas previews, authoritative scene canvases, and per-zone canvases.
+| Why it opts out                 | Crates                                                                                                 |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Sharing GPU textures            | `linux-gpu-interop`, `macos-gpu-interop`, `windows-gpu-interop`                                        |
+| Screen capture                  | `pipewire-interop`, `macos-capture`, `windows-capture`                                                 |
+| Host keyboard and pointer       | `macos-input`, `windows-input`                                                                         |
+| Session and power notifications | `linux-session`, `macos-session`, `windows-session`, and `hypercolor-app` for its Windows message pump |
+| Media                           | `macos-media` for now-playing metadata, `video-decode` for platform decoders                           |
+| Windows hardware and install    | `windows-pawnio`, `windows-helper`, `windows-install-native`, `windows-launcher`                       |
+| Privileged file operations      | `platform-fs`                                                                                          |
 
-Events are history. High-frequency data streams are latest value. The bus is
-`Send + Sync` and cloneable, channel operations are lock-free, and the only
-critical section is short-lived deduplication of low-frequency status events.
+Everything else, including every driver, is safe Rust. A new opt-out needs a
+reason that none of these crates can already serve.
 
-## AppState
+## What a daemon may touch
 
-`AppState` is the daemon's shared state, `Arc`-wrapped and injected into every
-Axum handler. Its shape encodes the concurrency rules:
+A daemon's access to its host is one value, `HostPorts`, passed in when it is
+built. The real binary passes `HostPorts::native()`. Tests pass
+`HostPorts::isolated(..)`, which has no device discovery, no audio, no input, and
+its own directories, so a test cannot reach the machine it runs on by accident.
+New access to the host belongs in `HostPorts` or `HostCapabilities`, never in a
+direct call further down.
 
-- Scene, layout, effect, and spatial state is not reached through raw locks.
-  It lives behind the domain services in `AppState::domains`, alongside
-  `scene_manager: SceneService` and `spatial_engine: SpatialService`, which own
-  their own commit ordering and event publication.
-- Subsystems that own a `!Sync` renderer or a serialized device path sit behind
-  `Mutex`: `backend_manager: Arc<Mutex<BackendManager>>` is the canonical case.
-- Read-heavy stores sit behind `RwLock`: `render_loop`, `performance`,
-  `asset_library`, and `attachment_registry` among them.
-- `event_bus: Arc<HypercolorBus>` and the render loop handle are shared with
-  the daemon's live instances, so API calls operate on the same subsystems the
-  render pipeline runs on.
-- `input_manager` is private. The live input graph is shared with the render
-  thread and reached from handlers through typed handles such as
-  `input_publication_demands`, `browser_input`, and `screen_capacity_status`.
-
-## Platform And Safety
-
-All three platforms ship installers: Linux gets a tarball, a `.deb`, an AUR
-package, and a Homebrew formula; Windows gets a per-machine NSIS installer;
-macOS gets DMGs for both architectures plus a Homebrew cask. CI gates Linux,
-Windows, and macOS alike on every push to `main` and on every pull request;
-the macOS lane compiles, lints, and exercises platform fixtures on both Apple
-Silicon and Intel runners. Linux-specific
-runtime integration (udev rules, PipeWire portal capture, systemd user
-services, logind session events) has native counterparts where required.
-macOS screen capture uses ScreenCaptureKit; SMBus remains unsupported there.
-
-Application, driver, and domain crates inherit `unsafe_code = "forbid"`. There
-are exactly eighteen opt-outs, all audited platform crates plus the app shell:
-
-- `hypercolor-linux-gpu-interop`, `hypercolor-macos-gpu-interop`, and
-  `hypercolor-windows-gpu-interop` for GPU surface import.
-- `hypercolor-pipewire-interop` for the XDG Portal and PipeWire capture
-  boundary.
-- `hypercolor-macos-input` for Core Graphics event taps and
-  `hypercolor-windows-input` for Raw Input. `hypercolor-linux-input` needs no
-  opt-out; its evdev path is safe Rust.
-- `hypercolor-macos-capture` for ScreenCaptureKit acquisition and retained
-  frame ownership, and `hypercolor-windows-capture` for Desktop Duplication.
-- `hypercolor-macos-media` for the Apple Event scripting adapters behind
-  now-playing metadata.
-- `hypercolor-linux-session`, `hypercolor-macos-session`, and
-  `hypercolor-windows-session` for logind, AppKit/IOKit, and Win32 session and
-  power notifications.
-- `hypercolor-windows-pawnio` for SMBus access through the PawnIO kernel
-  driver.
-- `hypercolor-windows-install-native` for the process handles and firewall
-  rules behind the Windows install platform.
-- `hypercolor-windows-helper` for the signed elevated helper binary.
-- `hypercolor-windows-launcher` for the stable launcher and the update
-  service's recovery bootstrap: job objects, the failure dialog and the
-  service dispatch entry point.
-- `hypercolor-platform-fs` for privileged filesystem operations (unsafe is
-  still forbidden there off Windows).
-- `hypercolor-app` for the Win32 power-event message pump.
-
-Every opt-out denies `clippy::undocumented_unsafe_blocks`.
-
-## Current Stack
-
-| Area          | Choice                                               |
-| ------------- | ---------------------------------------------------- |
-| Language      | Rust 2024                                            |
-| API server    | Axum + tower-http                                    |
-| Web UI        | Leptos 0.8 CSR + Trunk + Tailwind v4                 |
-| TUI           | Ratatui                                              |
-| Render paths  | Servo HTML/Canvas/WebGL and native Rust CPU builtins |
-| Effects SDK   | Bun + TypeScript, outputting LightScript HTML        |
-| Config        | TOML                                                 |
-| Observability | tracing + structured API request IDs                 |
-| License       | Apache-2.0                                           |
+Downstream builds extend the daemon without patching it, through
+`run_with_extensions`, an `ApiExtension` for routes, and an `ExtensionStateChanged`
+event for their own state.

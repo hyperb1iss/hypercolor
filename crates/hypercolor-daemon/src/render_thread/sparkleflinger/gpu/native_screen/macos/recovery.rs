@@ -192,8 +192,7 @@ impl MacosScreenHost {
     }
 
     fn clear_execution(&mut self, gpu: &mut GpuSparkleFlinger) {
-        drop(gpu.supersede_frame_in_flight("macOS screen execution invalidated"));
-        gpu.discard_pending_uploads();
+        gpu.drop_frame_in_flight("macOS screen execution invalidated");
         gpu.discard_pending_preview_map();
         gpu.clear_sampling_readback_latch();
         gpu.current_output = None;

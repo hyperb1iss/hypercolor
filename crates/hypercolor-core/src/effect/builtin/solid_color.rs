@@ -10,7 +10,9 @@ use hypercolor_types::control::{ControlDeltaBatch, ControlValue};
 use hypercolor_types::effect::{ControlDefinition, EffectCategory, EffectMetadata, EffectSource};
 
 use super::common::{builtin_effect_id, color_control, dropdown_control, slider_control};
-use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
+use crate::effect::traits::{
+    EffectRenderOutput, EffectRenderer, FrameInput, prepare_target_canvas, render_cpu_frame,
+};
 
 /// Utility scene patterns layered on top of the solid fill renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,7 @@ pub struct SolidColorRenderer {
     secondary_color: [f32; 4],
     /// Brightness multiplier (0.0 = black, 1.0 = full color).
     brightness: f32,
+    cached_frame: Option<Canvas>,
     /// Pattern mode for quick utility scenes and diagnostics.
     pattern: SolidPattern,
     /// Boundary position used by split and quadrant patterns.
@@ -60,6 +63,7 @@ impl SolidColorRenderer {
             color: [1.0, 1.0, 1.0, 1.0],
             secondary_color: [0.0, 0.0, 0.0, 1.0],
             brightness: 1.0,
+            cached_frame: None,
             pattern: SolidPattern::Solid,
             position: 0.5,
             softness: 0.0,
@@ -119,6 +123,12 @@ impl Default for SolidColorRenderer {
 }
 
 impl EffectRenderer for SolidColorRenderer {
+    fn render_cpu_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<EffectRenderOutput> {
+        let output = render_cpu_frame(self.cached_frame.take(), input, self)?;
+        self.cached_frame = output.as_cpu_canvas().cloned();
+        Ok(output)
+    }
+
     fn init(&mut self, _metadata: &EffectMetadata) -> anyhow::Result<()> {
         Ok(())
     }
@@ -177,6 +187,7 @@ impl EffectRenderer for SolidColorRenderer {
     }
 
     fn apply_controls(&mut self, batch: &ControlDeltaBatch<'_>) -> anyhow::Result<()> {
+        self.cached_frame = None;
         for (control_id, value) in batch.changes {
             match control_id.as_str() {
                 "color" => {
@@ -219,7 +230,9 @@ impl EffectRenderer for SolidColorRenderer {
         }
         Ok(())
     }
-    fn destroy(&mut self) {}
+    fn destroy(&mut self) {
+        self.cached_frame = None;
+    }
 }
 
 fn transition_mix(value: f32, pivot: f32, softness: f32) -> f32 {

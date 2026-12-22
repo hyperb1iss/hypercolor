@@ -2489,8 +2489,8 @@ fn cargo_target_gc_is_pressure_triggered_and_lock_aware() {
         "HYPERCOLOR_GC_LOW_WATER_BYTES",
         "HYPERCOLOR_GC_MIN_AGE_DAYS",
         "HYPERCOLOR_GC_RECLAIM_MIN_AGE_SECONDS",
-        "status --porcelain=v1",
         ".cargo-lock",
+        "restore_target_activity",
         "flock -n",
         "clear_profile_preserving_locks",
     ] {

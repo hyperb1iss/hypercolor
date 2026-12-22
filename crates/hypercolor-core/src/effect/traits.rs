@@ -8,6 +8,7 @@
 //! [`ServoRenderer`]: crate::effect::servo::ServoRenderer
 
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use hypercolor_gpu_frame::{ImportedEffectFrame, ImportedFrameFormat, ImportedFrameTimings};
 use hypercolor_types::audio::AudioData;
@@ -55,6 +56,9 @@ pub struct FrameDataSources<'a> {
 
     /// Now-playing media snapshot from the MPRIS source.
     pub media: Option<&'a MediaState>,
+
+    /// Scheduled playback time on the render loop's clock, excluding pauses.
+    pub media_time: Option<Duration>,
 
     /// Network throughput snapshot, refreshed at 1 Hz.
     pub net: Option<&'a NetStats>,
@@ -119,6 +123,24 @@ pub fn prepare_target_canvas(target: &mut Canvas, width: u32, height: u32) {
     if target.width() != width || target.height() != height {
         *target = Canvas::new(width, height);
     }
+}
+
+/// Static renderers can hand the cached canvas straight to the compositor.
+/// Check dimensions before allocation so a cache hit only clones the handle.
+pub(super) fn render_cpu_frame(
+    cached: Option<Canvas>,
+    input: &FrameInput<'_>,
+    renderer: &mut (impl EffectRenderer + ?Sized),
+) -> anyhow::Result<EffectRenderOutput> {
+    if let Some(canvas) = cached
+        && canvas.width() == input.canvas_width
+        && canvas.height() == input.canvas_height
+    {
+        return Ok(EffectRenderOutput::Cpu(canvas));
+    }
+    let mut canvas = Canvas::try_new(input.canvas_width, input.canvas_height)?;
+    renderer.render_into(input, &mut canvas)?;
+    Ok(EffectRenderOutput::Cpu(canvas))
 }
 
 /// Frame output produced by an effect renderer.
@@ -224,9 +246,7 @@ pub trait EffectRenderer: Send {
     /// Produce a frame in CPU memory, for a consumer that can use no other.
     /// A renderer that can have none yet overrides this to say so.
     fn render_cpu_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<EffectRenderOutput> {
-        let mut canvas = Canvas::try_new(input.canvas_width, input.canvas_height)?;
-        self.render_into(input, &mut canvas)?;
-        Ok(EffectRenderOutput::Cpu(canvas))
+        render_cpu_frame(None, input, self)
     }
 
     /// Produce a frame that may stay GPU-resident when the renderer supports it.

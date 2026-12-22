@@ -31,9 +31,10 @@ use super::{
     InteractivePreviewAcceleration, InteractivePreviewContext, InteractivePreviewExecutor,
     InteractivePreviewFrame, InteractivePreviewSpec, InteractivePreviewTarget, PixelExtent,
     PreviewCapacityLedger, PreviewLaneCommand, PreviewLaneId, PreviewLaneInput,
-    PreviewResourceLedger, ResolvedPreviewScene, advance_deadline, duration_millis_u32,
-    preview_input_demand, preview_render_context, publishable, request_preview_lane_update,
+    PreviewResourceLedger, ResolvedPreviewScene, duration_millis_u32, preview_input_demand,
+    preview_render_context, publishable, request_preview_lane_update,
 };
+use crate::deadline::FrameDeadline;
 use crate::interaction_routing::InteractionRoutingControl;
 use crate::preview_runtime::PreviewPixelFormat;
 use crate::render_thread::{InputPublicationConsumer, InputPublicationDemandHandle};
@@ -419,12 +420,19 @@ fn preview_spec_validates_rate_and_addressable_dimensions() {
 }
 
 #[test]
-fn deadline_advance_skips_missed_intervals() {
+fn busy_preview_presents_the_latest_due_picture_without_waiting_an_extra_slot() {
     let start = Instant::now();
-    let now = start + Duration::from_millis(35);
-    let next = advance_deadline(start, Duration::from_millis(10), now);
-
-    assert_eq!(next, start + Duration::from_millis(40));
+    let (first, next) = FrameDeadline::new(start).frame_window(60, start);
+    assert_eq!(first, start);
+    assert_eq!(next.at, start + Duration::from_nanos(16_666_667));
+    let (late, following) = next.frame_window(60, start + Duration::from_millis(17));
+    assert_eq!(late, next.at);
+    let (slow, following) = following.frame_window(60, start + Duration::from_millis(40));
+    assert_eq!(slow, start + Duration::from_nanos(33_333_334));
+    assert_eq!(following.at, start + Duration::from_millis(50));
+    let (delayed, following) = following.frame_window(60, start + Duration::from_millis(501));
+    assert_eq!(delayed, start + Duration::from_millis(500));
+    assert_eq!(following.at, start + Duration::from_nanos(516_666_667));
 }
 
 #[test]
@@ -1142,7 +1150,18 @@ fn injected_pointer_reaches_only_the_followed_zone_at_the_clients_coordinates() 
         canvas_height: 6,
     };
     let (target_fps, descriptors) = (HashMap::new(), HashMap::new());
-    let context = preview_render_context(&scene, &input, &target_fps, &descriptors, 0, 0.0);
+    let scheduled = Duration::from_nanos(16_666_666);
+    let context = preview_render_context(
+        &scene,
+        &input,
+        &target_fps,
+        &descriptors,
+        18,
+        scheduled,
+        0.0,
+    );
+    assert_eq!(context.media_time, scheduled);
+    assert_eq!(context.elapsed_ms, 18);
 
     assert_eq!(
         context.zones.iter().map(|zone| zone.id).collect::<Vec<_>>(),

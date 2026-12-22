@@ -1,180 +1,213 @@
 +++
 title = "MCP setup"
-description = "Enable the Hypercolor MCP server and connect it to Claude Code, Claude Desktop, Cursor, Zed, and generic MCP clients."
+description = "Turn on Hypercolor's MCP server and connect Claude Code, Codex, Cursor, VS Code, Zed, Gemini CLI, OpenCode, Claude Desktop, or any other MCP client."
 weight = 10
 template = "page.html"
 +++
 
-The Hypercolor daemon ships a built-in [Model Context Protocol](https://modelcontextprotocol.io/) server that exposes 27 tools, 6 resources, and 4 prompts over Streamable HTTP. This page gets it running and wired into your assistant. There is one thing to do before anything else: turn it on.
+Hypercolor has a built-in [Model Context Protocol](https://modelcontextprotocol.io/) server. Once it is on, an AI assistant can read what your lights are doing and change them through typed tools, without running commands.
 
-{% <callout type="warning"> %}
-The MCP server is **off by default**. Until you enable it in config, `http://127.0.0.1:9420/mcp` returns 404 and no client can connect. Enabling it is step one below.
-{% </callout> %}
+An agent that has a terminal, such as Claude Code or Codex, can use the [command line](@/agents/cli-scripting.md) instead and needs none of this. Both work well together.
 
-## Step 1: Enable the server 🔮
+## 1. Turn it on
 
-The daemon only mounts the MCP router when `mcp.enabled` is `true`. Add this to your Hypercolor config:
+The server is off until you enable it.
+
+**In the web UI:** open **Settings → Connectivity**. Under **Network**, open **Advanced** and turn on **MCP Server**.
+
+{{< img path="img/ui/ui-settings-mcp.webp" alt="Settings, Connectivity tab: the Network section with Advanced open and the MCP Server switch turned on" />}}
+
+**In a terminal:**
+
+```bash
+hypercolor config set mcp.enabled true
+```
+
+**In the config file**, whose path `hypercolor config path` prints:
 
 ```toml
 [mcp]
 enabled = true
 ```
 
-That single flag is the difference between a live server and a 404. The remaining `[mcp]` keys all have sensible defaults, so `enabled = true` on its own is a complete configuration.
+Then restart Hypercolor. The setting is read only at startup.
 
-| Key                   | Default  | What it does                                                                                                                                                        |
-| --------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`             | `false`  | Mounts the MCP router. Must be `true` to connect.                                                                                                                   |
-| `base_path`           | `"/mcp"` | The mount path. Empty or `"/"` normalizes back to `/mcp`; a leading slash is added and trailing slashes are trimmed, so `base_path = "mcp"` still serves at `/mcp`. |
-| `stateful_mode`       | `true`   | Keeps per-session state across requests (the standard mode for conversational clients).                                                                             |
-| `json_response`       | `false`  | When `false`, responses stream over SSE. Set `true` for minimal HTTP clients that want single-shot JSON.                                                            |
-| `sse_keep_alive_secs` | `15`     | SSE keep-alive interval. Set to `0` to disable keep-alive pings.                                                                                                    |
+| You run | Restart with |
+|---|---|
+| The desktop app, on any system | **Quit** in the tray menu, then open the app again |
+| The Linux service | `hypercolor service restart` |
+| Homebrew's service | `brew services restart hypercolor` |
 
-Restart the daemon after editing config so the router picks up the change.
+## 2. Check that it answers
 
-## Step 2: Know your URL
+```bash
+curl -i http://localhost:9420/mcp
+```
 
-The MCP server lives on the same Axum router as the REST API, at the daemon's listen address. With the shipped defaults (`listen_address = "127.0.0.1"`, `port = 9420`, `base_path = "/mcp"`) the endpoint is:
+`406 Not Acceptable`, with a line about `text/event-stream`, means the server is there: `curl` is not an MCP client, so it is told so. If you get a web page or a `404` instead, the server is still off. Check the setting and restart again.
+
+## 3. Connect your client
+
+The address is always the same, and a client on the same computer needs no key:
 
 ```text
-http://127.0.0.1:9420/mcp
+http://localhost:9420/mcp
 ```
 
-The transport is **Streamable HTTP** (an `rmcp` `StreamableHttpService`). There is no stdio binary and no `command`/`args` launch form. Clients connect to the URL directly, or bridge to it when they only speak stdio (see Claude Desktop below).
+Start a new session afterwards, because most clients load their tools at the start.
 
-## Step 3: Verify it is up
-
-Before configuring a client, confirm the daemon is running and the route is mounted.
-
-{% <api_endpoint method="GET" path="/health"> %}
-Returns the daemon's health snapshot. A 200 here proves the daemon is up. Note that `/health` is a top-level route, not under `/api/v1`.
-{% </api_endpoint> %}
+### Claude Code
 
 ```bash
-curl -s http://127.0.0.1:9420/health
+claude mcp add --transport http hypercolor http://localhost:9420/mcp
 ```
 
-If that succeeds but a later MCP connection 404s, the cause is almost always `mcp.enabled` still being `false`, or the daemon not having been restarted after the config edit.
-
-## Connect Claude Code
-
-Claude Code speaks Streamable HTTP natively and adds servers from the CLI, so there is no JSON to hand-edit:
-
-```bash
-claude mcp add --transport http hypercolor http://127.0.0.1:9420/mcp
-```
-
-For a server you want checked into a project, write a `.mcp.json` instead:
+Add `--scope user` to have it in every project. To share it with everyone who works in a project, put this in `.mcp.json` instead:
 
 ```json
 {
   "mcpServers": {
     "hypercolor": {
       "type": "http",
-      "url": "http://127.0.0.1:9420/mcp"
+      "url": "http://localhost:9420/mcp"
     }
   }
 }
 ```
 
-For a user-global server rather than a project one, add `--scope user` to the `claude mcp add` command.
+`claude mcp list` shows whether it connected, and so does `/mcp` in a session.
 
-## Connect Claude Desktop
+### Codex
 
-Claude Desktop's classic `claude_desktop_config.json` historically launches **stdio** servers (a `command` plus `args`), so it cannot POST to a Streamable HTTP endpoint directly through that file. Bridge to the HTTP server with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote):
+```bash
+codex mcp add hypercolor --url http://localhost:9420/mcp
+```
+
+Or in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.hypercolor]
+url = "http://localhost:9420/mcp"
+```
+
+### Cursor
+
+In `~/.cursor/mcp.json`, or `.cursor/mcp.json` for one project:
+
+```json
+{
+  "mcpServers": {
+    "hypercolor": {
+      "url": "http://localhost:9420/mcp"
+    }
+  }
+}
+```
+
+### VS Code
+
+Run **MCP: Add Server** from the Command Palette, choose HTTP, and enter the address. From a terminal:
+
+```bash
+code --add-mcp '{"name":"hypercolor","type":"http","url":"http://localhost:9420/mcp"}'
+```
+
+### Zed
+
+Open **Settings → AI → MCP Servers**, choose **Add Remote Server**, and enter the address. Zed uses the tools and prompts, but not the resources.
+
+### Gemini CLI
+
+```bash
+gemini mcp add --transport http hypercolor http://localhost:9420/mcp
+```
+
+### OpenCode
+
+In `opencode.json`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "hypercolor": {
+        "type": "remote",
+        "url": "http://localhost:9420/mcp",
+        "oauth": false
+      }
+    }
+  }
+}
+```
+
+### Claude Desktop
+
+Connectors that you add in Claude's settings are called from Anthropic's servers, which cannot reach your computer. Use the config file and the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge, which needs Node.js:
 
 ```json
 {
   "mcpServers": {
     "hypercolor": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "http://127.0.0.1:9420/mcp"]
+      "args": ["-y", "mcp-remote", "http://localhost:9420/mcp"]
     }
   }
 }
 ```
 
-The config file lives at:
+The file is `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS and `%APPDATA%\Claude\claude_desktop_config.json` on Windows. Restart Claude Desktop afterwards.
 
-- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+### Another client
 
-Restart Claude Desktop after editing. Newer Desktop builds with native remote-connector support can target the URL without the bridge; if yours offers that, use it. The `mcp-remote` bridge is the portable default that works regardless of version.
+Give it the address and choose **Streamable HTTP** as the transport. Hypercolor has no command for a client to launch, so a client that can only start programs needs `mcp-remote`, as above. If a client cannot read event streams, set `json_response = true` in the `[mcp]` section.
 
-## Connect Cursor and Zed
+Client settings move often. When a snippet here does not match what you see, trust the client's own documentation, and [tell us](https://github.com/hyperb1iss/hypercolor/issues).
 
-Both editors support remote MCP servers over HTTP. Point them at the same URL.
+## 4. Try it
 
-For Cursor, add the server to `.cursor/mcp.json` (project) or your global Cursor MCP settings:
+> What are my lights doing right now?
 
-```json
-{
-  "mcpServers": {
-    "hypercolor": {
-      "url": "http://127.0.0.1:9420/mcp"
-    }
-  }
-}
-```
+The assistant should answer with your own zones and effects. Now read [Agent workflows](@/agents/workflows.md) for what to ask next, and install the [skills](@/agents/skills.md): the tools say what is possible, and the skills say how to do it well.
 
-For Zed, add an HTTP MCP server entry to `settings.json` referencing the same `http://127.0.0.1:9420/mcp` URL. Consult your editor's current MCP documentation for the exact key names, since these evolve; the connection target is always the daemon's `/mcp` endpoint.
+## Agent on another computer
 
-## Connect a generic MCP client
-
-Any MCP client that can speak Streamable HTTP connects with just the URL. Two daemon settings matter for thinner clients:
-
-- If your client cannot consume SSE streams, set `json_response = true` in the `[mcp]` config so responses come back as single-shot JSON.
-- The default base path is `/mcp`. If you changed `base_path`, append your value to the daemon address instead.
-
-{% <callout type="info"> %}
-The server advertises three capabilities to every client on connect: tools, resources, and prompts. It also ships operating instructions that tell the agent to read `get_status` or the `hypercolor://state` resource first, browse the catalog with `list_effects` before applying visuals, look with `capture_canvas` after a change instead of assuming it looks right, and prefer structured arguments over guessing. A well-behaved client surfaces all three primitives automatically.
-{% </callout> %}
-
-## Authentication
-
-Local agents need no credentials. Loopback requests bypass auth entirely, so a client talking to `127.0.0.1:9420` connects with no key. This is why everything above works with a bare URL.
-
-A bearer token is only required when the daemon is reached from a **non-loopback** address. In that case the client must send:
-
-```text
-Authorization: Bearer <token>
-```
-
-Tokens come from two environment variables read by the daemon at startup:
-
-- `HYPERCOLOR_API_KEY`: the control tier, allowed to mutate state.
-- `HYPERCOLOR_READ_API_KEY`: the optional read-only tier.
-
-{% <callout type="warning"> %}
-The `?token=` query-string fallback is accepted only on the `/api/v1/ws` WebSocket route, never on `/mcp`. Remote MCP clients must use the `Authorization: Bearer` header. Reaching a non-loopback daemon also requires that the client's address pass the daemon's network-access policy, so an exposed rig needs both a valid key and an allowed origin.
-{% </callout> %}
-
-## Remote rigs
-
-If the agent and the daemon are on different machines, first locate the daemon. The CLI discovers Hypercolor daemons advertised over mDNS on the local network:
+The simplest way, and the safest, is an SSH tunnel. On the computer with the agent:
 
 ```bash
-hypercolor servers discover
+ssh -N -o ExitOnForwardFailure=yes -L 19420:127.0.0.1:9420 you@lighting-pc
 ```
 
-Point the MCP URL at the discovered host and port (`http://<host>:9420/mcp`), bind the daemon to a reachable interface via `listen_address`, set `HYPERCOLOR_API_KEY` on the daemon, and send the matching bearer token from the client. For the full security model, including remote-client allowlisting and the dual-key tiers, see [auth and security](@/api/auth-and-security.md).
+While it runs, `http://localhost:19420/mcp` on that computer is your Hypercolor, so register that address. The tunnel uses port 19420 because the agent's computer may run a Hypercolor of its own on 9420. It ends on the lighting computer itself, so nothing has to be opened to the network and no key is needed.
 
-## Troubleshooting
+Entering the other computer's address directly, such as `http://192.168.1.50:9420/mcp`, does not work. The MCP server answers only to the names `localhost`, `127.0.0.1`, and `::1`, and refuses others with `Forbidden: Host header is not allowed`, whatever key you send.
 
-| Symptom                                   | Likely cause                                                    | Fix                                                                                                                     |
-| ----------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `/mcp` returns 404                        | `mcp.enabled` is still `false`, or the daemon was not restarted | Set `enabled = true` under `[mcp]` and restart the daemon.                                                              |
-| Connection works but no tools appear      | Client connected to the wrong path                              | Confirm the URL ends in your `base_path` (default `/mcp`).                                                              |
-| 401 / 403 from a remote client            | Non-loopback request without a valid key or allowed origin      | Set `HYPERCOLOR_API_KEY` on the daemon and send `Authorization: Bearer <token>`; confirm the client address is allowed. |
-| Minimal HTTP client hangs on the response | Client cannot read the SSE stream                               | Set `json_response = true` in `[mcp]` for single-shot JSON.                                                             |
-| Claude Desktop cannot reach the URL       | Classic config only launches stdio servers                      | Bridge with `mcp-remote` as shown above.                                                                                |
+An agent with a terminal has another choice, because the [command line](@/agents/cli-scripting.md#another-computer) works across the network with a key.
 
-## Where to go next
+## When Hypercolor wants a key
 
-Once the server is connected, learn what it can do:
+Requests from the same computer, tunnels included, need no key even when you have set one. Through a proxy that forwards for other computers, send the control key from `HYPERCOLOR_API_KEY`:
 
-- **[Agents & MCP](@/agents/_index.md)**: The three-primitive model and how MCP and the CLI complement each other.
-- **[Tools reference](@/agents/tools-reference.md)**: All 27 tools with arguments, defaults, enums, and worked calls.
-- **[Resources reference](@/agents/resources-reference.md)**: The 6 `hypercolor://` resources and their payload shapes.
-- **[Prompt templates](@/agents/prompt-templates.md)**: The 4 shipped prompts and when each fits.
-- **[CLI scripting for agents](@/agents/cli-scripting.md)**: Drive the daemon from a shell when an agent cannot speak MCP.
+```bash
+claude mcp add --transport http hypercolor http://localhost:9420/mcp \
+  --header "Authorization: Bearer $HYPERCOLOR_API_KEY"
+
+codex mcp add hypercolor --url http://localhost:9420/mcp \
+  --bearer-token-env-var HYPERCOLOR_API_KEY
+```
+
+In Cursor, add `"headers": {"Authorization": "Bearer ${env:HYPERCOLOR_API_KEY}"}` beside the `url`. The proxy also has to pass `Host: localhost:9420` on to Hypercolor.
+
+A read-only key does not work with MCP, not even for reading. [Authentication and security](@/api/auth-and-security.md) explains the keys.
+
+## Something is wrong
+
+| You see | Why | What to do |
+|---|---|---|
+| The client reports `404` or `405`, or `curl` shows a web page | The server is off, or Hypercolor has not restarted since | [Turn it on](#1-turn-it-on), then restart |
+| `Forbidden: Host header is not allowed` | The client uses an address other than `localhost` or `127.0.0.1` | [Use a tunnel](#agent-on-another-computer) |
+| `401` or `403` with a key | A wrong key, or a read-only one | Use the control key |
+| Connected, but no tools | The client loaded its tools before Hypercolor was up | Start a new session, or reconnect the server in the client |
+| The client asks you to sign in | It assumes remote servers use OAuth | Hypercolor has no sign-in. Turn OAuth off for this server in the client |
+| The connection stopped after an update | Hypercolor restarted | Reconnect. Nothing is lost |
+
+The remaining `[mcp]` keys are described in the [MCP server reference](@/api/mcp.md#settings).

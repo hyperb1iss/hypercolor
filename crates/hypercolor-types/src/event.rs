@@ -500,12 +500,27 @@ impl FrameData {
 }
 
 /// Colors for a single device zone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ZoneColors {
     /// Stable zone identifier (e.g., `"wled_strip_1:zone_0"`).
     pub zone_id: String,
     /// RGB triplets, one per LED. Length matches the zone's LED count.
     pub colors: Vec<[u8; 3]>,
+}
+
+impl Clone for ZoneColors {
+    fn clone(&self) -> Self {
+        Self {
+            zone_id: self.zone_id.clone(),
+            colors: self.colors.clone(),
+        }
+    }
+
+    // Frame and sampler caches clone into the previous frame's slots.
+    fn clone_from(&mut self, source: &Self) {
+        self.zone_id.clone_from(&source.zone_id);
+        self.colors.clone_from(&source.colors);
+    }
 }
 
 // ── Spectrum Data Types ─────────────────────────────────────────────────

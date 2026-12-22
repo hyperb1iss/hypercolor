@@ -19,20 +19,21 @@ use super::frame_policy::{FrameExecution, FramePolicy, SkipDecision};
 use super::frame_reporting::{FrameCompletionReport, report_active_frame_completion};
 use super::frame_sampling::{LedSamplingOutcome, resolve_led_sampling};
 use super::frame_throttle::{
-    IdleGate, maybe_idle_throttle, maybe_sleep_throttle, static_zone_preview_frame,
+    IdleGate, maybe_idle_throttle, sleep_throttle, static_zone_preview_frame,
 };
 use super::output_gate::{GateDecision, ProducerSignature};
 use super::pipeline_runtime::PreparedCanvasResize;
 use super::pipeline_runtime::{
     FrameLoopState, OutputFrameSource, OutputReuseKey, PendingSamplingWork, PipelineRuntime,
-    PreparedLayoutActivation, RenderCaches, SceneSnapshotState, ScreenPlacementRevision,
+    PreparedLayoutActivation, PreviewLaneDemand, RenderCaches, ScenePreviewReadbacks,
+    SceneSnapshotState, ScreenPlacementRevision, needs_gpu_preview_advance,
 };
 use super::scene_snapshot::{
-    FrameSceneSnapshot, SceneTransitionSnapshot, apply_zone_layout_previews,
+    FrameSceneSnapshot, RenderLoopSnapshot, SceneTransitionSnapshot, apply_zone_layout_previews,
     build_frame_scene_snapshot, display_descriptors_for_zones, refresh_effect_scene_snapshot,
     scene_dependency_key, snapshot_display_zone_target_metadata,
 };
-use super::sparkleflinger::ComposedFrameSet;
+use super::sparkleflinger::{ComposedFrameSet, ScenePreviewLanes};
 use super::unassigned_output::{UnassignedOutputPlanner, unassigned_behavior_generation};
 use super::zone_previews::{
     ZonePreviewDemand, collect_gpu_zone_previews, stage_gpu_zone_previews,
@@ -335,7 +336,7 @@ pub(crate) async fn service_scene_transactions(
 pub(crate) async fn execute_frame(
     state: &RenderThreadState,
     runtime: &mut PipelineRuntime,
-    scheduled_start: Instant,
+    timing: RenderLoopSnapshot,
     skip_decision: SkipDecision,
 ) -> FrameExecution {
     let scene = &mut runtime.scene;
@@ -346,7 +347,7 @@ pub(crate) async fn execute_frame(
     let delta_secs = frame_tick.delta_secs;
     let frame_interval = frame_tick.frame_interval;
     let frame_interval_us = frame_tick.frame_interval_us;
-    let wake_late_us = micros_u32(frame_start.saturating_duration_since(scheduled_start));
+    let wake_late_us = micros_u32(frame_start.saturating_duration_since(timing.scheduled_start));
     let reused_inputs = matches!(
         skip_decision,
         SkipDecision::ReuseInputs | SkipDecision::ReuseCanvas
@@ -377,14 +378,8 @@ pub(crate) async fn execute_frame(
         state,
         &mut scene.snapshot_cache,
         &mut scene.render_state,
+        timing,
         delta_secs,
-    )
-    .await;
-    refresh_effect_scene_snapshot(
-        state,
-        &mut scene.snapshot_cache,
-        &scene.render_state,
-        &mut scene_snapshot,
     )
     .await;
     let output_power = scene_snapshot.output_power;
@@ -394,7 +389,7 @@ pub(crate) async fn execute_frame(
         state,
         render.sparkleflinger.screen_native_execution_target(),
     );
-    let mut screen_input_active = frame_loop.has_screen_input_demand();
+    let screen_input_active = frame_loop.has_screen_input_demand();
     scene_snapshot.effect_demand.screen_capture_active = screen_input_active;
     if !screen_input_active {
         let _ = render.screen_queue.clear_latest();
@@ -403,7 +398,7 @@ pub(crate) async fn execute_frame(
     let scene_snapshot_done_us = micros_u32(frame_start.elapsed());
     // Read before the frame that covers them is made: a screen that
     // arrives while it is made is a change the next poll still sees.
-    let mut placed_screens = screen_placement_revision(state, &scene_snapshot);
+    let placed_screens = screen_placement_revision(state, &scene_snapshot);
     if output_power.sleeping() {
         if !frame_loop.throttle.sleep_black_pushed(placed_screens) {
             retire_screens_for_off_output(state, &scene_snapshot, render, output_power);
@@ -421,15 +416,14 @@ pub(crate) async fn execute_frame(
             frame_loop
                 .throttle
                 .note_sleep_frame_published(placed_screens);
+            frame_loop.publication_cadence.retire_scene_previews();
             render.sparkleflinger.end_gpu_frame();
             let mut render_loop = state.render_loop.write().await;
-            return runtime
-                .frame_policy
-                .sleep_throttle_execution(&mut render_loop);
+            return FramePolicy::complete_sleep_frame(&mut render_loop);
         }
         let sleep_render_surfaces =
             render.render_surface_snapshot(state.published_canvas_receiver_count());
-        if let Some(frame) = maybe_sleep_throttle(
+        let frame = sleep_throttle(
             state,
             &mut runtime.frame_policy,
             &scene_snapshot,
@@ -441,38 +435,11 @@ pub(crate) async fn execute_frame(
             &mut frame_loop.publication_cadence,
             placed_screens,
         )
-        .await
-        {
-            render.sparkleflinger.end_gpu_frame();
-            return frame;
-        }
-    } else {
-        frame_loop.throttle.clear_sleep();
+        .await;
+        render.sparkleflinger.end_gpu_frame();
+        return frame;
     }
-
-    if refresh_effect_scene_snapshot(
-        state,
-        &mut scene.snapshot_cache,
-        &scene.render_state,
-        &mut scene_snapshot,
-    )
-    .await
-    {
-        placed_screens = screen_placement_revision(state, &scene_snapshot);
-        let refreshed_demand = scene_snapshot.effect_demand;
-        publish_input_demands(
-            frame_loop,
-            refreshed_demand,
-            state,
-            render.sparkleflinger.screen_native_execution_target(),
-        );
-        screen_input_active = frame_loop.has_screen_input_demand();
-    }
-    scene_snapshot.effect_demand.screen_capture_active = screen_input_active;
-    if !screen_input_active {
-        let _ = render.screen_queue.clear_latest();
-        render.sparkleflinger.release_native_screen_caches();
-    }
+    frame_loop.throttle.clear_sleep();
 
     let entering_idle = match maybe_idle_throttle(
         state,
@@ -494,7 +461,7 @@ pub(crate) async fn execute_frame(
     };
     // Only frames that render count toward preview cadence: sleep and idle
     // polls returned above.
-    let elapsed_us = scene_snapshot.elapsed_us;
+    let elapsed_us = super::micros_u64(scene_snapshot.presentation_time);
     // A stepped pipeline advances previews on the same clock as its effects.
     #[cfg(test)]
     let elapsed_us = frame_loop.clock.step_for_test.map_or(elapsed_us, |_| {
@@ -505,25 +472,55 @@ pub(crate) async fn execute_frame(
     frame_loop
         .publication_cadence
         .begin_render_frame(elapsed_us);
-    if entering_idle {
-        // The idle loop publishes nothing after this frame, so a preview the
-        // cadence skipped here would keep the last live picture for good.
+    // A transition still shows the scene it leaves.
+    let scene_live = scene_snapshot.effect_demand.effect_running
+        || scene_snapshot.effect_demand.screen_capture_active
+        || scene_snapshot.scene_runtime.active_transition.is_some();
+    let went_dark = frame_loop.publication_cadence.scene_went_dark(scene_live);
+    if went_dark || entering_idle {
+        // The loop can stop publishing once the scene is dark, so a preview
+        // the cadence skipped here would keep the last live picture for good.
         frame_loop.publication_cadence.make_scene_previews_due();
     }
-
+    if went_dark || (entering_idle && !scene_live) {
+        // So would an older one still being read back. While a fade to a dark
+        // scene runs, that one is the fade's own and still to be shown.
+        frame_loop.publication_cadence.retire_scene_previews();
+    }
     let input_start = Instant::now();
     let screen_plan_generation = frame_loop.inputs.observe_screen_plan(
         state,
         render.sparkleflinger.screen_native_execution_target(),
     );
+    let cadence = &mut frame_loop.publication_cadence;
+    if cadence.screen_preview_plan != screen_plan_generation {
+        // A GPU readback can land after capture was disabled and reopened.
+        // Never give that picture the replacement source's generation.
+        if state
+            .preview_runtime
+            .screen_plan_retired(cadence.screen_preview_plan)
+        {
+            cadence.retire_scene_previews();
+            cadence.make_scene_previews_due();
+        }
+        cadence.screen_preview_plan = screen_plan_generation;
+    }
+    if cadence.take_scene_previews_retired() {
+        render.sparkleflinger.discard_scene_preview();
+    }
     let inputs = frame_loop
         .inputs
         .inputs_for_frame(state, skip_decision, delta_secs);
     frame_loop
         .publication_cadence
         .observe_audio_publication(inputs.audio_was_published);
+    let registry_changed;
     inputs.lighting = {
         let registry = state.effect_registry.read().await;
+        registry_changed = scene_snapshot
+            .scene_runtime
+            .dependency_key(registry.generation())
+            != scene_snapshot.effect_dependency_key;
         Some(frame_loop.lighting_feed.lighting_for_frame(
             scene_snapshot.scene_runtime.active_scene_name.as_deref(),
             scene_snapshot.scene_runtime.resolved_zones.as_ref(),
@@ -561,24 +558,37 @@ pub(crate) async fn execute_frame(
     };
     let deferred_sample_done_at = Instant::now();
     let deferred_sample_us = micros_between(deferred_sample_start, deferred_sample_done_at);
+    let canvas_preview_demand = PreviewLaneDemand {
+        total_receivers: state.preview_canvas_receiver_count(),
+        tracked_receivers: state.preview_runtime.tracked_canvas_receiver_count(),
+        max_fps: state.preview_runtime.tracked_canvas_demand().max_fps,
+    };
     let canvas_preview_due = frame_loop.publication_cadence.canvas_preview_due(
-        state.preview_canvas_receiver_count(),
-        state.preview_runtime.tracked_canvas_receiver_count(),
-        state.preview_runtime.tracked_canvas_demand().max_fps,
+        canvas_preview_demand.total_receivers,
+        canvas_preview_demand.tracked_receivers,
+        canvas_preview_demand.max_fps,
     );
+    let (screen_receivers, screen_demand) = state.preview_runtime.shared_screen_canvas_demand();
+    let screen_canvas_preview_demand = PreviewLaneDemand {
+        total_receivers: state.event_bus.screen_canvas_receiver_count(),
+        tracked_receivers: screen_receivers,
+        max_fps: screen_demand.max_fps,
+    };
     let screen_canvas_preview_due = frame_loop.publication_cadence.screen_canvas_preview_due(
-        state.event_bus.screen_canvas_receiver_count(),
-        state.preview_runtime.screen_canvas_receiver_count(),
-        state.preview_runtime.screen_canvas_demand().max_fps,
+        screen_canvas_preview_demand.total_receivers,
+        screen_canvas_preview_demand.tracked_receivers,
+        screen_canvas_preview_demand.max_fps,
     );
-    let _ = refresh_effect_scene_snapshot(
-        state,
-        &mut scene.snapshot_cache,
-        &scene.render_state,
-        &mut scene_snapshot,
-    )
-    .await;
-    scene_snapshot.effect_demand.screen_capture_active = screen_input_active;
+    if registry_changed {
+        refresh_effect_scene_snapshot(
+            state,
+            &mut scene.snapshot_cache,
+            &scene.render_state,
+            &mut scene_snapshot,
+        )
+        .await;
+        scene_snapshot.effect_demand.screen_capture_active = screen_input_active;
+    }
     // Read once, before the scene pass: the pass composes a zone's picture
     // only on a frame its preview is due, and staging and collection below
     // agree with it and with publication's own cadence gate.
@@ -599,23 +609,31 @@ pub(crate) async fn execute_frame(
         scene_snapshot: &scene_snapshot,
         publish_canvas_preview: canvas_preview_due,
         publish_screen_canvas_preview: screen_canvas_preview_due,
+        scene_previews_in_flight: frame_loop.publication_cadence.scene_previews_in_flight(),
         skip_decision,
         inputs,
         frame_delta: frame_interval,
     })
     .await;
+    // Named before anything later in the frame can finish the readback. A dark
+    // scene's picture is known, so its preview waits for no readback.
+    let composed_previews = ScenePreviewLanes {
+        canvas: canvas_preview_due,
+        screen_canvas: screen_canvas_preview_due && !scene_snapshot.effect_demand.effect_running,
+    };
+    let previews_started = scene_live
+        && composed_previews.any()
+        && needs_gpu_preview_advance(&render_stage)
+        && render_stage.preview_requested
+        && render
+            .sparkleflinger
+            .assign_scene_preview(composed_previews);
     let render_us = render_stage.total_us;
     frame_loop
         .output_gate
         .note_scene_transition(render_stage.scene_transition_active);
 
-    let preview_advance_start = Instant::now();
-    {
-        let mut preview = render.preview_runtime();
-        preview.advance_gpu_preview(&mut render_stage);
-    }
     let sample_start = Instant::now();
-    let preview_advance_us = micros_between(preview_advance_start, sample_start);
     let LedSamplingOutcome {
         layout,
         gpu_zone_sampling,
@@ -650,8 +668,13 @@ pub(crate) async fn execute_frame(
     let sample_done_us = micros_between(frame_start, sample_done_at);
     let sample_us = micros_between(sample_start, sample_done_at);
     let sample_dispatch_us = render_stage.sampled_us;
-    // Staged behind the LED sampling dispatch so LED work leads the queue.
-    let zone_preview_stage_start = Instant::now();
+    // Staged behind the LED sampling dispatch so LED work chains onto the
+    // compositor's in-flight command encoder and leads the queue.
+    let preview_advance_start = Instant::now();
+    {
+        let mut preview = render.preview_runtime();
+        preview.advance_gpu_preview(&mut render_stage);
+    }
     stage_gpu_zone_previews(
         &mut render.sparkleflinger,
         &zone_preview_demand,
@@ -659,11 +682,14 @@ pub(crate) async fn execute_frame(
         &render_stage.class_frames,
         &render_stage.active_display_zone_ids,
     );
-    let preview_advance_us =
-        preview_advance_us.saturating_add(micros_u32(zone_preview_stage_start.elapsed()));
-    frame_loop
-        .lighting_feed
-        .observe_zones(render.output_artifacts.zones(), scene_snapshot.elapsed_ms);
+    let preview_advance_us = micros_u32(preview_advance_start.elapsed());
+    // Reuse leaves recycled scratch zones untouched. Only a fresh sample
+    // should advance the dominant-color refresh clock.
+    if !reuses_published_frame {
+        frame_loop
+            .lighting_feed
+            .observe_zones(render.output_artifacts.zones(), scene_snapshot.elapsed_ms);
+    }
     let push_start = Instant::now();
     let global_brightness = output_power.effective_brightness();
     let global_brightness_bits = global_brightness.to_bits();
@@ -683,11 +709,10 @@ pub(crate) async fn execute_frame(
             frame_loop
                 .throttle
                 .note_sleep_frame_published(placed_screens);
+            frame_loop.publication_cadence.retire_scene_previews();
             render.sparkleflinger.end_gpu_frame();
             let mut render_loop = state.render_loop.write().await;
-            return runtime
-                .frame_policy
-                .sleep_throttle_execution(&mut render_loop);
+            return FramePolicy::complete_sleep_frame(&mut render_loop);
         }
         // Touches resolve through the same layout-to-device bindings that
         // route LEDs; the next frame's effects read them.
@@ -734,7 +759,8 @@ pub(crate) async fn execute_frame(
             }
         };
         let device_brightness_generation = manager.output_brightness_generation();
-        let routing_signature = manager.routed_output_signature(unassigned_output_plan.layout());
+        let routing_signature =
+            manager.shared_routed_output_signature(unassigned_output_plan.layout());
         let output_reuse_key = OutputReuseKey::new(
             global_brightness_bits,
             device_brightness_generation,
@@ -812,6 +838,26 @@ pub(crate) async fn execute_frame(
         let mut preview = render.preview_runtime();
         preview.finalize_gpu_preview(&mut render_stage);
     }
+    if !scene_live && needs_gpu_preview_advance(&render_stage) {
+        render_stage.composed_frame.preview_surface = Some(render.output_artifacts.static_surface(
+            state.canvas_dims.width(),
+            state.canvas_dims.height(),
+            [0, 0, 0],
+        ));
+    }
+    frame_loop.publication_cadence.settle_scene_previews(
+        ScenePreviewReadbacks {
+            started: if previews_started {
+                composed_previews
+            } else {
+                ScenePreviewLanes::default()
+            },
+            landed: render.sparkleflinger.take_landed_scene_previews(),
+            in_flight: render.sparkleflinger.scene_previews_in_flight(),
+        },
+        canvas_preview_demand,
+        screen_canvas_preview_demand,
+    );
     let zone_preview_canvases =
         zone_preview_frames(&render_stage.zone_canvases, &render_stage.class_frames);
     let gpu_zone_previews = collect_gpu_zone_previews(
@@ -894,7 +940,10 @@ pub(crate) async fn execute_frame(
                 },
                 web_viewport_preview_surface: render_stage.web_viewport_preview,
                 effect_running: scene_snapshot.effect_demand.effect_running,
-                screen_capture_active: scene_snapshot.effect_demand.screen_capture_active,
+                // A capture request without a latched source composes black
+                // for the lights. It isn't a picture of the desktop.
+                screen_capture_active: scene_snapshot.effect_demand.screen_capture_active
+                    && render.screen_queue.has_latest(),
             },
             scene_id: scene_snapshot.scene_runtime.active_scene_id,
             display_zone_frames: &render_stage.display_zone_frames,
@@ -949,10 +998,9 @@ pub(crate) async fn execute_frame(
         frame_loop
             .throttle
             .note_sleep_frame_published(placed_screens);
+        frame_loop.publication_cadence.retire_scene_previews();
         let mut render_loop = state.render_loop.write().await;
-        return runtime
-            .frame_policy
-            .sleep_throttle_execution(&mut render_loop);
+        return FramePolicy::complete_sleep_frame(&mut render_loop);
     }
     let publish_us = publish_stats.elapsed_us;
     let publish_done_at = Instant::now();
@@ -1106,6 +1154,7 @@ async fn gate_output_demand(
     }
 
     frame_loop.output_gate.enter_park();
+    frame_loop.publication_cadence.retire_scene_previews();
     frame_loop.clear_input_demands();
     let _ = render.screen_queue.clear_latest();
     render.sparkleflinger.release_native_screen_caches();
@@ -1354,6 +1403,7 @@ mod tests {
         RenderStageStats {
             composed_frame,
             preview_requested,
+            awaits_earlier_preview: false,
             web_viewport_preview: None,
             producer_full_frame_copy: crate::performance::FullFrameCopyMetrics::default(),
             zone_composition_skips: 0,

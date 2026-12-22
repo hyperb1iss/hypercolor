@@ -1,180 +1,144 @@
 +++
 title = "Layers"
-description = "The per-zone layer stack: add effect, face, and media layers, 11 blend modes, opacity, transform and color, reorder, and the health pill."
+description = "Stack effects, faces, and media on a zone: add layers, limit one to chosen outputs, blend and adjust them, and set up what each screen shows."
 weight = 60
 template = "page.html"
 +++
 
-Layers are how a single zone shows more than one thing at once. Each zone owns a stack of layers, and the engine composites them bottom-to-top into the finished image that drives that zone's LEDs or screen. A pulsing effect on the bottom, a logo clip blended over it, a color wash on top: that is a layer stack.
+Layers let a zone show more than one thing at once. They stack from bottom to top: a slow gradient at the bottom, your logo over it, a flash on the beat over that. The result is what your lights and screens show.
 
-You edit the stack in the **Layer Stack** panel. It opens from the Stage by clicking the now-playing chip, which slides the composition panel over the canvas. The panel always edits the stack of the tab you have open.
+A zone's layers belong to the scene it is showing, so switching scenes swaps the stack.
 
-{{< img path="img/ui/studio.webp" alt="The Studio composition panel open over the Stage, showing the open zone's layer stack" />}}
+## Open the panel
 
-This page covers adding layers, the 11 blend modes, opacity, the transform and color adjustments, reordering, the runtime health pill, and sending one face layer to every screen at once.
+Click the now-playing chip at the left of the Stage header. The panel names the zone, and lists its layers with the **Top** one first.
 
-{% <callout type="info"> %}
-A **zone** is a partition of your rig and a **scene** is what your zones show. A layer stack is one zone's, in one scene. Opening another zone's tab swaps which stack you are editing. See [Zones](@/studio/zones.md) for the zone model.
-{% </callout> %}
+{{< img path="img/ui/studio-layers.webp" alt="The Layers panel docked beside the Stage, with one layer's blend mode, opacity, and effect controls" />}}
 
-## The layer stack at a glance
-
-The panel header names the zone or screen you are editing. Below it sits the **Add layer** button, and under that the stack itself, listed from **Top** to **Bottom**.
-
-The list is drawn in reverse of how layers are authored: layers are stored bottom-to-top (the bottom layer renders first, everything else composites over it), but the panel shows the top layer first so it reads like a stack of cards from above. The **Top** and **Bottom** markers only appear once you have more than one layer; with a single layer there is no order to convey.
-
-Each layer is a card. From top to bottom a card carries:
-
-- The source icon, the layer title, and the runtime health pill.
-- The source kind in small caps: **Effect**, **Media**, **Screen capture**, **Web page**, or **Color**.
-- Reorder arrows (only in a multi-layer stack) and a delete button.
-- The **blend mode** dropdown.
-- An **Opacity** slider.
-- The source's own controls: an effect's live parameters, or a media clip's playback.
-- A collapsed **Transform & Color** disclosure.
+Each layer has its icon and name, what kind of layer it is, what it applies to, its blend mode and **Opacity**, and then the controls of the effect or media it plays.
 
 ## Adding a layer
 
-Click **Add layer** to open the picker. It has two tabs, **Effect** and **Media**. A new layer lands on the open tab's zone or screen.
+Click **Add layer**, then pick from the **Effect** tab or the **Media** tab. Both have a search field. The new layer goes on top.
 
-{{< img path="img/ui/effects.webp" alt="The Effects page catalog, the same effects the Effect tab lists" />}}
+A new effect layer starts with the settings you last used for that effect. Added over other layers, it starts on the **Screen** blend mode, so it lights up what is there instead of hiding it. A first layer, and every media layer, starts on **Alpha**.
 
-### Effect and face layers
-
-The **Effect** tab lists every runnable effect from the catalog. Search filters by name or category. Picking one adds it as a layer named after the effect.
-
-When you add a layer to a screen, the tab reads **Face** and puts the faces first: clocks, gauges, and the other effects made for a panel, with the rest still available below. Either way you are adding an effect layer; "Face" is the same picker pointed at a screen. Browse the full set on the [effect catalog](@/effects/catalog.md).
+To put an effect on a zone in place of what it is playing, pick it from the Effects page instead. See [Effects and controls](@/studio/effects-and-controls.md).
 
 ### Media layers
 
-The **Media** tab shows your uploaded assets as a grid. Search filters by filename or MIME type. Click a tile and it is added immediately as a media layer, with no separate confirm step. If the grid is empty, upload from the Media library first; the picker refreshes its asset list every time you open it, so a file you just uploaded shows up without reloading the page.
+The **Media** tab lists the files in your Media library. Upload there first.
 
-{% <callout type="tip"> %}
-A new **Effect** layer added onto a non-empty stack defaults to the **Screen** blend mode, so it lights up over what is already there instead of hiding it. The very first layer, and every media layer, starts on **Alpha**.
-{% </callout> %}
+{{< img path="img/ui/ui-media.webp" alt="The Media page: a grid of uploaded pictures, filters by type, and the details of the selected file" />}}
+
+Pictures, GIF, APNG, and animated WebP work everywhere. Video depends on your system:
+
+| Platform | What plays |
+| --- | --- |
+| Windows | MP4 (H.264). HEVC, AV1, and WebM play with the matching extension from the Microsoft Store. |
+| macOS | MP4 (H.264 and HEVC). WebM is not supported. |
+| Linux | MP4 and WebM, once `ffmpeg` is installed. |
+
+On Linux, install `ffmpeg` from your package manager and restart Hypercolor. Until then a video layer is marked **Failed**, and pointing at the mark says what is missing. Video larger than 1,920 pixels on a side is scaled down.
+
+## Choosing what a layer applies to
+
+A layer covers the whole zone unless you say otherwise. To limit it, click the target under the layer's name, which reads **Whole zone** at first. Tick the outputs you want in the list, or choose **Pick on canvas** and click their boxes. Click **Done** to finish.
+
+You can also start from the outputs:
+
+- Select boxes on the canvas and click **+ Layer** in the bar underneath. The new layer plays on those alone.
+- Choose **Add layer to this device** from a card's **⋯** menu, or right-click one of its channels and add a layer there.
+
+With outputs selected, the panel dims the layers that do not reach them, so you can see what is playing where. Click **All** to stop comparing.
+
+When you move outputs to another zone, a layer follows if everything it applies to moves together. If only some of them move, the layer stays behind with the rest. A layer whose outputs have all gone is marked **Not in this zone** and draws nothing until you give it other outputs or remove it.
 
 ## Blend modes
 
-The blend mode decides how a layer combines with everything beneath it. Pick it from the dropdown on each layer card. There are 11 modes:
+The blend mode decides how a layer combines with what is under it.
 
 | Mode | What it does |
 | --- | --- |
-| **Alpha** | Standard transparency. The layer's own alpha decides how much shows through. The default for a base or media layer. |
-| **Replace** | Overwrites the layers below outright, ignoring transparency. |
-| **Add** | Sums colors with what is below. Brightens, never darkens. Great for glows and sparks. |
-| **Screen** | Inverse-multiply lightening. Softer than Add, never blows past white. The default for stacked effect layers. |
-| **Multiply** | Multiplies colors, which darkens. Useful for masks and shadowing. |
-| **Overlay** | Multiply in the dark regions, screen in the bright ones. Boosts contrast. |
-| **Soft Light** | A gentler Overlay. Subtle contrast and tinting. |
-| **Color Dodge** | Brightens the lower layers based on the upper layer. Intense highlights. |
-| **Difference** | Absolute difference of the two layers. Produces inverted, high-energy color. |
-| **Tint** | Pushes the lower layers toward the upper layer's hue. |
-| **Luma Reveal** | Uses the upper layer's brightness as a mask to reveal the layers below. |
+| **Alpha** | Covers what is below, except where the layer is transparent. |
+| **Replace** | Covers what is below completely, ignoring transparency. |
+| **Add** | Adds its colors to what is below. Good for glows and sparks. |
+| **Screen** | Lightens, more softly than Add. |
+| **Multiply** | Darkens. Useful for masks and shadows. |
+| **Overlay** | Darkens dark areas and lightens bright ones, for more contrast. |
+| **Soft Light** | A gentler Overlay. |
+| **Color Dodge** | Brightens what is below into intense highlights. |
+| **Difference** | Shows how far apart the two layers are. Inverted, high-energy color. |
+| **Tint** | Pushes what is below toward the layer's color. |
+| **Luma Reveal** | Shows what is below only where the layer is bright. |
 
-The dropdown's wire tokens, if you ever inspect the API, are the snake-case forms: `alpha`, `replace`, `add`, `screen`, `multiply`, `overlay`, `soft_light`, `color_dodge`, `difference`, `tint`, `luma_reveal`.
+**Opacity** sets how strongly the layer counts, whatever its mode.
 
-## Opacity
+## Adjusting a layer
 
-The **Opacity** slider sets how strongly the whole layer contributes, from 0 to 100 percent, independent of its blend mode. Drag it down to fade a layer back into the mix or pull it to full strength. The percentage readout updates live as you drag.
+Open **Transform & Color** to change how the layer's picture sits and looks:
 
-## Transform & color
+- **Fit** chooses how the picture fills the canvas. **Cover** fills it and crops the overflow, **Contain** shows all of it and leaves gaps, **Stretch** distorts it to fit, **Tile** repeats it, and **Mirror** repeats it flipped.
+- **Brightness** and **Saturation** go from 0 to 4, where 1 is unchanged.
+- **Tint** goes from 0 to 1 and sets how strongly a color is washed over the layer.
+- **Scale X** and **Scale Y** stretch or shrink it from 0.1 to 4 times.
 
-Expand the **Transform & Color** disclosure on a layer card to reshape and recolor its content before it composites. These adjustments are most meaningful for media and screen-capture layers, where the source has real geometry, but they apply to any layer.
+**Reset** appears once you change something and puts all of them back.
 
-**Fit** controls how the source fills the zone canvas:
+{% <callout type="tip" title="Every slider works the same way"> %}
+Click the number to type a value. The arrow keys change it one step, and `Shift` with an arrow takes ten. Double-click the slider, or use the reset button that appears beside it, to go back to the default.
+{% </callout> %}
 
-| Fit | Behavior |
+## Order and removal
+
+With more than one layer, use the arrows on a layer to move it up or down the stack. The trash button removes it. Both can be undone with `Ctrl+Z`; changes to blend, opacity, and the adjustments cannot, so set those back by hand.
+
+## When a layer is in trouble
+
+A layer that is playing carries no mark. Otherwise you see one of these, and pointing at it says more:
+
+| Mark | What it means |
 | --- | --- |
-| **Cover** | Scale to fill the canvas, cropping overflow. The default. |
-| **Contain** | Scale to fit entirely inside, letterboxing the gaps. |
-| **Stretch** | Distort to fill exactly, ignoring aspect ratio. |
-| **Tile** | Repeat the source across the canvas. |
-| **Mirror** | Repeat with alternating reflection. |
+| **Loading** | It is still starting. |
+| **Stalled** | It stopped producing pictures. |
+| **Missing** | Its media file is gone from the library. |
+| **Failed** | It hit an error. |
 
-The remaining sliders fine-tune the layer:
-
-- **Brightness**: 0 to 4x, default 1.0. Below 1 dims, above 1 boosts.
-- **Saturation**: 0 to 4x, default 1.0. 0 is grayscale, above 1 is more vivid.
-- **Tint**: 0 to 1. How strongly a color tint is applied to the layer.
-- **Scale X / Scale Y**: 0.1 to 4x each, default 1.0. Stretch or shrink the source along one axis.
-
-Every adjustment saves the moment you release the slider, guarded so a write never clobbers a change made elsewhere (see [optimistic concurrency](#how-edits-are-saved) below).
-
-## Reordering and removing
-
-In a stack of more than one layer, each card shows **up** and **down** arrows. The up arrow moves a layer toward the top of the visual stack (later in compositing); the down arrow moves it toward the bottom. The arrow disables itself at the ends of the stack. A single-layer stack hides the arrows entirely, since there is nowhere to move.
-
-The **trash** button removes a layer for good and pops a confirmation toast.
-
-## The health pill
-
-Each layer carries a small status pill next to its title that flags runtime trouble. The pill is silent when a layer is healthy; it only appears when something needs attention. Health streams in live over the WebSocket, independent of the stack you are editing.
-
-| Pill | Meaning |
-| --- | --- |
-| *(none)* | The layer is **Active** and rendering normally. |
-| **Loading** | The layer is still spinning up. |
-| **Stalled** | The layer's producer has stalled and stopped delivering frames. |
-| **Missing** | The layer's asset cannot be found (a deleted or moved media file). |
-| **Failed** | The layer hit an error; hover the pill for the reason. |
-
-If a layer is **Missing** or **Failed**, the Stage also raises a surface-level degraded banner so you notice without opening the stack.
+A **Missing** or **Failed** layer also puts a **Degraded** banner on the Stage and a warning triangle on the zone's tab.
 
 ## A screen's layers
 
-Select a screen's box on the canvas, or click its card, and open **Face settings**. The panel turns to that screen and shows two groups.
+The LCD on a cooler or keyboard is an output with a box on the canvas, among the lights. What it shows is its **face**: a layer of the zone that applies to that screen alone. The zone's own picture shows behind the box, wherever the face lets it through.
 
-**On this screen** lists the screen's own layers, top first. A face leads its row with its own settings, so the thing you came to change is the first thing you see. How the layer blends sits under them in a section that starts closed and says what it holds, such as "Blend with what is behind" and the current blend. A screen can have more than one layer: a clock over a photo, for example.
+{{< img path="img/ui/ui-displays.webp" alt="Studio with a pump screen selected on the canvas and the settings of its face open in the panel underneath" />}}
 
-**Behind it, from Main** lists the zone's layers that reach the screen from behind its box. They are shown for reference; click one to open it in the zone's own list.
+Select the screen, on the canvas or by its card, and click **Face settings** in the Stage header. If the screen shows nothing, the button reads **+ Face** and lets you pick one. The **Face** tab lists clocks, gauges, and other faces first, with your effects after them.
 
-With no screen selected, the zone's list leads with **On screens**: one line per face, naming the screens it is on. Click a line to select those screens.
+The panel then shows two lists:
+
+- **On this screen** holds the screen's own layers. A face's settings come first in its row: a clock's hour format, or a gauge's sensor. A screen can have several layers, such as a clock over a photo.
+- **Behind it, from Main** (or whichever zone it is in) holds the zone's layers that show through. Click one to edit it with the rest of the zone.
+
+How the face mixes with what is behind it is in a section that starts closed, **Blend with what is behind**. Its **Looks** are ready-made combinations you can apply with one click.
+
+With no screen selected, the zone's panel lists its faces under **On screens**. Click one to select the screens it is on.
 
 ### One face on several screens
 
-Shift-click several screens and add a face, and they share it as one layer. It is one row, its target chip names the screens ("TL LCD 1 and TL LCD 2", then "3 screens"), and a change to its settings reaches all of them. Click the chip to add or remove screens, from a checklist or by picking boxes on the canvas. Removing the row with only some of its screens selected takes just those screens out of it.
+`Shift`-click several screens and add a face, and they share it: one layer, one set of settings. Click its target to add or remove screens. If you remove it with only some of its screens selected, only those lose it.
 
-### Sending a face to every screen
+When your rig has more screens than you selected, the picker also offers **All screens**. That puts the face on every screen a zone has placed, and tells you which it will skip: screens in no zone, and screens showing a [locked scene](@/studio/scenes.md#locked-scenes).
 
-When the scene has screens beyond the ones you selected, the picker grows an **Add to** row with two choices:
+Lights have no such choice. To give several parts of your rig one look, keep them in one zone.
 
-- The screens you selected. The default.
-- **All screens**: every screen a zone has placed gets the layer. The picker says how many that is before you pick, and names any screen that is in no zone and will be skipped.
+### The same face in every scene
 
-Either way the add is one step in Studio's undo history.
-
-LED zones have no such choice. Each zone is its own canvas, and the same effect added to several zones would run as separate, unsynchronized copies. To give several parts of your rig one look, put them in one zone.
-
-### Copying a face to every scene
-
-A face you add in Studio belongs to the scene you added it in. The copy button on a face's row puts the same face on the same screens in every other scene that places them, after telling you how many scenes that is. Each copy is its own afterwards: change the clock in one scene and the others keep theirs.
+A face belongs to the scene you add it in. To have it everywhere, use the **Copy to every scene** button on its row. It replaces what those screens show in your other scenes, skips locked ones, and tells you how many it will change before it does. Each copy is separate afterwards, and this cannot be undone with `Ctrl+Z`.
 
 ### A face saved with the screen
 
-A screen can also carry a face saved with the screen itself instead of in a scene. It shows in every scene that gives that screen nothing of its own. Studio marks its row **Saved with this screen** and says beside its settings that a change applies in every scene using it. **Use in this scene** makes the current scene its own copy as a layer. **Remove** takes the saved face away from every scene, and asks first.
-
-Select several screens that show the same saved face with the same settings and the row stands for all of them. If their saved faces or settings differ, one line says so and points you at a single screen.
+A screen can also have a face of its own, outside any scene. It shows whenever the scene gives the screen nothing, and is marked **Saved with this screen**. Changing its settings changes it in every scene that shows it. **Use in this scene** makes the current scene its own copy. **Remove** takes the saved face away everywhere; it asks first, and it cannot be undone.
 
 ### A screen that is not on the canvas
 
-A screen in **Unassigned** has no box, but it still has layers and still shows them, with nothing behind. Click its card to open them. Everything above works the same, except that there is no "Behind it" group. **Place on canvas** adds the screen to the open zone and brings its face along.
-
-## How edits are saved
-
-Every structural stack change sends the live scene document's current
-`revision` as an `If-Match` precondition. If another client changes the scene
-first, the write is rejected as stale rather than silently overwriting their
-work. The panel reloads the document and asks you to reapply the change.
-Control-value patches are unguarded and apply in commit order against the real
-layer id.
-
-This is the same one-revision concurrency model the rest of Studio uses. For
-the developer-level detail on `SceneDocument.revision`, `If-Match`, and the
-stale-outcome flow, see [Zone API and concurrency](@/studio/zone-api-and-concurrency.md).
-
-## Where to go next
-
-- [Effects and controls](@/studio/effects-and-controls.md): the live effect-control panel that lives inside an effect layer.
-- [Zones](@/studio/zones.md): creating and managing the zones each stack belongs to.
-- [Layouts](@/studio/layouts.md): the spatial canvas that maps a zone's composite onto real devices.
-- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): building a second zone and composing across both.
+A screen in **Unassigned** still has layers and still shows them, with nothing behind. Click its card to edit them. **Place on canvas** adds the screen to the open zone and brings its face along.

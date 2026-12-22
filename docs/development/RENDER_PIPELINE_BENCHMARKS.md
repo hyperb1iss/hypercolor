@@ -37,11 +37,10 @@ warning budgets for the render-pipeline hot paths. By default the gate is
 informational so local hardware can establish baselines without blocking work.
 Use `just bench-gate --strict` when a branch should fail on over-budget samples.
 
-The gate covers six benchmark ids. Five come from `bench-daemon`
-(`daemon_sparkleflinger` and `daemon_publish_handoff`), and the sixth,
-`core_canvas_handoff/canvas_frame_from_owned_shared`, comes from `bench-core`.
-Run both suites, or `just bench`, before reading the gate as complete; the gate
-silently skips ids with no Criterion output.
+The gated benchmark ids and their budgets are the `GATES` list in
+`scripts/graphics-benchmark-gate.sh`. They come from both `bench-daemon` and
+`bench-core`, and the gate silently skips ids with no Criterion output, so run
+both suites, or `just bench`, before you read it as complete.
 
 ## Whole-Daemon A/B
 
@@ -54,6 +53,18 @@ scripts/rig-ab/ab.sh target/rig-ab/run1 8 40 \
   head=target/preview/hypercolor-daemon
 scripts/rig-ab/report.py target/rig-ab/run1 base head
 ```
+
+It needs Linux with `unshare`, `ip`, and python3 with the `websockets` package.
+Build both daemons without Servo, on the preview profile:
+
+```bash
+./scripts/cargo-cache-build.sh cargo build -p hypercolor-daemon \
+  --bin hypercolor-daemon --profile preview \
+  --no-default-features --features builtin-drivers,wgpu
+```
+
+The optional third part of a label is the e2e config from the checkout that built
+the binary, because that file has to name every driver the build knows.
 
 Each pair starts one daemon per label at the same moment, each in its own
 network namespace with private state, and samples every rendered frame of both
@@ -78,7 +89,7 @@ encoded frame under a still effect, to compare two builds byte for byte.
 `daemon_sparkleflinger` covers the compositor decision surface:
 
 - `single_replace_bypass` measures the zero-composition handoff path.
-- `alpha_two_layer_compose` measures the normal legacy 320 by 200 transition shape.
+- `alpha_two_layer_compose` measures the same blend on a 320 by 200 canvas.
 - `alpha_two_layer_compose_640x480` measures preview-resolution CPU composition.
 - `alpha_two_layer_compose_640x480_fresh` defeats CPU replay caching.
 - `multi_blend_alpha_add_screen_640x480` measures representative face composition with alpha, additive glow, and screen overlay layers.
@@ -93,15 +104,37 @@ encoded frame under a still effect, to compare two builds byte for byte.
 
 ## Decision Rule
 
-Keep CPU as the default compositor unless GPU improves one of these on the same
-machine and same scene:
+The default compositor mode is `auto`: the GPU when the daemon finds a usable
+adapter, the CPU otherwise. A change to a GPU path has to improve one of these on
+the same machine and scene, and leave the others no worse:
 
-- End-to-end p95 or p99 frame latency is meaningfully lower.
-- GPU sampling removes enough CPU sampling cost to offset dispatch and readback.
-- Preview scaling moves off the render thread without increasing frame age.
-- No-readback GPU paths are fast enough to justify routing display-only faces through GPU.
-- Copy-sensitive handoff paths stay within the `bench-gate` warning budgets.
+- End-to-end p95 or p99 frame latency.
+- CPU sampling cost, by more than dispatch and readback add.
+- Preview scaling off the render thread, without increasing frame age.
+- No-readback paths, for faces that only feed a display.
+- Copy-sensitive handoff paths, which stay within the `bench-gate` budgets.
 
-If GPU only wins no-readback microbenches but loses end-to-end readback or LED
-sampling, keep it explicit and report the fallback reason through status and
-metrics.
+A win in a no-readback microbenchmark that loses end-to-end readback or LED
+sampling is not a win. When the GPU cannot be used, the daemon reports the
+fallback reason in status and metrics; keep that reason accurate.
+
+## Multi-zone submissions
+
+Run the fixture alone on a machine with a GPU. Transfer counters span every
+compositor in the test process.
+
+```bash
+./scripts/cargo-cache-build.sh cargo test -p hypercolor-daemon \
+  --no-default-features --features wgpu,persistence-test-hooks --lib \
+  measured_multi_zone_submissions -- --ignored --nocapture --test-threads=1
+```
+
+The fixture uploads six layers per frame across two LED zones and one LCD
+face. After 12 warmup frames it measures 120 frames. Check the number of
+scene previews, zone previews and LED bytes alongside queue submissions.
+The total includes the end-of-frame fence. The render subtotal stops before
+zone previews and LED sampling.
+
+The fixture waits for the GPU after every frame. Its wall times include
+painting the source canvases, uploading them and waiting for completion.
+Use the whole-daemon run above for frame pacing and physical display output.

@@ -2,7 +2,7 @@
 
 Scaffolder for [Hypercolor](https://github.com/hyperb1iss/hypercolor) effect workspaces.
 
-One command gives you a ready-to-run Bun workspace with `hypercolor` wired up, a starter effect, and the full authoring loop for build, validate, and install.
+One command gives you a Bun workspace with the [`hypercolor`](https://www.npmjs.com/package/hypercolor) SDK installed, a starter effect, and scripts to build, validate, and install it.
 
 ## Quick start
 
@@ -10,8 +10,10 @@ One command gives you a ready-to-run Bun workspace with `hypercolor` wired up, a
 bun create hypercolor my-effects --template canvas
 ```
 
-The scaffolder prompts you for any omitted template or first-effect option. For
-audio-reactive starter boilerplate:
+If you leave out the workspace name or `--template`, the scaffolder asks for them,
+along with the first effect's name and whether it should react to audio. With both
+on the command line it runs without prompts, and the first effect is called
+`my-effect` unless you pass `--first`:
 
 ```bash
 bun create hypercolor my-effects --template canvas --first aurora --audio
@@ -21,7 +23,8 @@ Then:
 
 ```bash
 cd my-effects
-bun run build
+bun run build          # write dist/aurora.html
+bun run ship:daemon    # upload it to a running Hypercolor
 ```
 
 To develop against a local Hypercolor engine checkout instead of the published
@@ -38,8 +41,12 @@ bun create hypercolor my-effects --template canvas \
 | -------- | ----------------------------------------------- |
 | `canvas` | TypeScript effect with a Canvas2D draw function |
 | `shader` | TypeScript effect with a GLSL fragment shader   |
-| `face`   | A device-face layout for sensor dashboards      |
-| `html`   | A raw LightScript HTML effect, no TypeScript    |
+| `face`   | A full-screen face for an LCD display           |
+| `html`   | A single HTML file, no TypeScript or build step |
+
+`--audio` starts from a version of the template that reacts to sound. The `html`
+template ignores it. With `face`, also add `audio: true` to the options in the
+generated `main.ts`, or the face gets no sound.
 
 ## Options
 
@@ -60,9 +67,11 @@ create-hypercolor-effect [name] [options]
 
 ## Adding more effects
 
-Once a workspace exists, scaffold additional effects with the workspace CLI:
+Once a workspace exists, the `hypercolor` CLI inside it can scaffold more effects. It
+borrows its templates from this package, so add it to the workspace once:
 
 ```bash
+bun add -d create-hypercolor
 bunx hypercolor add ember --template canvas
 bunx hypercolor add skyline --template shader --audio
 bunx hypercolor add flicker --template html

@@ -10,7 +10,7 @@ use hypercolor_types::viewport::FitMode;
 
 use super::{
     CompositionAdjust, CompositionLayer, CompositionMode, CompositionPlan, CompositionTransform,
-    PreviewSurfaceRequest, SparkleFlinger,
+    PreviewSurfaceRequest, SparkleFlinger, layer_draws_for_test,
 };
 #[cfg(feature = "wgpu")]
 use super::{gpu_frame_without_cpu_fallback, new_preview_surface_pool, scaled_readback};
@@ -414,6 +414,7 @@ fn sparkleflinger_preview_only_frame_reuses_full_size_surface() {
             width: 2,
             height: 2,
         }),
+        false,
     );
 
     let preview_surface = composed
@@ -444,6 +445,7 @@ fn sparkleflinger_preview_only_frame_scales_surface_preview() {
             width: 1,
             height: 1,
         }),
+        false,
     );
 
     let preview_surface = composed
@@ -464,21 +466,21 @@ fn sparkleflinger_scaled_preview_reuses_surface_pool_after_warmup() {
     });
 
     let first = sparkleflinger
-        .preview_only_frame(ProducerFrame::Surface(source.clone()), request)
+        .preview_only_frame(ProducerFrame::Surface(source.clone()), request, false)
         .preview_surface
         .expect("first scaled preview should publish")
         .rgba_bytes()
         .as_ptr()
         .addr();
     let second = sparkleflinger
-        .preview_only_frame(ProducerFrame::Surface(source.clone()), request)
+        .preview_only_frame(ProducerFrame::Surface(source.clone()), request, false)
         .preview_surface
         .expect("second scaled preview should publish")
         .rgba_bytes()
         .as_ptr()
         .addr();
     let third = sparkleflinger
-        .preview_only_frame(ProducerFrame::Surface(source), request)
+        .preview_only_frame(ProducerFrame::Surface(source), request, false)
         .preview_surface
         .expect("third scaled preview should publish")
         .rgba_bytes()
@@ -785,6 +787,51 @@ fn sparkleflinger_extended_blend_modes_use_linear_blend_math() {
 }
 
 #[test]
+fn clipped_replace_blends_only_inside_the_rotated_frame() {
+    use hypercolor_core::spatial::{LayerFrame, LayerPlacement};
+
+    let size = (17, 11);
+    let frame = LayerFrame {
+        center: NormalizedPosition::new(0.35, 0.6),
+        extent: NormalizedPosition::new(0.45, 0.4),
+        rotation: 0.4,
+    };
+    let mut placement = LayerPlacement::window(&frame, (2, 2), size).expect("placement");
+    placement.source_crop[2] = 0.7;
+    let base = Rgba::new(25, 80, 201, 255);
+    let layer = Rgba::new(232, 71, 53, 0);
+    let mut canvas = Canvas::new(size.0, size.1);
+    canvas.fill(base);
+    let output = SparkleFlinger::cpu()
+        .compose(CompositionPlan::with_layers(
+            size.0,
+            size.1,
+            vec![
+                CompositionLayer::replace_canvas(canvas),
+                CompositionLayer::replace_canvas(solid_canvas(layer)).with_placement(placement),
+            ],
+        ))
+        .sampling_canvas
+        .expect("composition");
+    let mut seen = [false; 3];
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let point = [x as f32 + 0.5, y as f32 + 0.5];
+            let (index, expected) = if !placement.covers(point) {
+                (0, base)
+            } else if placement.source_texel(point).is_some() {
+                (1, Rgba::new(layer.r, layer.g, layer.b, 255))
+            } else {
+                (2, Rgba::BLACK)
+            };
+            seen[index] = true;
+            assert_eq!(output.get_pixel(x, y), expected, "at ({x},{y})");
+        }
+    }
+    assert_eq!(seen, [true; 3]);
+}
+
+#[test]
 fn sparkleflinger_transform_fit_modes_sample_expected_pixels() {
     let red = Rgba::new(255, 0, 0, 255);
     let green = Rgba::new(0, 255, 0, 255);
@@ -813,6 +860,117 @@ fn sparkleflinger_transform_fit_modes_sample_expected_pixels() {
     assert_eq!(contain.get_pixel(0, 1), red);
     assert_eq!(contain.get_pixel(3, 2), green);
     assert_eq!(contain.get_pixel(0, 3), Rgba::TRANSPARENT);
+}
+
+/// Compose `source` stretched or tiled across a 4x1 canvas, with the replay
+/// cache off as it is for zone compositions.
+fn compose_drawn_layer(
+    sparkleflinger: &mut SparkleFlinger,
+    source: &Canvas,
+    fit: FitMode,
+) -> Canvas {
+    sparkleflinger
+        .compose(
+            CompositionPlan::single(
+                4,
+                1,
+                CompositionLayer::replace(ProducerFrame::Canvas(source.clone())).with_transform(
+                    CompositionTransform {
+                        anchor: NormalizedPosition::new(0.5, 0.5),
+                        scale: [1.0, 1.0],
+                        rotation: 0.0,
+                        fit,
+                    },
+                ),
+            )
+            .with_cpu_replay_cacheable(false),
+        )
+        .sampling_canvas
+        .expect("a drawn layer should materialize a canvas")
+}
+
+#[test]
+fn cpu_compositor_draws_a_held_layer_again_only_when_its_drawing_changes() {
+    let red = Rgba::new(255, 0, 0, 255);
+    let green = Rgba::new(0, 255, 0, 255);
+    let blue = Rgba::new(0, 0, 255, 255);
+    let held = row_canvas(&[red, green]);
+    let mut sparkleflinger = SparkleFlinger::cpu();
+    let start = layer_draws_for_test();
+    let draws = || layer_draws_for_test() - start;
+
+    let stretched = compose_drawn_layer(&mut sparkleflinger, &held, FitMode::Stretch);
+    let again = compose_drawn_layer(&mut sparkleflinger, &held, FitMode::Stretch);
+    assert_eq!(draws(), 1, "an unchanged source and drawing is drawn once");
+    assert_eq!(again.as_rgba_bytes(), stretched.as_rgba_bytes());
+
+    let tiled = compose_drawn_layer(&mut sparkleflinger, &held, FitMode::Tile);
+    assert_eq!(draws(), 2, "a new drawing of the same source is drawn");
+    assert_eq!(tiled.get_pixel(2, 0), red);
+    compose_drawn_layer(&mut sparkleflinger, &held, FitMode::Stretch);
+    assert_eq!(draws(), 2, "an earlier drawing is still held");
+
+    let mut changed = held.clone();
+    changed.set_pixel(0, 0, blue);
+    let redrawn = compose_drawn_layer(&mut sparkleflinger, &changed, FitMode::Stretch);
+    assert_eq!(
+        draws(),
+        3,
+        "changed pixels are drawn on their first composition"
+    );
+    assert_eq!(redrawn.get_pixel(0, 0), blue);
+
+    // A canvas nothing else holds has no storage identity to trust, so it
+    // is drawn every time.
+    for _ in 0..2 {
+        sparkleflinger
+            .compose(
+                CompositionPlan::single(
+                    4,
+                    1,
+                    CompositionLayer::replace(ProducerFrame::Canvas(row_canvas(&[red, green]))),
+                )
+                .with_cpu_replay_cacheable(false),
+            )
+            .sampling_canvas
+            .expect("a drawn layer should materialize a canvas");
+    }
+    assert_eq!(draws(), 5);
+}
+
+/// A source that changes on every composition is drawn without being kept,
+/// and one that then settles is drawn once more and held from there.
+#[test]
+fn cpu_compositor_holds_a_changing_layer_once_it_settles() {
+    let frames: Vec<Canvas> = (0..4)
+        .map(|shade| row_canvas(&[Rgba::new(shade, 0, 0, 255)]))
+        .collect();
+    let mut sparkleflinger = SparkleFlinger::cpu();
+    let start = layer_draws_for_test();
+    let draws = || layer_draws_for_test() - start;
+
+    for (shade, frame) in (0..4).zip(&frames) {
+        let shown = compose_drawn_layer(&mut sparkleflinger, frame, FitMode::Stretch);
+        assert_eq!(shown.get_pixel(3, 0), Rgba::new(shade, 0, 0, 255));
+    }
+    assert_eq!(draws(), 4);
+
+    for _ in 0..3 {
+        let shown = compose_drawn_layer(&mut sparkleflinger, &frames[3], FitMode::Stretch);
+        assert_eq!(shown.get_pixel(3, 0), Rgba::new(3, 0, 0, 255));
+    }
+    assert_eq!(
+        draws(),
+        5,
+        "the settled frame is kept on its second showing"
+    );
+
+    // Two stills drawn the same way in one plan must not push each other out.
+    for _ in 0..3 {
+        compose_drawn_layer(&mut sparkleflinger, &frames[0], FitMode::Tile);
+        compose_drawn_layer(&mut sparkleflinger, &frames[1], FitMode::Tile);
+    }
+    assert_eq!(draws(), 8);
 }
 
 #[test]

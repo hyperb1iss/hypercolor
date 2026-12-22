@@ -8,6 +8,8 @@ use image::GenericImageView;
 use struson::reader::{JsonReader, JsonStreamReader, ReaderSettings};
 use tempfile::NamedTempFile;
 
+use crate::effect::media::animation_info;
+
 use super::{
     AssetLibraryError, AssetScanStatus, AssetTypeHint, ScannedMetadata, StreamUrlPolicy, is_png,
     is_thumbnail_source, sniff_binary_mime, stream_url_from_bytes_with_policy,
@@ -127,6 +129,11 @@ pub(super) fn scan_file_as(
         duration_us: None,
         frame_count: None,
     };
+    file.rewind()?;
+    if let Some(animation) = animation_info(BufReader::new(&mut *file), &scan.mime_type) {
+        scan.frame_count = Some(animation.frame_count);
+        scan.duration_us = animation.duration_us;
+    }
     let thumbnail = if is_thumbnail_source(&scan.mime_type) {
         file.rewind()?;
         if file.metadata()?.len() > preview_budget {

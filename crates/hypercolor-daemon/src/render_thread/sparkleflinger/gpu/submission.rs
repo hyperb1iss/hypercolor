@@ -3,6 +3,7 @@ use super::super::PreviewSurfaceRequest;
 use super::GpuSparkleFlinger;
 use super::preview::PendingPreviewReadback;
 use crate::render_thread::producer_queue::NativeScreenTextureLease;
+use crate::render_thread::sparkleflinger::gpu::submit;
 use anyhow::Result;
 use std::time::Duration;
 
@@ -80,6 +81,12 @@ impl FrameInFlight {
         })
     }
 
+    pub(super) fn preview_readback_mut(&mut self) -> Option<&mut PendingPreviewReadback> {
+        self.readbacks.first_mut().map(|readback| match readback {
+            StagedReadback::Preview { readback, .. } => readback,
+        })
+    }
+
     pub(super) fn preview_submission_index(&self) -> Option<wgpu::SubmissionIndex> {
         self.readbacks.iter().find_map(|readback| match readback {
             StagedReadback::Preview {
@@ -114,6 +121,13 @@ impl FrameInFlight {
         matches!(self.encoder, EncoderStage::Building(_))
     }
 
+    pub(super) fn encoder_mut(&mut self) -> Option<&mut wgpu::CommandEncoder> {
+        match &mut self.encoder {
+            EncoderStage::Building(encoder) => encoder.as_mut(),
+            EncoderStage::Submitted(_) | EncoderStage::Superseded => None,
+        }
+    }
+
     pub(super) fn take_encoder_for_chaining(&mut self) -> Option<wgpu::CommandEncoder> {
         match &mut self.encoder {
             EncoderStage::Building(encoder) => encoder.take(),
@@ -141,7 +155,7 @@ impl FrameInFlight {
             return Some(submission_index);
         }
         let encoder = self.take_encoder_for_chaining()?;
-        let submission_index = queue.submit(Some(encoder.finish()));
+        let submission_index = submit(queue, Some(encoder.finish()));
         self.mark_submitted(submission_index.clone());
         Some(submission_index)
     }
@@ -179,6 +193,7 @@ impl FrameInFlight {
                     readback_key: None,
                     cache_as_full_size: false,
                     slot: 0,
+                    lanes: crate::render_thread::sparkleflinger::ScenePreviewLanes::default(),
                 },
                 stage: ReadbackStage::Encoded,
             }],
@@ -204,7 +219,7 @@ impl GpuSparkleFlinger {
     /// are kept, so a driver that never waits on them, such as an
     /// interactive preview, does not accumulate them.
     pub(in crate::render_thread::sparkleflinger) fn end_gpu_frame(&mut self) {
-        let frame_end = self.queue.submit(std::iter::empty());
+        let frame_end = submit(&self.queue, std::iter::empty());
         self.gpu_frame_ends.push_back(frame_end);
         while self.gpu_frame_ends.len() > MAX_GPU_FRAMES_IN_FLIGHT {
             self.gpu_frame_ends.pop_front();
@@ -268,20 +283,15 @@ impl GpuSparkleFlinger {
         reason: &'static str,
     ) -> Option<StashedFrame> {
         let frame = self.frame_in_flight.take()?;
+        if let Some(readback) = frame.preview_readback() {
+            self.superseded_preview_lanes = self.superseded_preview_lanes.union(readback.lanes());
+        }
         let encoder = frame.supersede(reason);
         #[cfg(test)]
         {
             self.superseded_frame_count = self.superseded_frame_count.saturating_add(1);
         }
         encoder
-    }
-
-    pub(in crate::render_thread::sparkleflinger::gpu) fn stage_frame_in_flight(
-        &mut self,
-        encoder: wgpu::CommandEncoder,
-        preview_readback: Option<PendingPreviewReadback>,
-    ) {
-        self.stage_frame_in_flight_with_native_screen_leases(encoder, preview_readback, Vec::new());
     }
 
     pub(in crate::render_thread::sparkleflinger::gpu) fn pending_preview_readback(
@@ -315,8 +325,35 @@ impl GpuSparkleFlinger {
         }
     }
 
-    pub(in crate::render_thread::sparkleflinger) fn discard_pending_uploads(&mut self) {
-        if let Some(surfaces) = self.surfaces.as_mut() {
+    /// Submit the deferred frame if it has not run yet, and leave its
+    /// preview readback, if any, staged.
+    pub(in crate::render_thread::sparkleflinger::gpu) fn submit_frame_in_flight(&mut self) {
+        let Some(frame) = self.frame_in_flight.as_mut() else {
+            return;
+        };
+        let Some(submission_index) = frame.submit(&self.queue) else {
+            return;
+        };
+        let native_screen_leases = frame.take_native_screen_leases();
+        self.finish_pending_uploads(submission_index.clone());
+        self.retire_native_screen_leases(submission_index, native_screen_leases);
+        self.release_retired_uniform_slots();
+    }
+
+    /// Drop the deferred frame, along with the uploads staged for it. When
+    /// it was never submitted, its layers never reached the textures they
+    /// were recorded in, so those records go too.
+    pub(in crate::render_thread::sparkleflinger) fn drop_frame_in_flight(
+        &mut self,
+        reason: &'static str,
+    ) {
+        let never_ran = self.supersede_frame_in_flight(reason).is_some();
+        let Some(surfaces) = self.surfaces.as_mut() else {
+            return;
+        };
+        if never_ran {
+            surfaces.abandon_encoded_composition();
+        } else {
             surfaces.discard_pending_uploads();
         }
     }

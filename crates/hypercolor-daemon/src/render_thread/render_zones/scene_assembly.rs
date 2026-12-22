@@ -68,7 +68,7 @@ impl ZoneRuntime {
         #[cfg(feature = "wgpu")]
         sparkleflinger.begin_media_upload_frame();
 
-        if let Some(result) = self.render_single_full_scene_zone(context, sparkleflinger, zones)? {
+        if let Some(result) = self.render_single_full_scene_zone(context, sparkleflinger)? {
             #[cfg(all(test, feature = "wgpu"))]
             self.injected_effect_failure_for_test()?;
             self.clear_effect_error();
@@ -149,7 +149,6 @@ impl ZoneRuntime {
         #[cfg(not(feature = "wgpu"))]
         let gpu_zone_sampling = false;
         let sample_us = if gpu_zone_sampling {
-            zones.clear();
             0
         } else {
             let sample_start = Instant::now();
@@ -229,7 +228,6 @@ impl ZoneRuntime {
         &mut self,
         context: RenderSceneContext<'_>,
         sparkleflinger: &mut SparkleFlinger,
-        zones: &mut Vec<ZoneColors>,
     ) -> Result<Option<ZoneResult>> {
         let Some(scene_zone) = self.single_full_scene_zone(context.zones) else {
             return Ok(None);
@@ -263,6 +261,7 @@ impl ZoneRuntime {
             frame
         };
         let Some(scene_frame) = self.surface_backed_scene_frame(
+            scene_zone,
             scene_frame,
             &mut rendered_zones.producer_full_frame_copy,
         )?
@@ -274,9 +273,6 @@ impl ZoneRuntime {
         rendered_zones.record_render_elapsed(render_start);
 
         let sample_us = 0_u32;
-        if !scene_zone.layout.zones.is_empty() {
-            zones.clear();
-        }
         rendered_zones
             .rendered_zones
             .push_fresh_scene_zone_frame(scene_zone.id, scene_frame.clone());
@@ -286,7 +282,6 @@ impl ZoneRuntime {
             Some(scene_zone.id),
             &mut rendered_zones,
         )?;
-        zones.clear();
 
         let rendered_parts = rendered_zones.rendered_zones.into_parts();
         Ok(Some(ZoneResult {

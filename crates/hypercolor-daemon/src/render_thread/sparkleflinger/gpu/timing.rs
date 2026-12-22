@@ -5,7 +5,7 @@
 //! the default path allocates no query resources and records no observations.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use hypercolor_types::api::system::{GpuPassTimingStatus, GpuPassTimingsStatus};
 
@@ -17,7 +17,6 @@ const INVALID_TIMESTAMPS: [u8; 16] = [
     255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 const STAGE_COUNT: usize = 7;
-static CURRENT: LazyLock<Mutex<Weak<TimingState>>> = LazyLock::new(Mutex::default);
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy)]
@@ -73,6 +72,8 @@ struct Slot {
 }
 
 struct Resources {
+    period_ns: f64,
+    counters: [StageCounters; STAGE_COUNT],
     queries: wgpu::QuerySet,
     resolve: wgpu::Buffer,
     slots: Vec<Slot>,
@@ -82,9 +83,43 @@ struct TimingState {
     instance_id: u64,
     supported: bool,
     unavailable_reason: Option<String>,
-    period_ns: f64,
-    resources: Option<Resources>,
-    counters: [StageCounters; STAGE_COUNT],
+    resources: Option<Arc<Resources>>,
+}
+
+/// Scene and display compositors on one device share counters and query slots.
+/// The device can outlive both, so only the compositors own the session.
+#[derive(Debug, Default)]
+pub(crate) struct DeviceTimings(Mutex<Weak<TimingState>>);
+
+impl DeviceTimings {
+    pub(crate) fn acquire(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        enabled: bool,
+    ) -> GpuTimings {
+        let mut current = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(state) = current.upgrade() {
+            return GpuTimings {
+                state,
+                queue: queue.clone(),
+            };
+        }
+        let timings = GpuTimings::with_enabled(device, queue, enabled);
+        *current = Arc::downgrade(&timings.state);
+        timings
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<GpuPassTimingsStatus> {
+        let current = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        current.upgrade().map(|state| state.snapshot())
+    }
 }
 
 #[derive(Clone)]
@@ -94,18 +129,12 @@ pub(crate) struct GpuTimings {
 }
 
 impl GpuTimings {
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        Self::with_enabled(
-            device,
-            queue,
-            std::env::var("HYPERCOLOR_GPU_TIMING").as_deref() == Ok("1"),
-        )
-    }
-
     fn with_enabled(device: &wgpu::Device, queue: &wgpu::Queue, enabled: bool) -> Self {
         let supported = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let allocation = (supported && enabled).then(|| {
             super::try_create_gpu_resources(device, "GPU timestamp resources", || Resources {
+                period_ns: f64::from(queue.get_timestamp_period()),
+                counters: std::array::from_fn(|_| StageCounters::default()),
                 queries: device.create_query_set(&wgpu::QuerySetDescriptor {
                     label: Some("SparkleFlinger GPU timestamps"),
                     ty: wgpu::QueryType::Timestamp,
@@ -153,18 +182,10 @@ impl GpuTimings {
                 instance_id: NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
                 supported,
                 unavailable_reason,
-                period_ns: f64::from(queue.get_timestamp_period()),
-                resources,
-                counters: std::array::from_fn(|_| StageCounters::default()),
+                resources: resources.map(Arc::new),
             }),
             queue: queue.clone(),
         }
-    }
-
-    pub(crate) fn publish(&self) {
-        *CURRENT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(&self.state);
     }
 
     pub(crate) fn compute(
@@ -188,7 +209,7 @@ impl GpuTimings {
 
     pub(crate) fn begin(&self, stage: GpuStage) -> Option<PassTiming> {
         let resources = self.state.resources.as_ref()?;
-        let counters = &self.state.counters[stage as usize];
+        let counters = &resources.counters[stage as usize];
         counters.attempts.fetch_add(1, Ordering::Relaxed);
         for (index, slot) in resources.slots.iter().enumerate() {
             if slot
@@ -202,7 +223,7 @@ impl GpuTimings {
                 self.queue
                     .write_buffer(&slot.readback, 0, &INVALID_TIMESTAMPS);
                 return Some(PassTiming {
-                    state: Arc::clone(&self.state),
+                    resources: Arc::clone(resources),
                     index,
                     stage,
                     completed: false,
@@ -222,6 +243,7 @@ impl GpuTimings {
 
 impl TimingState {
     fn snapshot(&self) -> GpuPassTimingsStatus {
+        let empty = StageCounters::default();
         GpuPassTimingsStatus {
             instance_id: self.instance_id,
             supported: self.supported,
@@ -230,7 +252,10 @@ impl TimingState {
             stages: GpuStage::ALL
                 .into_iter()
                 .map(|stage| {
-                    let c = &self.counters[stage as usize];
+                    let c = self
+                        .resources
+                        .as_ref()
+                        .map_or(&empty, |r| &r.counters[stage as usize]);
                     // Terminal releases follow their attempt increment. Read
                     // them first so a concurrent API snapshot cannot report
                     // more terminal observations than attempts.
@@ -255,22 +280,10 @@ impl TimingState {
     }
 }
 
-pub(crate) fn gpu_pass_timings_snapshot() -> GpuPassTimingsStatus {
-    CURRENT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .upgrade()
-        .map_or_else(
-            || GpuPassTimingsStatus {
-                unavailable_reason: Some("no_current_compositor".to_owned()),
-                ..GpuPassTimingsStatus::default()
-            },
-            |state| state.snapshot(),
-        )
-}
-
 pub(crate) struct PassTiming {
-    state: Arc<TimingState>,
+    // A late callback keeps its own query resources alive without extending
+    // the compositor session or writing into the next session's counters.
+    resources: Arc<Resources>,
     index: usize,
     stage: GpuStage,
     completed: bool,
@@ -279,25 +292,16 @@ pub(crate) struct PassTiming {
 
 impl PassTiming {
     pub(crate) fn writes(&self) -> wgpu::ComputePassTimestampWrites<'_> {
-        let resources = self
-            .state
-            .resources
-            .as_ref()
-            .expect("timing lease owns GPU resources");
         let index = u32::try_from(self.index).expect("timestamp slot index fits u32") * 2;
         wgpu::ComputePassTimestampWrites {
-            query_set: &resources.queries,
+            query_set: &self.resources.queries,
             beginning_of_pass_write_index: Some(index),
             end_of_pass_write_index: Some(index + 1),
         }
     }
 
     pub(crate) fn resolve(self, encoder: &mut wgpu::CommandEncoder) {
-        let resources = self
-            .state
-            .resources
-            .as_ref()
-            .expect("timing lease owns GPU resources");
+        let resources = &self.resources;
         let index = u32::try_from(self.index).expect("timestamp slot index fits u32");
         let offset = u64::from(index) * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
         let readback = resources.slots[self.index].readback.clone();
@@ -310,7 +314,7 @@ impl PassTiming {
         encoder.copy_buffer_to_buffer(&resources.resolve, offset, &readback, 0, TIMESTAMP_BYTES);
         encoder.map_buffer_on_submit(&readback.clone(), wgpu::MapMode::Read, .., move |result| {
             let mut lease = self;
-            let counters = &lease.state.counters[lease.stage as usize];
+            let counters = &lease.resources.counters[lease.stage as usize];
             if result.is_ok() {
                 let Ok(mapped) = readback.get_mapped_range(..) else {
                     lease.reusable = false;
@@ -322,7 +326,7 @@ impl PassTiming {
                     u64::from_le_bytes(mapped[..8].try_into().expect("timestamp is eight bytes"));
                 let end =
                     u64::from_le_bytes(mapped[8..16].try_into().expect("timestamp is eight bytes"));
-                let duration_ns = timestamp_duration_ns(start, end, lease.state.period_ns);
+                let duration_ns = timestamp_duration_ns(start, end, lease.resources.period_ns);
                 drop(mapped);
                 readback.unmap();
                 if let Some(ns) = duration_ns {
@@ -355,14 +359,12 @@ fn timestamp_duration_ns(start: u64, end: u64, period_ns: f64) -> Option<u64> {
 impl Drop for PassTiming {
     fn drop(&mut self) {
         if !self.completed {
-            self.state.counters[self.stage as usize]
+            self.resources.counters[self.stage as usize]
                 .cancelled
                 .fetch_add(1, Ordering::Release);
         }
-        if self.reusable
-            && let Some(resources) = &self.state.resources
-        {
-            resources.slots[self.index]
+        if self.reusable {
+            self.resources.slots[self.index]
                 .busy
                 .store(false, Ordering::Release);
         }

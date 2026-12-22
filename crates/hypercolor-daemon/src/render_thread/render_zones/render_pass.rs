@@ -11,7 +11,7 @@ use super::super::producer_queue::{ProducerFrame, record_producer_frame};
 use super::super::sparkleflinger::{CompositionLayer, CompositionPlan, SparkleFlinger};
 use super::ZoneRuntime;
 use super::frame_helpers::{
-    composed_frame_to_producer_frame, copy_producer_frame_to_canvas, opaque_black_frame,
+    OutputUse, composed_frame_to_producer_frame, copy_producer_frame_to_canvas, opaque_black_frame,
     passthrough_effect_layer, producer_frame_is_gpu, transparent_black_frame,
 };
 use super::model::{
@@ -102,20 +102,31 @@ impl ZoneRuntime {
             };
             frame
         } else {
+            let key = ZoneClassKey::base(zone.id);
+            let resident = sparkleflinger.supports_gpu_output_frames()
+                && sparkleflinger.has_projected_zone_resource(
+                    key,
+                    zone.layout.canvas_width,
+                    zone.layout.canvas_height,
+                );
             let Some(frame) = self.render_zone_frame(
                 zone,
                 context,
                 sparkleflinger,
                 ZoneFrameRequirements {
-                    requires_cpu_sampling_canvas: true,
-                    requires_published_surface: true,
+                    requires_cpu_sampling_canvas: !resident,
+                    requires_published_surface: !resident,
                     reuse_unchanged_composition: false,
                 },
             )?
             else {
                 return Ok(None);
             };
-            frame
+            if resident {
+                sparkleflinger.stabilize_projected_zone_frame(key, frame)?
+            } else {
+                frame
+            }
         };
         let Some(frame) = self.surface_backed_direct_frame(zone.id, frame, full_frame_copy)? else {
             return Ok(None);
@@ -578,7 +589,15 @@ impl ZoneRuntime {
             plan.composed_on_cpu()
         };
         let composed = sparkleflinger.compose_for_outputs(plan, !gpu_resident, None);
-        let frame = composed_frame_to_producer_frame(composed, sparkleflinger, false)?;
+        let frame = composed_frame_to_producer_frame(
+            composed,
+            sparkleflinger,
+            if gpu_resident {
+                OutputUse::Stabilize
+            } else {
+                OutputUse::Publish
+            },
+        )?;
         if !gpu_resident {
             return Some(frame);
         }

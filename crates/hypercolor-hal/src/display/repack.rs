@@ -209,7 +209,14 @@ impl LineRepack<'_> {
 
             line[packed_line_bytes..].fill(self.filler);
 
-            if !self.xor_mask.is_empty() {
+            if let Ok(mask) = <[u8; 4]>::try_from(self.xor_mask)
+                && line.len().is_multiple_of(4)
+            {
+                let mask = u32::from_ne_bytes(mask);
+                for word in line.as_chunks_mut::<4>().0 {
+                    *word = (u32::from_ne_bytes(*word) ^ mask).to_ne_bytes();
+                }
+            } else if !self.xor_mask.is_empty() {
                 for (byte, mask) in line.iter_mut().zip(self.xor_mask.iter().cycle()) {
                     *byte ^= *mask;
                 }

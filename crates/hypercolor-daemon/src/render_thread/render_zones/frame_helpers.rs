@@ -79,21 +79,19 @@ impl StaticLayerSurfaceCache {
     }
 }
 
-pub(super) fn passthrough_effect_layer(zone: &Zone) -> Option<SceneLayer> {
+pub(super) fn single_unscoped_layer(zone: &Zone) -> Option<&SceneLayer> {
     if !zone.enabled {
         return None;
     }
 
     let mut layers = zone.layers.iter().filter(|layer| layer.enabled);
     let layer = layers.next()?;
-    if layers.next().is_some() {
-        return None;
-    }
+    (layer.scope.is_none() && layers.next().is_none()).then_some(layer)
+}
+
+pub(super) fn passthrough_effect_layer(zone: &Zone) -> Option<SceneLayer> {
+    let layer = single_unscoped_layer(zone)?;
     if !matches!(&layer.source, LayerSource::Effect { .. }) {
-        return None;
-    }
-    // A scoped layer is framed, or dormant: never the zone's own frame.
-    if layer.scope.is_some() {
         return None;
     }
     if layer.blend != BlendMode::Replace {
@@ -269,13 +267,20 @@ pub(super) fn media_mime_prefers_gpu_texture(mime_type: &str) -> bool {
     )
 }
 
+pub(super) enum OutputUse {
+    #[cfg(feature = "wgpu")]
+    ImmutableScene,
+    Stabilize,
+    Publish,
+}
+
 pub(super) fn composed_frame_to_producer_frame(
     composed: ComposedFrameSet,
     sparkleflinger: &mut SparkleFlinger,
-    immutable_gpu_output: bool,
+    output: OutputUse,
 ) -> Option<ProducerFrame> {
     #[cfg(not(feature = "wgpu"))]
-    let _ = immutable_gpu_output;
+    let _ = output;
 
     let frame = composed
         .sampling_surface
@@ -286,17 +291,20 @@ pub(super) fn composed_frame_to_producer_frame(
     #[cfg(feature = "wgpu")]
     let frame = frame.or_else(|| {
         if composed.backend == CompositorBackendKind::Gpu && !composed.gpu_readback_failed {
-            if immutable_gpu_output {
-                return sparkleflinger
+            return match output {
+                OutputUse::ImmutableScene => sparkleflinger
                     .immutable_current_output_frame()
                     .ok()
-                    .flatten();
-            }
-            return sparkleflinger
-                .current_output_frame()
-                .ok()
-                .flatten()
-                .map(ProducerFrame::GpuTexture);
+                    .flatten(),
+                OutputUse::Stabilize => sparkleflinger
+                    .output_for_snapshot()
+                    .map(ProducerFrame::GpuTexture),
+                OutputUse::Publish => sparkleflinger
+                    .current_output_frame()
+                    .ok()
+                    .flatten()
+                    .map(ProducerFrame::GpuTexture),
+            };
         }
 
         None

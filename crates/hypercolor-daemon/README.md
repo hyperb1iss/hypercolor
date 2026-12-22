@@ -1,73 +1,72 @@
 # hypercolor-daemon
 
-_The beating heart of Hypercolor — render loop, hardware orchestration, and API server._
+*The daemon: render loop, device output, rig and scene state, and the API server.*
 
-This crate is the Hypercolor daemon binary. It owns the full runtime: device discovery and
-management, effect composition via SparkleFlinger (up to 60 fps, adaptive across five tiers),
-scene management, spatial LED layout, and user configuration. Everything is exposed
-outward as a REST + WebSocket API on port 9420 (Axum) with a Swagger UI at `/api/v1/docs`, an
-MCP server for AI integration, and mDNS advertisement for LAN discovery. On Linux the daemon
-integrates with systemd via sd-notify; on Windows it can run as a Windows Service.
+This crate builds `hypercolor-daemon`, the process that owns the hardware and everything
+else that has to keep running when no window is open. It serves REST, WebSocket, and MCP on
+port 9420, along with the web UI when the UI files are installed. It also builds as a
+library, so downstream binaries and the integration tests can compose a daemon of their own.
 
-## Role in the Workspace
+## Position in the Workspace
 
-Leaf binary — the top of the dependency stack. Consumes hypercolor-core, hypercolor-hal (via
-hypercolor-driver-builtin), hypercolor-driver-api, hypercolor-driver-support,
-hypercolor-network, hypercolor-types, hypercolor-color, hypercolor-gpu-frame,
-hypercolor-platform-fs, hypercolor-leptos-ext, and one platform crate per capability seam:
-session monitors on all three platforms, hypercolor-macos-owner, macOS capture, input, and
-GPU interop (the last behind `screen-capture`), and Windows capture and GPU interop (both
-behind `wgpu`). No crate depends on this one at build time; hypercolor-cli dev-depends on it
-for integration tests.
+- Depends on: `hypercolor-core` for the engine, `hypercolor-driver-builtin` and
+  `hypercolor-network` for drivers, `hypercolor-types` and `hypercolor-leptos-ext` for the
+  wire contracts, and the platform crates for sessions, capture, and GPU texture sharing.
+  The dependency graph in `AGENTS.md` has the exact edges
+- Consumed by: no shipped crate. `hypercolor-cli` uses it as a dev-dependency for
+  integration tests, and `hypercolor-app` runs the binary as a separate process
 
-## Binary
+## Where Things Live
 
-| Binary              | Command                                        |
-| ------------------- | ---------------------------------------------- |
-| `hypercolor-daemon` | `just daemon` (preview profile, debug logging) |
+| Path | Responsibility |
+|---|---|
+| `src/daemon.rs`, `src/startup/` | Building and running a daemon. `run`, `run_with_extensions`, and `prepare` all take `HostPorts`, which decides what the daemon may touch on its host |
+| `src/render_thread/` | The frame loop, input publication, SparkleFlinger, LED sampling, and supervision |
+| `src/domain/` | One service per area. Every change goes through these, whichever transport asked |
+| `src/api/` | HTTP handlers, with route registration in `api/routes/` and the WebSocket in `api/ws/` |
+| `src/mcp/` | MCP tools, resources, and prompts over the same domain services |
+| `src/discovery/`, `src/network/` | Device scans, lifecycle, and the host side of the driver API |
+| `src/durable_stores.rs` | The inventory of everything the daemon keeps on disk |
 
-Notable secondary binaries built from `src/bin/`: `hypercolor-debug` (diagnostics),
-`hypercolor-openapi` (dumps the OpenAPI spec), and `hypercolor-ws-manifest` (regenerates the
-WebSocket protocol manifest, driven by `just ws-manifest`).
+`docs/ARCHITECTURE.md` explains how these fit together, and the `daemon-development` skill
+in `.agents/skills/` has the steps for adding an endpoint, a tool, an event, or a setting.
+
+## Binaries
+
+| Binary | Purpose |
+|---|---|
+| `hypercolor-daemon` | The daemon |
+| `hypercolor-debug` | Diagnostics for development |
+| `hypercolor-openapi` | Prints the OpenAPI document, which feeds the REST reference and the Python client |
+| `hypercolor-ws-manifest` | Writes the WebSocket protocol manifest (`just ws-manifest`) |
 
 ## Cargo Features
 
-| Feature            | Default | Description                                                  |
-| ------------------ | ------- | ------------------------------------------------------------ |
-| `builtin-drivers`  | yes     | Bundles all HAL device drivers via hypercolor-driver-builtin |
-| `wgpu`             | yes     | GPU-accelerated compositing; pulls in the Windows capture and GPU-interop crates |
-| `screen-capture`   | yes     | macOS ScreenCaptureKit GPU path; implies `wgpu`              |
-| `servo`            | yes     | Servo HTML effect rendering                                  |
-| `servo-gpu-import` | yes     | Zero-copy Servo-to-wgpu texture import on Linux, macOS, and Windows |
-| `media-lottie`     | no      | Lottie playback in the media-player renderer                 |
-| `media-video`      | no      | GStreamer video playback in the media-player renderer        |
+| Feature | Default | Description |
+|---|---|---|
+| `builtin-drivers` | yes | Every bundled driver, through `hypercolor-driver-builtin`, and the OpenRGB SDK client |
+| `wgpu` | yes | The GPU compositor. Also pulls in the Windows capture and GPU texture crates |
+| `screen-capture` | yes | GPU screen capture on macOS. Implies `wgpu` |
+| `servo` | yes | HTML effects |
+| `servo-gpu-import` | yes | Hands finished HTML frames to the compositor without a CPU copy. Implies `servo` and `wgpu` |
+| `media-lottie` | no | Lottie animations in media layers |
 
-## API Surface
-
-The daemon serves on `:9420`:
-
-- `GET /api/v1/effects` — list all effects
-- `POST /api/v1/effects/{id}/apply`: apply an effect to a scene zone
-- `GET /api/v1/scene`: read the complete live scene tree
-- `PATCH /api/v1/scene/zones/{zone}/layers/{layer}/controls`: update live controls
-- `POST /api/v1/scene/clear`: clear one zone or the whole live scene
-- `GET /api/v1/devices` — connected devices
-- `GET|POST|DELETE /api/v1/library/favorites` — favorites CRUD
-- `GET|POST /api/v1/scenes` + `POST /api/v1/scenes/snapshot`: scene management
-- `POST /api/v1/scenes/{id}/activate`: scene activation
-- `GET|POST /api/v1/layouts` — spatial layout CRUD
-- `WebSocket /api/v1/ws` — real-time events, canvas frames, metrics, spectrum
-- `GET /api/v1/docs` — interactive API docs; the raw spec is at `GET /api/v1/openapi.json`
-- MCP server: 27 tools, 6 resources, and 4 prompt templates for AI integration
+`macos-tcc-canary`, `gpu-test-fixtures`, `allocation-contract-tests`, and
+`persistence-test-hooks` exist for tests.
 
 ## Usage
 
 ```bash
-just daemon          # Run daemon with preview profile and debug logging
-just daemon-servo    # Run daemon with Servo HTML effect rendering enabled
+just daemon          # preview profile, debug logging
+just daemon-servo    # the same daemon through the Servo build cache
+just diagnose        # health checks against the daemon that is running
 ```
+
+With a daemon running, the interactive API reference is at
+`http://localhost:9420/api/v1/docs` and the raw document at `/api/v1/openapi.json`.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source RGB lighting
-orchestration for Linux, Windows, and macOS. Apache-2.0 licensed.
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source RGB
+lighting orchestration for Linux, Windows, and macOS. Licensed under
+Apache-2.0.

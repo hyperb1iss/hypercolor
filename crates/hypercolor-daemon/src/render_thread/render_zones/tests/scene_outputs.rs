@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn scene_sampling_reuses_nested_buffers_and_drops_removed_outputs() {
+    let mut runtime = ZoneRuntime::new(4, 4);
+    let mut zone = sample_zone(4, 4);
+    zone.layout.zones = vec![point_zone("first")];
+    runtime
+        .target_canvases
+        .insert(zone.id.into(), Canvas::new(4, 4));
+    runtime
+        .spatial_engines
+        .insert(zone.id, SpatialEngine::new(zone.layout.clone()));
+    let mut colors = Vec::new();
+    runtime
+        .sample_scene_zone_led_zones(std::slice::from_ref(&zone), &mut colors)
+        .expect("first frame");
+    let leds = colors[0].colors.as_ptr();
+    // The two scratch buffers alternate on successful publication.
+    for _ in 0..2 {
+        runtime
+            .sample_scene_zone_led_zones(std::slice::from_ref(&zone), &mut colors)
+            .expect("next frame");
+    }
+    assert_eq!(leds, colors[0].colors.as_ptr());
+    runtime
+        .sample_scene_zone_led_zones(&[], &mut colors)
+        .expect("empty frame");
+    assert!(colors.is_empty());
+}
+
+#[test]
 fn late_zone_sampling_failure_preserves_last_good_zones() {
     use hypercolor_core::spatial::SpatialSamplingCapacity;
 

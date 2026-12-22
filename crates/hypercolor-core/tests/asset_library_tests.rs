@@ -96,6 +96,36 @@ fn watcher_rebuild_preserves_existing_asset_id_to_hash() {
 }
 
 #[test]
+fn rebuild_moves_a_misnamed_object_to_its_hash_byte_for_byte() {
+    let tempdir = TempDir::new().expect("tempdir");
+    let root = tempdir.path().join("assets");
+    let library = AssetLibrary::open(&root).expect("open library");
+    // Large enough to span several copy chunks, with no two alike.
+    let bytes: Vec<u8> = (0..300_007_u32)
+        .map(|index| u8::try_from(index.wrapping_mul(2_654_435_761) >> 24).expect("high byte"))
+        .collect();
+    let misnamed_path = library
+        .object_path_for_hash(&"0".repeat(64))
+        .expect("object path");
+    std::fs::create_dir_all(misnamed_path.parent().expect("shard")).expect("create shard");
+    std::fs::write(&misnamed_path, &bytes).expect("write misnamed object");
+    drop(library);
+
+    let rebuilt = AssetLibrary::open(&root).expect("reopen library");
+    let hash = AssetLibrary::hash_bytes(&bytes);
+    let object_path = rebuilt.object_path_for_hash(&hash).expect("object path");
+
+    assert_eq!(
+        std::fs::read(object_path).expect("read moved object"),
+        bytes
+    );
+    assert!(misnamed_path.exists(), "rebuild never deletes an object");
+    assert_eq!(rebuilt.records().len(), 1);
+    assert_eq!(rebuilt.records()[0].hash_sha256, hash);
+    assert_eq!(rebuilt.records()[0].byte_len, bytes.len() as u64);
+}
+
+#[test]
 fn refresh_from_disk_emits_modified_and_removed_events() {
     let tempdir = TempDir::new().expect("tempdir");
     let mut library = AssetLibrary::open(tempdir.path().join("assets")).expect("open library");
@@ -424,6 +454,85 @@ fn staged_photos_keep_dimensions_and_previews_with_trailing_data() {
         assert_eq!(record.scan_status, AssetScanStatus::Ready);
         assert!(library.thumbnail_path(record.id).is_file());
     }
+}
+
+/// An animated upload records how many frames it holds and how long one
+/// run of them lasts, whichever way it reaches the library.
+#[test]
+fn animated_uploads_record_their_frames_and_duration() {
+    use std::io::Write as _;
+
+    let gif = |tint: u8| {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder =
+                gif::Encoder::new(&mut bytes, 1, 1, &[]).expect("test GIF encoder should start");
+            for shade in [10, 20, 30] {
+                let mut pixels = vec![shade, tint, 0, 255];
+                let mut frame = gif::Frame::from_rgba_speed(1, 1, &mut pixels, 10);
+                frame.delay = 4;
+                encoder.write_frame(&frame).expect("test GIF frame");
+            }
+        }
+        bytes
+    };
+    let root = TempDir::new().expect("tempdir");
+    let mut library = AssetLibrary::open(root.path()).expect("library");
+
+    let direct = library
+        .add_bytes(&gif(1), AssetUploadOptions::new("direct.gif"))
+        .expect("upload GIF")
+        .record;
+    let mut spool = tempfile::NamedTempFile::new_in(root.path()).expect("spool");
+    spool.write_all(&gif(2)).expect("write GIF");
+    let staged = StagedAssetUpload::prepare(
+        spool,
+        AssetUploadOptions::new("staged.gif"),
+        library.limits(),
+        library.stream_url_policy(),
+    )
+    .and_then(|upload| upload.publish(&mut library))
+    .expect("upload staged GIF")
+    .record;
+    let still = library
+        .add_bytes(
+            &png_bytes([1, 2, 3, 255]),
+            AssetUploadOptions::new("still.png"),
+        )
+        .expect("upload PNG")
+        .record;
+
+    for record in [&direct, &staged] {
+        assert_eq!(record.mime_type, "image/gif");
+        assert_eq!(record.frame_count, Some(3));
+        assert_eq!(record.duration_us, Some(120_000));
+    }
+    assert_eq!((still.frame_count, still.duration_us), (None, None));
+
+    // A library stored before uploads recorded this reads it when opened.
+    drop(library);
+    let index_path = root.path().join("index.json");
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index_path).expect("read index"))
+            .expect("parse index");
+    for record in index["records"].as_array_mut().expect("index records") {
+        record["frame_count"] = serde_json::Value::Null;
+        record["duration_us"] = serde_json::Value::Null;
+    }
+    std::fs::write(
+        &index_path,
+        serde_json::to_vec(&index).expect("encode index"),
+    )
+    .expect("write index");
+
+    let reopened = AssetLibrary::open(root.path()).expect("reopen library");
+    for id in [direct.id, staged.id] {
+        let record = reopened.get(id).expect("stored GIF");
+        assert_eq!(record.frame_count, Some(3));
+        assert_eq!(record.duration_us, Some(120_000));
+    }
+    let record = reopened.get(still.id).expect("stored PNG");
+    assert_eq!((record.frame_count, record.duration_us), (None, None));
 }
 
 #[test]

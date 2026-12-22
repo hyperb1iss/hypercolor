@@ -114,6 +114,17 @@ export async function openControls(page, { rejectControls = false, surface = "st
   const control = (name) => inspector.locator(`div:has(> label:text-is("Fixture ${name}")) > input[type="range"]`);
   await expect(control("lower")).toHaveValue("0.4");
   await page.waitForLoadState("networkidle");
+  // The group and its last row both enter from below. Until they settle,
+  // their transforms extend the scroll range even if the network is idle.
+  await control("lower").evaluate(async (input) => {
+    const entrances = [];
+    for (let parent = input.parentElement; parent; parent = parent.parentElement) {
+      for (const motion of parent.getAnimations()) {
+        if (motion.animationName === "enter-up") entrances.push(motion.finished);
+      }
+    }
+    await Promise.allSettled(entrances);
+  });
   return { scene, inspector, control, reads, writes, unexpectedWrites, controlEvent, sendEvent };
 }
 

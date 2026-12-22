@@ -161,6 +161,48 @@ fn area_workspace_is_lazy_until_cpu_sampling_needs_it() {
 }
 
 #[test]
+fn sparse_area_sampling_matches_scalar_without_allocating_a_table() {
+    let canvas = patterned_canvas(128, 96);
+    let zones = [0.0, 0.5, 1.0]
+        .into_iter()
+        .flat_map(|x| {
+            [0.0, 0.5, 1.0].map(move |y| {
+                point_zone(format!("{x}-{y}"), NormalizedPosition::new(x, y), 2.0, 3.0)
+            })
+        })
+        .collect();
+    let engine = SpatialEngine::try_new(layout(zones, canvas.width(), canvas.height()))
+        .expect("sparse area plan");
+    engine
+        .try_prepare_sampling_canvas(canvas.width(), canvas.height())
+        .expect("admit canonical canvas");
+    let actual = engine
+        .try_sample(&canvas)
+        .expect("direct sampling succeeds");
+    assert_eq!(actual.len(), 9);
+    for (zone, prepared) in actual.iter().zip(engine.sampling_plan().iter()) {
+        let PreparedZoneSamples::Area(samples) = &prepared.prepared_samples else {
+            panic!("expected area samples");
+        };
+        assert_eq!(zone.colors, [scalar_area(&canvas, &samples[0])]);
+    }
+    assert_eq!(
+        engine.sampling_workspace_usage(),
+        SpatialSamplingWorkspaceUsage::default()
+    );
+
+    // A resize invalidates the prepared positions and footprint estimate.
+    let resized = patterned_canvas(8, 8);
+    engine
+        .try_sample(&resized)
+        .expect("resized sampling succeeds");
+    assert_eq!(
+        engine.sampling_workspace_usage().retained_bytes,
+        workspace_bytes(8, 8)
+    );
+}
+
+#[test]
 fn summed_area_matches_scalar_clamped_sampling_for_rectangular_radii() {
     let radii = [(0.0, 0.0), (1.0, 0.0), (0.0, 2.0), (1.0, 2.0), (3.0, 1.0)];
     for (width, height) in [(1, 1), (1, 4), (4, 1), (4, 3), (5, 4)] {

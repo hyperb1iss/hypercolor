@@ -1,10 +1,8 @@
-use std::borrow::Cow;
-
 use anyhow::Result;
 
 use super::super::admission::{AdmissionClock, AdmissionRetry};
 
-use crate::render_thread::sparkleflinger::gpu_buffer_init::create_buffer_with_contents;
+use crate::render_thread::sparkleflinger::gpu_buffer_init::initialize_mapped_buffer;
 use hypercolor_core::spatial::LayerPlacement;
 use hypercolor_types::canvas::BYTES_PER_PIXEL;
 
@@ -12,7 +10,7 @@ use super::super::super::{CompositionAdjust, CompositionPlan, CompositionTransfo
 use super::super::{
     COMPOSE_WORKGROUP_HEIGHT, COMPOSE_WORKGROUP_WIDTH, GpuCompositorPipeline,
     GpuCompositorSurfaceSet, GpuCompositorTexture, PendingUploadBuffers, SOURCE_COPY_PARAM_BYTES,
-    texture_extent,
+    padded_bytes_per_row, texture_extent,
 };
 use super::{
     CachedCpuSourceStorage, CachedReadbackAdjust, CachedReadbackKey, CachedReadbackLayer,
@@ -321,6 +319,7 @@ pub(in crate::render_thread::sparkleflinger::gpu) fn write_rgba_texture(
     rgba_bytes: &[u8],
 ) {
     let bytes_per_row = width * BYTES_PER_PIXEL as u32;
+    super::super::telemetry::record_rgba_upload(width, height);
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -402,27 +401,40 @@ fn upload_frame_into_texture_with_encoder(
     let width = frame.width();
     let height = frame.height();
     let bytes_per_row = width * BYTES_PER_PIXEL as u32;
-    let padded_bytes_per_row = bytes_per_row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let contents: Cow<'_, [u8]> = if padded_bytes_per_row == bytes_per_row {
-        Cow::Borrowed(rgba_bytes)
-    } else {
-        let mut padded = vec![0_u8; padded_bytes_per_row as usize * height as usize];
-        for row in 0..height as usize {
-            let source_offset = row * bytes_per_row as usize;
-            let target_offset = row * padded_bytes_per_row as usize;
-            padded[target_offset..target_offset + bytes_per_row as usize].copy_from_slice(
-                &rgba_bytes[source_offset..source_offset + bytes_per_row as usize],
-            );
-        }
-        Cow::Owned(padded)
-    };
-    let upload = create_buffer_with_contents(
+    let padded_bytes_per_row = padded_bytes_per_row(width);
+    let size = u64::from(padded_bytes_per_row) * u64::from(height);
+    let pool = pending_upload_buffers.source_pool.get_or_insert_default();
+    let recycled = pool
+        .ready
+        .try_recv()
+        .ok()
+        .filter(|buffer| buffer.size() == size);
+    #[cfg(test)]
+    if recycled.is_none() {
+        pending_upload_buffers.creation_count += 1;
+    }
+    let upload = initialize_mapped_buffer(
         device,
         "SparkleFlinger GPU source texture upload",
-        &contents,
-        wgpu::BufferUsages::COPY_SRC,
+        size,
+        wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
+        recycled,
+        |mapped| {
+            if padded_bytes_per_row == bytes_per_row {
+                mapped.copy_from_slice(rgba_bytes);
+            } else {
+                let stride = padded_bytes_per_row as usize;
+                for (row, pixels) in rgba_bytes.chunks_exact(bytes_per_row as usize).enumerate() {
+                    let start = row * stride;
+                    let end = start + pixels.len();
+                    mapped.slice(start..end).copy_from_slice(pixels);
+                    mapped.slice(end..start + stride).fill(0);
+                }
+            }
+        },
     )?;
+    // Every layer overwrites the same source. Its copy must stay between
+    // the previous layer's dispatch and the one that consumes this upload.
     encoder.copy_buffer_to_texture(
         wgpu::TexelCopyBufferInfo {
             buffer: &upload,
@@ -440,7 +452,14 @@ fn upload_frame_into_texture_with_encoder(
         },
         texture_extent(width, height),
     );
-    pending_upload_buffers.push(upload);
+    super::super::telemetry::record_rgba_upload(width, height);
+    // Dropping an unsubmitted encoder drops the callback and its buffer.
+    let recycle = pool.recycle.clone();
+    encoder.map_buffer_on_submit(&upload.clone(), wgpu::MapMode::Write, .., move |result| {
+        if result.is_ok() {
+            let _ = recycle.try_send(upload);
+        }
+    });
     Ok(())
 }
 

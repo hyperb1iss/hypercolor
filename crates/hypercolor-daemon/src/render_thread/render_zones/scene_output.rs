@@ -12,7 +12,7 @@ use super::super::producer_queue::{ProducerFrame, record_producer_frame};
 use super::super::sparkleflinger::{CompositionLayer, SparkleFlinger};
 use super::ZoneRuntime;
 #[cfg(feature = "wgpu")]
-use super::frame_helpers::composed_frame_to_producer_frame;
+use super::frame_helpers::{OutputUse, composed_frame_to_producer_frame};
 use super::projection::compose_authoritative_scene_canvas;
 use super::scope_classes::{multi_class, zone_class_keys};
 use super::zone_state::zone_contributes_to_scene_canvas;
@@ -23,7 +23,7 @@ impl ZoneRuntime {
         zones: &[Zone],
         zone_colors: &mut Vec<ZoneColors>,
     ) -> Result<(), SpatialSamplingError> {
-        self.zone_sampling_scratch.clear();
+        let mut written = 0_usize;
         for (zone, key) in zones
             .iter()
             .filter(|zone| zone_contributes_to_scene_canvas(zone))
@@ -44,17 +44,20 @@ impl ZoneRuntime {
             let Some(spatial_engine) = spatial_engine else {
                 continue;
             };
-            let start = self.zone_sampling_scratch.len();
-            if let Err(error) = spatial_engine.try_sample_append_into_at(
+            match spatial_engine.try_sample_append_into_at(
                 target,
                 &mut self.zone_sampling_scratch,
-                start,
+                written,
             ) {
-                self.zone_sampling_scratch.clear();
-                return Err(error);
+                Ok(next_index) => written = next_index,
+                Err(error) => {
+                    self.zone_sampling_scratch.clear();
+                    return Err(error);
+                }
             }
         }
 
+        self.zone_sampling_scratch.truncate(written);
         std::mem::swap(zone_colors, &mut self.zone_sampling_scratch);
         Ok(())
     }
@@ -177,7 +180,8 @@ impl ZoneRuntime {
             self.scene_height,
             &mut layers,
         );
-        let frame = composed_frame_to_producer_frame(composed, sparkleflinger, true);
+        let frame =
+            composed_frame_to_producer_frame(composed, sparkleflinger, OutputUse::ImmutableScene);
         layers.clear();
         self.projected_scene_layers = layers;
         if let Some(frame) = frame {

@@ -404,6 +404,8 @@ pub enum GpuSurfaceUnsupportedReason {
     OutputFormat(GpuSurfaceFormat),
     /// The requested color operation has no byte-exact shader implementation.
     ColorPipeline(GpuSurfaceColorPipeline),
+    /// Temporal blending is only available on native linear Area surfaces.
+    TemporalSmoothing,
     /// The requested source coordinates are not normalized logical pixels.
     CoordinateSpace(GpuSurfaceCoordinateSpace),
     /// The duplicated source color space is not byte-exact for revision 1.
@@ -441,6 +443,7 @@ impl std::fmt::Display for GpuSurfaceUnsupportedReason {
             Self::AlgorithmRevision(revision) => {
                 write!(formatter, "unsupported exact algorithm revision {revision}")
             }
+            Self::TemporalSmoothing => formatter.write_str("unsupported temporal smoothing"),
             Self::SourceFormat => formatter.write_str("unsupported exact source format"),
             Self::SharedFenceUnavailable => formatter.write_str("shared D3D11 fences unavailable"),
         }
@@ -773,6 +776,9 @@ pub struct GpuSurfaceDescriptor {
     source_rotation: DisplayRotation,
     source_color_space: GpuSurfaceSourceColorSpace,
     output_extent: CaptureExtent,
+    content_extent: CaptureExtent,
+    // Store the finite normalized threshold by bits for exact descriptor identity.
+    temporal: Option<(Duration, u32)>,
     filter: GpuSurfaceFilter,
     format: GpuSurfaceFormat,
     color_pipeline: GpuSurfaceColorPipeline,
@@ -821,6 +827,8 @@ impl GpuSurfaceDescriptor {
             source_rotation: config.source_rotation,
             source_color_space: config.source_color_space,
             output_extent: config.output_extent,
+            content_extent: config.output_extent,
+            temporal: None,
             filter: config.filter,
             format: config.format,
             color_pipeline: config.color_pipeline,
@@ -866,6 +874,64 @@ impl GpuSurfaceDescriptor {
         self.output_extent
     }
 
+    /// Center the reduced image within an opaque black output. Odd padding
+    /// leaves the extra pixel at the right or bottom. Returns `None` if it cannot fit.
+    #[must_use]
+    pub const fn with_centered_content(mut self, content: CaptureExtent) -> Option<Self> {
+        if content.width() > self.output_extent.width()
+            || content.height() > self.output_extent.height()
+        {
+            return None;
+        }
+        self.content_extent = content;
+        Some(self)
+    }
+
+    /// Extent sampled from the source, excluding any centered padding.
+    #[must_use]
+    pub const fn content_extent(&self) -> CaptureExtent {
+        self.content_extent
+    }
+
+    /// Enable exponential smoothing with a linear-light mean absolute scene-cut
+    /// threshold. Reject thresholds outside the normalized range.
+    #[must_use]
+    pub fn with_temporal_smoothing(
+        mut self,
+        time_constant: Duration,
+        threshold: f32,
+    ) -> Option<Self> {
+        if !(0.0..=1.0).contains(&threshold) {
+            return None;
+        }
+        self.temporal = Some((time_constant, threshold.to_bits()));
+        Some(self)
+    }
+
+    /// Exponential response time and normalized scene-cut threshold, if enabled.
+    #[must_use]
+    pub fn temporal_smoothing(&self) -> Option<(Duration, f32)> {
+        self.temporal
+            .map(|(time, bits)| (time, f32::from_bits(bits)))
+    }
+
+    pub(crate) fn temporal_byte_len(&self) -> CaptureResult<u64> {
+        if self.temporal.is_none() {
+            return Ok(0);
+        }
+        let output = self.output_extent;
+        let tiles = u64::from(output.width().div_ceil(8)) * u64::from(output.height().div_ceil(8));
+        // One RGBA8 input, two RGBA32F histories, an R32F value per tile and one weight.
+        checked_gpu_surface_bytes(output)?
+            .checked_mul(9)
+            .and_then(|planes| planes.checked_add((tiles + 1) * 4))
+            .ok_or(CaptureError::GeometryOverflow {
+                operation: "account GPU Surface temporal textures",
+                width: output.width(),
+                height: output.height(),
+            })
+    }
+
     /// Exact raster filter.
     #[must_use]
     pub const fn filter(&self) -> GpuSurfaceFilter {
@@ -909,52 +975,26 @@ impl GpuSurfaceDescriptor {
     /// Returns a typed unsupported reason instead of silently substituting an
     /// approximate filter, storage format, or color operation.
     pub const fn validate_exact_gpu(&self) -> CaptureResult<()> {
-        if !matches!(
-            self.coordinate_space,
-            GpuSurfaceCoordinateSpace::LogicalDisplay
-        ) {
+        if self.temporal.is_some() && !matches!(self.filter, GpuSurfaceFilter::Area) {
             return Err(CaptureError::UnsupportedGpuSurface {
                 descriptor_id: self.id,
-                reason: GpuSurfaceUnsupportedReason::CoordinateSpace(self.coordinate_space),
+                reason: GpuSurfaceUnsupportedReason::TemporalSmoothing,
             });
         }
-        if !matches!(self.filter, GpuSurfaceFilter::Nearest) {
-            return Err(CaptureError::UnsupportedGpuSurface {
+        match (self.filter, self.color_pipeline) {
+            (GpuSurfaceFilter::Nearest, GpuSurfaceColorPipeline::PreserveEncoded)
+            | (GpuSurfaceFilter::Area, GpuSurfaceColorPipeline::LinearSdr) => {
+                self.validate_exact_raster()
+            }
+            (GpuSurfaceFilter::Bilinear, _) => Err(CaptureError::UnsupportedGpuSurface {
                 descriptor_id: self.id,
                 reason: GpuSurfaceUnsupportedReason::Filter(self.filter),
-            });
-        }
-        if !matches!(self.format, GpuSurfaceFormat::Rgba8Unorm) {
-            return Err(CaptureError::UnsupportedGpuSurface {
-                descriptor_id: self.id,
-                reason: GpuSurfaceUnsupportedReason::OutputFormat(self.format),
-            });
-        }
-        if !matches!(
-            self.color_pipeline,
-            GpuSurfaceColorPipeline::PreserveEncoded
-        ) {
-            return Err(CaptureError::UnsupportedGpuSurface {
+            }),
+            _ => Err(CaptureError::UnsupportedGpuSurface {
                 descriptor_id: self.id,
                 reason: GpuSurfaceUnsupportedReason::ColorPipeline(self.color_pipeline),
-            });
+            }),
         }
-        if !matches!(
-            self.source_color_space,
-            GpuSurfaceSourceColorSpace::RgbFullG22P709
-        ) {
-            return Err(CaptureError::UnsupportedGpuSurface {
-                descriptor_id: self.id,
-                reason: GpuSurfaceUnsupportedReason::SourceColorSpace(self.source_color_space),
-            });
-        }
-        if self.algorithm_revision.get() != GPU_SURFACE_ALGORITHM_REVISION.get() {
-            return Err(CaptureError::UnsupportedGpuSurface {
-                descriptor_id: self.id,
-                reason: GpuSurfaceUnsupportedReason::AlgorithmRevision(self.algorithm_revision),
-            });
-        }
-        Ok(())
     }
 
     /// Validate the exact GPU reduction/readback operations implemented by
@@ -969,6 +1009,16 @@ impl GpuSurfaceDescriptor {
     /// Returns a typed unsupported reason without changing the requested
     /// descriptor or silently falling back to approximate GPU work.
     pub const fn validate_exact_gpu_readback(&self) -> CaptureResult<()> {
+        if self.temporal.is_some() {
+            return Err(CaptureError::UnsupportedGpuSurface {
+                descriptor_id: self.id,
+                reason: GpuSurfaceUnsupportedReason::TemporalSmoothing,
+            });
+        }
+        self.validate_exact_raster()
+    }
+
+    const fn validate_exact_raster(&self) -> CaptureResult<()> {
         if !matches!(
             self.coordinate_space,
             GpuSurfaceCoordinateSpace::LogicalDisplay
@@ -1267,7 +1317,7 @@ pub struct GpuSurfaceResourceQuote {
 }
 
 impl GpuSurfaceResourceQuote {
-    /// Shareable output texture bytes across every descriptor slot.
+    /// Shareable output slots and any private temporal textures.
     #[must_use]
     pub const fn allocation_byte_len(self) -> u64 {
         self.allocation_byte_len
@@ -1404,8 +1454,10 @@ impl GpuSurfaceAdmission {
                     descriptor_id: descriptor.id(),
                 });
             }
+            let temporal_bytes = descriptor.temporal_byte_len()?;
             let route = checked_gpu_surface_bytes(descriptor.output_extent())?
                 .checked_mul(u64::from(self.slots_per_descriptor.get()))
+                .and_then(|slots| slots.checked_add(temporal_bytes))
                 .ok_or(CaptureError::GeometryOverflow {
                     operation: "account GPU Surface slots",
                     width: descriptor.output_extent().width(),

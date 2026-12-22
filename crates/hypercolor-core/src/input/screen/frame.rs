@@ -1082,10 +1082,19 @@ struct CapturePlanePoolInner {
     admission_coordinator: Option<ScreenByteAdmissionCoordinator>,
 }
 
-#[derive(Debug)]
 struct CapturePlaneBacking {
     buffer: Vec<u8>,
     _admission: Option<ScreenByteLease>,
+}
+
+// Recycled planes can still contain screen pixels.
+impl fmt::Debug for CapturePlaneBacking {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CapturePlaneBacking")
+            .field("capacity", &self.buffer.capacity())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Reusable owner pool for capture adapters that must materialize CPU pixels.
@@ -1127,6 +1136,28 @@ impl CapturePlanePool {
     ///
     /// Returns a typed allocation failure without discarding a reusable plane.
     pub fn try_acquire(
+        &self,
+        minimum_capacity: usize,
+    ) -> Result<CapturePlaneLease, CaptureFrameError> {
+        let mut lease = self.acquire_backing(minimum_capacity)?;
+        lease.clear();
+        Ok(lease)
+    }
+
+    /// The writer must replace every byte. Only newly exposed bytes need
+    /// initialization when reusing a plane from the previous frame.
+    pub(super) fn try_overwrite(
+        &self,
+        byte_len: usize,
+        write: impl FnOnce(&mut [u8]),
+    ) -> Result<PooledCapturePlane, CaptureFrameError> {
+        let mut lease = self.acquire_backing(byte_len)?;
+        lease.resize(byte_len, 0);
+        write(&mut lease);
+        Ok(lease.freeze())
+    }
+
+    fn acquire_backing(
         &self,
         minimum_capacity: usize,
     ) -> Result<CapturePlaneLease, CaptureFrameError> {
@@ -1187,9 +1218,9 @@ impl CapturePlanePool {
                 },
                 |backing| (backing, false),
             );
-            if backing.buffer.capacity() < minimum_capacity
-                && backing.buffer.try_reserve_exact(minimum_capacity).is_err()
-            {
+            // Vec reserves relative to the initialized length.
+            backing.buffer.clear();
+            if backing.buffer.try_reserve_exact(minimum_capacity).is_err() {
                 available.push(backing);
                 return Err(CaptureFrameError::PlaneAllocationFailed {
                     byte_len: minimum_capacity,
@@ -1291,10 +1322,9 @@ impl Drop for PooledCapturePlane {
 }
 
 fn recycle_plane(backing: Option<CapturePlaneBacking>, pool: &Weak<CapturePlanePoolInner>) {
-    let (Some(mut backing), Some(pool)) = (backing, pool.upgrade()) else {
+    let (Some(backing), Some(pool)) = (backing, pool.upgrade()) else {
         return;
     };
-    backing.buffer.clear();
     pool.available
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

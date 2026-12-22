@@ -450,6 +450,31 @@ async fn ddp_frames_fragment_and_push_on_the_last_packet() {
 }
 
 #[tokio::test]
+async fn ddp_fragmented_segments_keep_stride_and_push_only_the_final_byte_range() {
+    let (receiver, addr) = loopback_receiver().await;
+    let config = config_for(json!({
+        "id": "ports", "host": "127.0.0.1", "port": addr.port(), "protocol": "ddp",
+        "channels_per_pixel": 7,
+        "segments": [{ "pixel_count": 206 }, { "pixel_count": 1, "ddp_offset": 3000 }]
+    }));
+    let (backend, id) = connect(&config).await;
+    let colors = gradient(207);
+    backend.write_colors(&id, &colors).await.expect("write");
+    let packets = recv_n(&receiver, 3).await;
+    for (packet, (flags, sequence, offset, length)) in
+        packets
+            .iter()
+            .zip([(0x40, 1, 0, 1435), (0x40, 2, 1435, 7), (0x41, 3, 3000, 7)])
+    {
+        assert_eq!(&packet[..4], &[flags, sequence, 0, 1]);
+        assert_eq!(u32_be(packet, 4), offset);
+        assert_eq!(packet.len(), 10 + length);
+    }
+    assert_eq!(&packets[1][10..], &[205, 206, 207, 0, 0, 0, 0]);
+    assert_eq!(&packets[2][10..], &[206, 207, 208, 0, 0, 0, 0]);
+}
+
+#[tokio::test]
 async fn ddp_segments_land_at_their_offsets() {
     let (receiver, addr) = loopback_receiver().await;
     let config = config_for(json!({

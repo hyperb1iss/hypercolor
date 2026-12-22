@@ -16,7 +16,7 @@ use midir::{
     ConnectError, Ignore, InitError, MidiIO, MidiInput, MidiInputConnection, MidiOutput,
     MidiOutputConnection, SendError,
 };
-use nusb::transfer::{Buffer, Bulk, Out, TransferError};
+use nusb::transfer::{Bulk, Out};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, info, trace, warn};
 
@@ -27,13 +27,13 @@ use crate::transport::midi::{
     MidiResponseIngress, MidiResponseToken, MidiWorkerClient, NativeMidiSession, OpenedMidiSession,
     close_input_before_output, open_native_midi_worker,
 };
-use crate::transport::{
-    Transport, TransportError, format_hex_preview, spawn_blocking_transport_io,
-};
+use crate::transport::usb::{Pipe, Session, map_nusb_error};
+use crate::transport::{Transport, TransportError, format_hex_preview};
 
 use super::devices::{PUSH2_DISPLAY_ENDPOINT, PUSH2_DISPLAY_INTERFACE, PUSH2_MIDI_INTERFACE};
 use super::input::Push2InputRelay;
 
+#[cfg(target_os = "linux")]
 const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(1);
 const PUSH2_MIDI_SHORT_PACKET_SPACING: Duration = Duration::from_micros(500);
 const PUSH2_MIDI_SYSEX_PACKET_SPACING: Duration = Duration::from_millis(1);
@@ -476,11 +476,7 @@ fn push2_sysex_matches(token: MidiResponseToken, message: &[u8]) -> bool {
 /// Composite transport that routes `Primary` traffic over MIDI and `Bulk`
 /// traffic over a claimed USB bulk endpoint.
 pub struct Push2Transport {
-    _device: nusb::Device,
-    _display_interface: nusb::Interface,
-    bulk_endpoint_address: u8,
-    bulk_endpoint: Arc<Mutex<nusb::Endpoint<Bulk, Out>>>,
-    bulk_buffer: Arc<Mutex<Option<Buffer>>>,
+    display: Session<Pipe<nusb::Endpoint<Bulk, Out>>>,
     midi: MidiWorkerClient,
     midi_next_send_at: AsyncMutex<Option<tokio::time::Instant>>,
     stall_watch: Push2StallWatch,
@@ -580,11 +576,7 @@ impl Push2Transport {
         );
 
         Ok(Self {
-            _device: device,
-            _display_interface: display_interface_handle,
-            bulk_endpoint_address: display_endpoint,
-            bulk_endpoint: Arc::new(Mutex::new(bulk_endpoint)),
-            bulk_buffer: Arc::new(Mutex::new(Some(Buffer::new(out_max_packet_size)))),
+            display: Session::new(Pipe::new(bulk_endpoint)),
             midi,
             midi_next_send_at: AsyncMutex::new(None),
             stall_watch: Push2StallWatch::new(identity),
@@ -679,21 +671,7 @@ impl Transport for Push2Transport {
 
         match transfer_type {
             TransferType::Primary => self.send_midi(data).await,
-            TransferType::Bulk => {
-                let endpoint = Arc::clone(&self.bulk_endpoint);
-                let scratch = Arc::clone(&self.bulk_buffer);
-                let endpoint_address = self.bulk_endpoint_address;
-                let packet = data.to_vec();
-                spawn_blocking_transport_io("push2 bulk send", move || {
-                    send_bulk_locked(
-                        endpoint.as_ref(),
-                        scratch.as_ref(),
-                        endpoint_address,
-                        &packet,
-                    )
-                })
-                .await
-            }
+            TransferType::Bulk => self.display.send(data).await,
             TransferType::HidReport | TransferType::Companion => {
                 Err(TransportError::UnsupportedTransfer {
                     transport: self.name().to_owned(),
@@ -780,9 +758,10 @@ impl Transport for Push2Transport {
 
     async fn close(&self) -> Result<(), TransportError> {
         if self.closed.swap(true, Ordering::AcqRel) {
-            return Ok(());
+            return self.display.close().await;
         }
-        self.midi.close().await
+        let (display, midi) = tokio::join!(self.display.close(), self.midi.close());
+        midi.and(display)
     }
 }
 
@@ -815,39 +794,6 @@ async fn open_push2_midi_worker(
         },
     )
     .await
-}
-
-fn send_bulk_locked(
-    endpoint: &Mutex<nusb::Endpoint<Bulk, Out>>,
-    scratch: &Mutex<Option<Buffer>>,
-    endpoint_address: u8,
-    data: &[u8],
-) -> Result<(), TransportError> {
-    let mut endpoint = lock_mutex(endpoint, "bulk OUT endpoint")?;
-    let mut scratch = lock_mutex(scratch, "bulk OUT scratch buffer")?;
-    let mut buffer = scratch.take().unwrap_or_else(|| Buffer::new(data.len()));
-    if buffer.capacity() < data.len() {
-        buffer = Buffer::new(data.len());
-    }
-    buffer.clear();
-    buffer.set_requested_len(data.len());
-    buffer.extend_from_slice(data);
-
-    trace!(
-        endpoint = format_args!("0x{endpoint_address:02X}"),
-        packet_len = data.len(),
-        packet_hex = %format_hex_preview(data, 32),
-        "push2 bulk send"
-    );
-
-    let completion = endpoint.transfer_blocking(buffer, DEFAULT_IO_TIMEOUT);
-    let mut returned_buffer = completion.buffer;
-    returned_buffer.clear();
-    *scratch = Some(returned_buffer);
-
-    completion
-        .status
-        .map_err(|error| map_transfer_error(error, DEFAULT_IO_TIMEOUT))
 }
 
 fn open_push2_midi_connections(
@@ -1621,15 +1567,6 @@ fn format_device_identity(
     )
 }
 
-fn lock_mutex<'a, T>(
-    mutex: &'a Mutex<T>,
-    name: &str,
-) -> Result<std::sync::MutexGuard<'a, T>, TransportError> {
-    mutex.lock().map_err(|_| TransportError::IoError {
-        detail: format!("{name} mutex poisoned"),
-    })
-}
-
 fn map_midi_init_error(error: InitError) -> TransportError {
     TransportError::IoError {
         detail: error.to_string(),
@@ -1652,37 +1589,6 @@ fn map_midi_send_error(error: SendError) -> TransportError {
 fn map_rawmidi_send_error(error: std::io::Error) -> TransportError {
     TransportError::IoError {
         detail: format!("raw MIDI write failed: {error}"),
-    }
-}
-
-fn map_nusb_error(error: &nusb::Error) -> TransportError {
-    match error.kind() {
-        nusb::ErrorKind::NotFound => TransportError::NotFound {
-            detail: error.to_string(),
-        },
-        nusb::ErrorKind::PermissionDenied => TransportError::PermissionDenied {
-            detail: error.to_string(),
-        },
-        _ => TransportError::IoError {
-            detail: error.to_string(),
-        },
-    }
-}
-
-fn map_transfer_error(error: TransferError, timeout: Duration) -> TransportError {
-    match error {
-        TransferError::Cancelled => TransportError::Timeout {
-            timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-        },
-        TransferError::Disconnected => TransportError::Disconnected {
-            detail: error.to_string(),
-        },
-        TransferError::Fault
-        | TransferError::Stall
-        | TransferError::InvalidArgument
-        | TransferError::Unknown(_) => TransportError::IoError {
-            detail: error.to_string(),
-        },
     }
 }
 

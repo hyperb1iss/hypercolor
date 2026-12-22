@@ -11,6 +11,7 @@ const DEFAULT_IMPORT_SLOT_COUNT: usize = 8;
 
 mod capabilities;
 mod device_identity;
+pub mod dmabuf;
 mod fence;
 mod gl_external_memory;
 mod loader;

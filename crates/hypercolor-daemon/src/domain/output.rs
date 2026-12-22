@@ -371,8 +371,12 @@ pub async fn set_power(ctx: &OutputContext, requested: OutputPowerMode) {
             ctx.render_loop.write().await.pause();
         }
         OutputPowerMode::Running => {
+            // A power subscriber can wake the render thread immediately.
+            // It must see the resumed loop before it admits the next tick.
+            let mut render_loop = ctx.render_loop.write().await;
             output_power.clear_output_override(&ctx.event_bus);
-            ctx.render_loop.write().await.resume();
+            render_loop.resume();
+            drop(render_loop);
             schedule_released_output_reconnect(ctx, previous);
         }
     }

@@ -19,7 +19,6 @@ impl PendingGpuDisplayFinalize {
         yuv_layout: DisplayYuv420Layout,
         used_bytes: u64,
         mapped_bytes: u64,
-        submission_index: wgpu::SubmissionIndex,
         buffer: wgpu::Buffer,
         slot: usize,
     ) -> Self {
@@ -33,7 +32,7 @@ impl PendingGpuDisplayFinalize {
             yuv_layout,
             used_bytes,
             mapped_bytes,
-            submission_index,
+            submission_index: None,
             buffer,
             receiver: None,
             map_ready: false,
@@ -151,7 +150,9 @@ impl GpuDisplayFinalizeSurfaceSet {
             mapped_at_creation: false,
         });
         let readback_size = u64::from(padded_bytes_per_row) * u64::from(height);
-        let yuv_readback_size = u64::from(yuv_layout.word_len);
+        // Slots are exclusive across both formats. Padded RGBA covers
+        // even the last partial word of an odd-sized YUV420 frame.
+        debug_assert!(readback_size >= u64::from(yuv_layout.word_len));
         Self {
             generation,
             padded_bytes_per_row,
@@ -171,14 +172,7 @@ impl GpuDisplayFinalizeSurfaceSet {
                     mapped_at_creation: false,
                 })
             }),
-            yuv_readbacks: std::array::from_fn(|_| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("SparkleFlinger GPU display finalize YUV readback"),
-                    size: yuv_readback_size,
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                })
-            }),
+            bindings: None,
             readback_slots_in_use: [false; DISPLAY_FINALIZE_READBACK_SLOT_COUNT],
             next_readback_slot: 0,
             readback_surfaces: RenderSurfacePool::with_slot_count(
@@ -203,18 +197,13 @@ impl GpuDisplayFinalizeSurfaceSet {
 
     pub(in crate::render_thread::sparkleflinger::gpu) fn next_readback_buffer(
         &mut self,
-        format: GpuDisplayFinalizeFormat,
     ) -> Option<(usize, wgpu::Buffer)> {
         for offset in 0..DISPLAY_FINALIZE_READBACK_SLOT_COUNT {
             let slot = (self.next_readback_slot + offset) % DISPLAY_FINALIZE_READBACK_SLOT_COUNT;
             if !self.readback_slots_in_use[slot] {
                 self.readback_slots_in_use[slot] = true;
                 self.next_readback_slot = (slot + 1) % DISPLAY_FINALIZE_READBACK_SLOT_COUNT;
-                let buffer = match format {
-                    GpuDisplayFinalizeFormat::Rgba => self.readbacks[slot].clone(),
-                    GpuDisplayFinalizeFormat::Yuv420 => self.yuv_readbacks[slot].clone(),
-                };
-                return Some((slot, buffer));
+                return Some((slot, self.readbacks[slot].clone()));
             }
         }
 
@@ -243,6 +232,7 @@ impl GpuDisplayFinalizeSurfaceSet {
     /// textures were recorded to hold so the next dispatch fills them again.
     pub(in crate::render_thread::sparkleflinger::gpu) fn abandon_dispatch(&mut self, slot: usize) {
         self.release_readback_slot(slot);
+        self.bindings = None;
         self.pending_upload_buffers.clear();
         for source in [&mut self.scene_source, &mut self.face_source]
             .into_iter()

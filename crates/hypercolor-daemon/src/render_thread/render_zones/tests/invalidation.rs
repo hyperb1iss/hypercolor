@@ -180,15 +180,12 @@ fn retained_direct_canvas_invalidates_when_registry_generation_changes() {
 fn retained_direct_canvas_invalidates_when_zones_revision_changes() {
     let mut runtime = ZoneRuntime::new(4, 4);
     let registry = builtin_registry();
-    let solid_id = builtin_effect_id(&registry, "solid_color");
     let mut zone = sample_display_zone(4, 4);
+    // A static effect can return the same storage even after a fresh render.
     set_effect_zone(
         &mut zone,
-        solid_id,
-        HashMap::from([(
-            "color".into(),
-            ControlValue::linear_color([0.0, 1.0, 0.0, 1.0]),
-        )]),
+        builtin_effect_id(&registry, "rainbow"),
+        HashMap::from([("speed".into(), ControlValue::Float(180.0))]),
     );
     let display_zone_target_fps = HashMap::from([(zone.id, 30)]);
     let mut zones = Vec::new();
@@ -285,15 +282,12 @@ fn empty_display_zone_does_not_reuse_previous_face_surface() {
 fn zero_zone_display_zone_reuses_retained_surface_until_target_interval() {
     let mut runtime = ZoneRuntime::new(4, 4);
     let registry = builtin_registry();
-    let solid_id = builtin_effect_id(&registry, "solid_color");
     let mut zone = sample_display_zone(4, 4);
+    // A static effect can return the same storage even after a fresh render.
     set_effect_zone(
         &mut zone,
-        solid_id,
-        HashMap::from([(
-            "color".into(),
-            ControlValue::linear_color([0.0, 1.0, 0.0, 1.0]),
-        )]),
+        builtin_effect_id(&registry, "rainbow"),
+        HashMap::from([("speed".into(), ControlValue::Float(180.0))]),
     );
     let display_zone_target_fps = HashMap::from([(zone.id, 30)]);
     let mut zones = Vec::new();
@@ -350,11 +344,12 @@ fn zero_zone_display_zone_reuses_retained_surface_until_target_interval() {
     );
     assert_eq!(
         first_frame.surface_for_test().get_pixel(0, 0),
-        Rgba::new(0, 255, 0, 255)
+        second_frame.surface_for_test().get_pixel(0, 0)
     );
-    assert_eq!(
+    assert_ne!(
         third_frame.surface_for_test().get_pixel(0, 0),
-        Rgba::new(0, 255, 0, 255)
+        second_frame.surface_for_test().get_pixel(0, 0),
+        "the animated face should advance when its interval elapses"
     );
     assert!(
         third_frame.surface_for_test().storage_identity()

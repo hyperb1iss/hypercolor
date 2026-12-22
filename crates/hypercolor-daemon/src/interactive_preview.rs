@@ -31,6 +31,7 @@ use tokio::sync::{RwLock, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::deadline::FrameDeadline;
 use crate::domain::scene::SceneService;
 use crate::interaction_routing::{
     InteractionRoutingControl, selected_host_statuses, selected_input_availability,
@@ -839,9 +840,9 @@ async fn run_preview_lane(
         frame_tx: lane.frame_tx.clone(),
     };
     let mut lane = Some(lane);
-    let mut next_frame = Instant::now();
+    let mut next_frame = FrameDeadline::new(Instant::now());
     'run: loop {
-        let deadline = tokio::time::Instant::from_std(next_frame);
+        let deadline = tokio::time::Instant::from_std(next_frame.at);
         let action = tokio::select! {
             biased;
             () = cancel.cancelled() => PreviewLaneAction::Stop,
@@ -849,7 +850,7 @@ async fn run_preview_lane(
                 Some(command) => PreviewLaneAction::Command(command),
                 None => PreviewLaneAction::Stop,
             },
-            () = tokio::time::sleep_until(deadline) => PreviewLaneAction::Render(Instant::now()),
+            () = tokio::time::sleep_until(deadline) => PreviewLaneAction::Render,
         };
         if matches!(action, PreviewLaneAction::Stop) {
             break;
@@ -865,13 +866,11 @@ async fn run_preview_lane(
                         let keep_running = dispatched_lane.apply_command(command, &mut next_frame);
                         (dispatched_lane, next_frame, keep_running)
                     }
-                    PreviewLaneAction::Render(now) => {
-                        dispatched_lane.render(now);
-                        let next = advance_deadline(
-                            next_frame,
-                            preview_interval(dispatched_lane.spec.fps),
-                            now,
-                        );
+                    PreviewLaneAction::Render => {
+                        let now = Instant::now();
+                        let (scheduled, next) =
+                            next_frame.frame_window(dispatched_lane.spec.fps, now);
+                        dispatched_lane.render(now, scheduled);
                         (dispatched_lane, next, true)
                     }
                     PreviewLaneAction::Stop => {
@@ -924,7 +923,7 @@ impl Drop for PreviewLaneRetirementGuard {
 
 enum PreviewLaneAction {
     Command(PreviewLaneCommand),
-    Render(Instant),
+    Render,
     Stop,
 }
 
@@ -992,7 +991,11 @@ impl PreviewLane {
         ))
     }
 
-    fn apply_command(&mut self, command: PreviewLaneCommand, next_frame: &mut Instant) -> bool {
+    fn apply_command(
+        &mut self,
+        command: PreviewLaneCommand,
+        next_frame: &mut FrameDeadline,
+    ) -> bool {
         match command {
             PreviewLaneCommand::Update {
                 spec,
@@ -1001,7 +1004,7 @@ impl PreviewLane {
             } => {
                 let result = self.apply_update(spec, resources, Instant::now());
                 if result.is_ok() {
-                    *next_frame = Instant::now();
+                    *next_frame = FrameDeadline::new(Instant::now());
                 }
                 let _ = response.send(result);
                 true
@@ -1014,7 +1017,7 @@ impl PreviewLane {
         }
     }
 
-    fn render(&mut self, now: Instant) {
+    fn render(&mut self, now: Instant, scheduled_start: Instant) {
         let catalog = self.catalog.snapshot();
         let Some(scene) = catalog.resolve(self.spec.target) else {
             self.telemetry
@@ -1063,6 +1066,7 @@ impl PreviewLane {
             &self.input,
             self.spec,
             duration_millis_u64(self.started.elapsed()),
+            scheduled_start.saturating_duration_since(self.started),
             delta_secs,
         );
         match result {
@@ -1101,6 +1105,7 @@ impl PreviewLane {
                 &self.input,
                 spec,
                 duration_millis_u64(self.started.elapsed()),
+                now.saturating_duration_since(self.started),
                 now.saturating_duration_since(self.last_tick).as_secs_f32(),
             )?
         };
@@ -1248,6 +1253,7 @@ fn render_preview_scene(
     input: &PreviewLaneInput,
     spec: InteractivePreviewSpec,
     elapsed_ms: u64,
+    media_time: Duration,
     delta_secs: f32,
 ) -> Result<InteractivePreviewRender<PublishedSurface>, String> {
     let display_zone_target_fps = HashMap::new();
@@ -1257,6 +1263,7 @@ fn render_preview_scene(
         &display_zone_target_fps,
         display_descriptors,
         elapsed_ms,
+        media_time,
         delta_secs,
     );
     let rendered = match scene.zone {
@@ -1304,6 +1311,7 @@ fn preview_render_context<'a>(
     display_zone_target_fps: &'a HashMap<ZoneId, u32>,
     display_descriptors: &'a HashMap<ZoneId, DisplayDescriptor>,
     elapsed_ms: u64,
+    media_time: Duration,
     delta_secs: f32,
 ) -> RenderSceneContext<'a> {
     RenderSceneContext {
@@ -1311,6 +1319,7 @@ fn preview_render_context<'a>(
         active_scene_id: scene.scene_id,
         dependency_key: SceneDependencyKey::new(scene.zones_revision, scene.catalog_generation),
         elapsed_ms,
+        media_time,
         display_zone_target_fps,
         display_zone_descriptors: display_descriptors,
         registry: &scene.registry,
@@ -1756,7 +1765,7 @@ fn preview_surface(
         ProducerFrame::Canvas(_)
         | ProducerFrame::Surface(_)
         | ProducerFrame::ScreenPublication(_) => sparkleflinger
-            .preview_only_frame(frame, Some(request))
+            .preview_only_frame(frame, Some(request), false)
             .preview_surface
             .map(Some)
             .ok_or_else(|| UNMATERIALIZED_PREVIEW.to_owned()),
@@ -1785,19 +1794,6 @@ fn preview_surface(
 
 const UNMATERIALIZED_PREVIEW: &str =
     "preview frame could not be materialized on its isolated device";
-
-fn preview_interval(fps: u32) -> Duration {
-    Duration::from_secs_f64(1.0 / f64::from(fps.max(1)))
-}
-
-fn advance_deadline(mut deadline: Instant, interval: Duration, now: Instant) -> Instant {
-    loop {
-        deadline = deadline.checked_add(interval).unwrap_or(now);
-        if deadline > now {
-            return deadline;
-        }
-    }
-}
 
 fn duration_millis_u64(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)

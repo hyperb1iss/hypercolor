@@ -7,8 +7,8 @@ use std::thread;
 #[cfg(test)]
 use super::super::ExactBoxNode;
 use super::super::{
-    CaptureSourceId, CpuReductionExecutor, ExactBoxList, ScreenCommittedState,
-    ScreenPreparedWorkerToken, ScreenPublicationHub, ScreenResourceLifetime, ScreenWorkerBinding,
+    CaptureSourceId, CpuReductionExecutor, ExactBoxList, ScreenPreparedWorkerToken,
+    ScreenPublicationHub, ScreenResourceLifetime, ScreenWorkerBinding,
     ScreenWorkerExactLedgerBuilder, ScreenWorkerLedgerBuildError, ScreenWorkerPreparationTicket,
 };
 use super::{
@@ -70,13 +70,10 @@ pub(in crate::input::screen) trait CapturePublicationSource:
 pub(in crate::input::screen) trait CaptureOwnedSource {
     fn source_id(&self) -> &CaptureSourceId;
 
-    fn belongs_to_authority(&self, authority: &ScreenCommittedState) -> bool;
+    fn should_retain(&self, hub: &ScreenPublicationHub) -> bool;
 }
 
-/// One exact source a worker owns on behalf of a committed runtime binding.
-///
-/// The record outlives nothing: it is reaped as soon as the committed plan
-/// no longer owns its binding, releasing the runtime lifetime with it.
+/// Keeps the source alive while its runtime is preparing or committed.
 pub(in crate::input::screen) struct CaptureOwnedSourceRecord {
     source_id: CaptureSourceId,
     binding: ScreenWorkerBinding,
@@ -102,8 +99,8 @@ impl CaptureOwnedSource for CaptureOwnedSourceRecord {
         &self.source_id
     }
 
-    fn belongs_to_authority(&self, authority: &ScreenCommittedState) -> bool {
-        authority.owns_runtime_binding(&self.binding)
+    fn should_retain(&self, hub: &ScreenPublicationHub) -> bool {
+        super::retain_runtime_binding(hub, &self.binding)
     }
 }
 
@@ -449,14 +446,12 @@ where
         &self,
         authority: CaptureSessionAuthority,
     ) -> bool {
-        let committed = self.hub().map(|hub| hub.committed_state());
+        let hub = self.hub();
         let mut removed = None;
         let current = self
             .with_current_owned_sources(authority, |owned_sources| {
                 removed = Some(owned_sources.extract_if(|source| {
-                    !committed
-                        .as_ref()
-                        .is_some_and(|committed| source.belongs_to_authority(committed))
+                    !hub.as_ref().is_some_and(|hub| source.should_retain(hub))
                 }));
             })
             .is_some();

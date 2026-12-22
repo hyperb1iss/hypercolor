@@ -1,149 +1,135 @@
 +++
-title = "Input capture"
-description = "Let effects react to your keyboard and mouse: how consent works, what Hypercolor can and cannot see on Linux and Windows, and why a Windows service sees nothing."
+title = "Input and screen capture"
+description = "Let effects react to your keys, your mouse, your touch surfaces, and your screen: what you are agreeing to, what Hypercolor can see, and how to set it up on Linux, Windows, and macOS."
 weight = 125
 +++
 
-Some effects react to what you are doing: a ripple that spreads from each keypress, a glow that tracks your cursor, a shockwave on every click. For any of that to work, Hypercolor has to be able to observe your keyboard and mouse, and that is exactly the kind of capability you should have to turn on deliberately.
+Some effects respond to you: a ripple that spreads from each key you press, a glow that follows the cursor, a rig that matches the colors on your screen. For those to work, Hypercolor needs to see your input or your display. That deserves a clear choice, so this page explains what each switch allows and what it never does.
 
-This page covers:
+## Keyboard and mouse
 
-- The consent switch, and what each half of it grants
-- What Hypercolor can and cannot see on each platform
-- Why a Windows daemon installed as a service sees nothing at all, and what to do instead
+Input capture is off until you turn it on. Before that, Hypercolor doesn't open your keyboard or mouse at all.
 
----
+Apply an effect that reacts to input, such as **Keystrike** or **Overdrive**, and a banner above the preview offers **Enable input access**. You can also use **Settings**, **Input Access**, where **Keyboard** and **Mouse** are separate switches. Turn the mouse off and Hypercolor never reads your pointer, while key effects keep working.
 
-## Consent comes first
+Turning a switch on allows capture. It doesn't start it. [When capture runs](#when-capture-runs) says what opens your keyboard and mouse, and how to see whether they are open now.
 
-Input capture is off until you turn it on. Nothing observes your keyboard or mouse before that: no device is opened on Linux, and no registration is taken on Windows.
+{% <callout type="info" title="The switches are locked?"> %}
+These are protected settings: a web page open in an ordinary browser tab can't change them. Use the desktop app, or see [Protected settings](@/guide/configuration.md#protected-settings) for how to change them without it.
+{% </callout> %}
+
+### What is captured
+
+Hypercolor sees **which physical key** was pressed, by its position on the board, and not the character it typed. The key next to Caps Lock is always `a`, whether your layout prints A, Q, or something else there. That is what makes an effect behave the same on every keyboard layout.
+
+It sees key presses and releases, mouse buttons, the wheel, pointer movement, and which device each came from. It doesn't see your clipboard, window titles, or which application you are using. It doesn't store any of it, and nothing is sent off your machine unless you open the daemon to your network and give someone a key with full control.
+
+### Keys as touches
+
+On some keyboards with a light under every key, a key press also counts as a touch at that key's place on the board, so a ripple starts under your finger. This works on Razer keyboards with per-key lighting and on the Corsair K70 Core RGB. A press on any other keyboard lands on those boards at the matching key.
+
+## Touch surfaces
+
+Devices with their own pads and buttons feed effects directly: ROLI Blocks, Ableton Push 2, and Nanoleaf Shapes and Canvas panels. They don't need the keyboard and mouse switches, because they are lighting hardware you already connected. **Touch Ripple** is a good first effect to try, and **Echo Loop**, **Stir**, **Fracture**, and **Interference** also respond to touches, keys, and clicks.
+
+Where a touch lands follows your layout, so place the device in [Studio](@/studio/layouts.md) where it really sits.
+
+## Screen capture
+
+**Ambilight** and **Screen Cast** mirror your display onto your lights. A [screen layer](@/studio/layers.md) can do it too. The switch is **Settings**, **Screen Capture**.
+
+| System | Default | How you choose what to share |
+|---|---|---|
+| Windows | On | Pick a monitor in Settings. Windows shows no permission prompt. |
+| Linux (Wayland) | Off | Your desktop opens its own screen picker the first time. Hypercolor remembers the answer. |
+| Linux (X11) | Not available | Screen capture needs a Wayland session with a desktop portal and PipeWire. |
+| macOS | Off | Allow **Screen Recording**, then pick a display, window, or app. A display is remembered. Windows and apps have to be picked again after a restart. |
+
+Screen capture settings are protected in the same way as the input switches. The color, smoothing, and grid options are described in [Configuration](@/guide/configuration.md#capture).
+
+## When capture runs, and how to stop it { #when-capture-runs }
+
+Hypercolor opens your microphone, keyboard, mouse, or screen when something asks for it, and closes it again when nothing does. Any of these can ask:
+
+- an effect or a layer that uses it, in any zone that is on
+- an interactive effect preview that is open in a browser
+- the terminal interface, which listens to your audio source for as long as it is open
+- another program connected to Hypercolor, such as Home Assistant with its audio option on
+
+So changing one effect stops capture only if nothing else is asking. To see whether it is running, look at the status line in **Settings**:
+
+| Section | Not running | Running |
+|---|---|---|
+| **Audio** | "Idle" | "Signal detected" or "Quiet" |
+| **Input Access** | "Ready" | "Capturing input for the active effect" |
+| **Screen Capture** | "Ready" | "Capturing your screen" |
+
+**To be sure it stops, turn the switch off** in the same section: **Audio capture**, **Keyboard and mouse input**, or **Screen capture**. That takes effect immediately, and nothing can start capture again until you turn it back on.
+
+Without the web UI, turn them off in the config file and restart the daemon:
 
 ```toml
+[audio]
+enabled = false
+
 [input]
-enabled = true
-keyboard = true
-mouse = true
+enabled = false
+
+[capture]
+enabled = false
 ```
-
-`keyboard` and `mouse` are separate on purpose. Declining the mouse is not a filter applied after the fact: on Windows the daemon never registers for mouse input at all, so no pointer position can reach it even by accident, and on Linux pointer nodes are never opened. If you want key-reactive effects without handing over your cursor position, turn `mouse` off and everything else keeps working.
-
-The UI has a one-click version of the same switch. When an interactive effect is active and capture is off, a banner appears above the preview offering to enable it.
-
-**Capture is also demand-gated.** Even with consent granted, Hypercolor only listens while an effect that declares input reactivity is running. Switch to a non-interactive effect and the devices close again.
-
-### Choose where interaction comes from
-
-Host capture and browser preview input are separate sources. Configure their routing in Settings under **Input Access**, or set it directly:
-
-```toml
-[input]
-daemon_route = "host"
-preview_route = "browser"
-```
-
-Each route accepts `host`, `browser`, or `merge`. `daemon_route` controls the input used for authoritative device output. `preview_route` controls each interactive browser preview. Browser input is addressed to the preview that opened it, so two tabs or preview panels do not accidentally drive each other. `merge` combines host and addressed browser state only when that behavior is intentional.
-
-The web UI subscribes to the keyed `interactive_preview` topic before it sends pointer or key events. Every `input_inject` message names the preview it drives, so a client owns the matching subscribe and unsubscribe lifecycle for that preview id.
-
----
-
-## What gets captured
-
-Only what an effect can actually use, and never the text you type.
-
-Hypercolor records **which physical key** was pressed, not which character it produced. A key is identified by its position on the keyboard: the key where `A` sits on a US QWERTY layout is always `a`, whether your layout prints `A`, `Q`, or something else on it. That is what lets a WASD-driven effect work identically on a French AZERTY keyboard, and it is also why the capture is a poor keylogger: it does not know your layout, your modifiers' effect on characters, or your composed input.
-
-Captured: key positions with press and release timing, mouse buttons, wheel travel, pointer motion, and which device each came from. Not captured: typed text, clipboard, window titles, or what application you are using.
-
-Input never leaves your machine unless you explicitly enable a remote surface, and the WebSocket protocol applies its own privacy gate on top.
-
----
 
 ## Linux
 
-Hypercolor reads input events directly from `/dev/input/event*`. That needs read
-access to those device nodes, which the `70-hypercolor-input.rules` udev rule
-grants. The `.deb` and AUR packages install it automatically. The prebuilt
-one-liner retains the rule with the active release but never applies it because
-it never asks for `sudo`. After the one-liner, follow the
-[manual permissions steps](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access).
-On a source checkout, run:
+Reading keys and mouse movement needs permission to open `/dev/input/event*`. The `.deb`, the AUR package, and the NixOS module set that up for you. The release installer doesn't, so after using it, [install the permission rules yourself](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access). From a source checkout, run:
 
 ```bash
 just udev-install
 ```
 
-An install made from a pre-0.3.0 prebuilt payload does not include the input rules; copy `udev/70-hypercolor-input.rules` from a repo checkout to `/etc/udev/rules.d/`, or upgrade.
-
-Then replug the device, or log out and back in for group membership to take effect. Installing the rules heals a running daemon: it rescans and picks up newly readable devices without a restart.
-
-If the rules are missing, the UI banner says so and shows the command. Diagnostics distinguish three states that look identical from the outside: capture is off, capture is on but every device node is unreadable, and capture is on and working.
-
----
+Then unplug the device and plug it back in, or log out and in again. A running daemon notices without a restart.
 
 ## Windows
 
-Hypercolor uses the Raw Input API, which observes keyboard and mouse activity while the daemon sits in the background with no window focus. There is no permission prompt and no setting to grant, but there is one hard constraint, and it is worth understanding because it fails silently.
+Nothing to grant, but the daemon has to run in your own desktop session. A Windows service, or a scheduled task set to "run whether the user is logged on or not", can't see your keyboard or mouse, and Windows doesn't report an error when that happens. Hypercolor detects it and says so in the banner. The desktop app always runs in your session, so this only matters if you set the daemon up yourself.
 
-### Run the daemon in your own session
+Two things stay invisible:
 
-**Raw Input cannot cross a session boundary.** A Windows service runs on its own window station with its own desktop, and it never receives a single keystroke or mouse movement from your desktop. This does not produce an error: every call succeeds, and input simply never arrives.
+- **Programs running as administrator.** Windows hides their input from ordinary programs, so typing in an administrator terminal does nothing to your lights.
+- **The lock screen, permission prompts, and Ctrl+Alt+Del.** Effects hold the last cursor position and carry on when you return.
 
-The same applies to a scheduled task configured to "run whether the user is logged on or not", which gets a non-interactive window station inside an otherwise ordinary session.
-
-So if you want input-reactive effects on Windows, run the foreground Hypercolor daemon in your own desktop session rather than installing it as a service. The daemon detects this case explicitly and reports it: the UI banner will tell you it has no interactive desktop rather than leaving you to wonder why a ripple effect does nothing.
-
-### Two things stay invisible, by design
-
-- **Elevated windows.** An unelevated daemon cannot observe input destined for an elevated application. Typing into an administrator terminal produces nothing. This is Windows' user interface privilege isolation doing its job, and Hypercolor does not ask for an exemption; a lighting daemon has no business holding one.
-- **Secure desktop.** UAC prompts, the lock screen, and Ctrl+Alt+Del are invisible, and the cursor position is unreadable there. Hypercolor holds its last known cursor position across those moments so effects do not lurch when you unlock.
-
-Neither case produces a signal that input was skipped. If an effect seems to miss keystrokes only in an admin window, this is why.
-
-### Remote Desktop works
-
-An RDP session is a legitimate interactive session with its own desktop, and Hypercolor treats it as one. Virtual RDP keyboards and mice are captured normally; diagnostics label them so they do not look like phantom hardware.
-
----
+Remote Desktop sessions work normally.
 
 ## macOS
 
-macOS uses native Core Graphics session event taps. Keyboard and pointer
-capture are independent, event-driven sources. The keyboard source reports
-physical key locations, modifiers, media keys, repeats, and releases. The
-pointer source reports global position, motion, buttons, exact wheel units,
-trackpad phases, and momentum.
+The keyboard needs **Input Monitoring** permission, and the mouse doesn't. Hypercolor never asks on its own. Under **Settings**, **Input Access**, turn on **Keyboard and mouse input** and press **Authorize**. Then allow Hypercolor in **System Settings > Privacy & Security > Input Monitoring**. Screen capture works the same way with **Screen Recording**.
 
-Keyboard listening requires **Input Monitoring** permission. Hypercolor first
-checks the current grant without prompting. Only an explicit authorization
-action may open the system prompt. Pointer-only effects do not request Input
-Monitoring, and Hypercolor does not request Accessibility or Apple Events
-access for host input.
-
-A permission loss, secure-input gap, session lock, disabled tap, or source
-restart releases every held key and button before capture resumes. This keeps
-interactive effects from retaining phantom input across a protected desktop
-transition.
-
----
-
-## Checking whether it is working
-
-The daemon's status reports how many input devices are open and streaming, and, when input is not flowing, a reason:
+Without the app, you can start the same requests from a terminal. They need [protected access](@/guide/configuration.md#protected-settings) to the daemon:
 
 ```bash
-hypercolor status
+hypercolor access authorize-input-monitoring
+hypercolor access authorize-screen-recording
+hypercolor access choose-screen-source
 ```
 
-`devices_opened` counts devices that are genuinely streaming, not devices that merely exist. If it is zero while capture is on, the reason field says whether that is missing permissions, no interactive desktop, or a backend that could not start.
+When the screen locks or a password field takes over the keyboard, Hypercolor releases every key it thought was held, so an effect never gets stuck.
 
----
+## Input from a browser preview
 
-## Turning it off
+You can also play with an interactive effect by clicking and typing on its preview in the web UI. By default, what you do in a preview stays in that preview, and your lights follow the keyboard and mouse of the machine Hypercolor runs on. Change that with **Effects on your devices** and **Interactive previews** under **Input Access**, or in the config file:
 
 ```toml
 [input]
-enabled = false
+daemon_route  = "host"      # What drives your lights
+preview_route = "browser"   # What drives each preview
 ```
 
-Capture stops immediately, every device closes, and all held state clears, so no key or button can be left stuck on in an effect's view of the world.
+Each accepts `host` (the machine Hypercolor runs on), `browser` (what you do in the preview), or `merge` (both).
+
+## Checking whether it is working
+
+```bash
+hypercolor diagnose --check input
+```
+
+This names the problem when input isn't arriving, such as missing permissions on Linux or a daemon running outside your desktop session on Windows. A capture source that is simply switched off, or waiting for something to use it, isn't an error.

@@ -1,313 +1,271 @@
 +++
 title = "GLSL shader effects"
-description = "Fragment shaders via the SDK run as WebGL2 inside Servo. Full pixel control, audio uniforms, LED-safe patterns."
+description = "Write an effect as a fragment shader: the uniforms you get, how controls and sound reach your shader, hooks for everything else, and how to find errors."
 weight = 80
 template = "page.html"
 +++
 
-A GLSL effect runs a WebGL2 fragment shader for every canvas pixel on every frame. You write the pixel math; the SDK builds the full-screen quad, plumbs the uniforms, wires the audio pipeline, and bundles everything into a single HTML artifact. That artifact ships to the daemon as an HTML effect and renders through Servo's WebGL2 context, exactly like a TypeScript canvas effect does.
+In a shader effect you write one small program in GLSL that computes the color of a single pixel, and it runs for every pixel of the canvas. That suits noise, waves, warped patterns, and anything else where the color follows from the position. If you need to keep track of things, such as particles, a [canvas effect](@/effects/typescript-effects.md) is easier.
 
-That last point is the one thing to internalize before writing a line of GLSL: **there is no native GPU shader lane.** A `.glsl` effect is not compiled to SPIR-V, handed to wgpu, or run as a Rust renderer. It becomes a WebGL2 program inside a Servo session. The phrase "native shader" in older notes is wrong, and the runtime proves it.
+Shader effects are WebGL2 pages, bundled into one HTML file like any other effect. Everything you know about WebGL2 and GLSL ES 3.00 fragment shaders applies.
 
-{% <callout type="warning"> %}
-GLSL effects render as WebGL2 in Servo, not on a native GPU pipeline. The daemon's renderer factory has no runnable shader path: `EffectSource::Shader` returns `shader effect '...' is not runnable yet`, requesting `gpu` acceleration errors outright, and `auto` falls back to CPU with `gpu effect renderer acceleration is not available yet`. SDK GLSL effects sidestep all of that by shipping as `EffectSource::Html`. The wgpu lane is future work. See [Renderer internals](@/architecture/renderer-internals.md).
-{% </callout> %}
+## A complete shader effect
 
-{{< img path="img/ui/effects.webp" alt="Effect gallery in the web UI" />}}
-
-## The `effect()` signature
-
-An effect is a TypeScript module that imports a GLSL string and hands it to `effect()`:
+A shader effect consists of two files in one folder. `main.ts` declares it:
 
 ```typescript
-import { effect, num } from "hypercolor";
-import shader from "./fragment.glsl";
-
-export default effect(
-  "Borealis",
-  shader,
-  {
-    intensity: num("Intensity", [0, 100], 82),
-    palette: ["Aurora", "SilkCircuit", "Frost"],
-    speed: num("Speed", [1, 10], 5),
-  },
-  { description: "Aurora curtains with layered shader motion" },
-);
-```
-
-Everything else is GLSL.
-
-```typescript
-effect(name, shader, controls, options?)
-```
-
-| Parameter  | Type              | Purpose                                                              |
-| ---------- | ----------------- | -------------------------------------------------------------------- |
-| `name`     | `string`          | Display name                                                         |
-| `shader`   | `string`          | GLSL fragment shader source, usually imported from `.glsl`           |
-| `controls` | `ControlMap`      | Controls that become GLSL uniforms                                   |
-| `options`  | `EffectFnOptions` | Metadata + `audio`, `preserveDrawingBuffer`, `setup`, `vertexShader` |
-
-Shader source is imported as a string. Scaffolded workspaces declare `.glsl` as a text import in `bunfig.toml`, so `import shader from './fragment.glsl'` works in `bun run build` with no extra wiring.
-
-{% <callout type="info"> %}
-Scaffolded workspaces pull `hypercolor` from npm by default; engine-development workspaces pin it with a `file:` spec instead. The import line stays `hypercolor` either way. See [Setup & workspace](@/effects/setup.md) for how the spec resolves.
-{% </callout> %}
-
-## Built-in uniforms
-
-The SDK registers these uniforms automatically. You don't declare them in controls, and you don't register them in `setup`:
-
-```glsl
-uniform float iTime;       // elapsed seconds
-uniform vec2  iResolution; // canvas size in pixels
-uniform vec2  iMouse;      // normalized pointer position, live when input: true
-```
-
-Declare `input: true` in the options and the SDK registers two more and drives all three from the host pointer every frame:
-
-```glsl
-uniform float iMouseDown;  // 1 while any button is held, 0 otherwise
-uniform float iWheel;      // accumulated line scroll
-```
-
-Always UV-normalize against `iResolution` so the shader is resolution-independent:
-
-```glsl
-vec2 uv = (gl_FragCoord.xy - 0.5 * iResolution.xy) / iResolution.y;
-```
-
-The daemon canvas defaults to 640×480 but is configurable, and it can resize mid-session at a frame boundary. Never assume a fixed aspect ratio or pixel size; derive everything from `iResolution`.
-
-## Controls become uniforms
-
-Every control you declare becomes a GLSL uniform. The name is derived by capitalizing the first letter of the control key and prefixing `i` (`deriveUniformName` in the SDK, `key → iKey`):
-
-| Control key   | Uniform                                       |
-| ------------- | --------------------------------------------- |
-| `speed`       | `uniform float iSpeed;`                       |
-| `trailLength` | `uniform float iTrailLength;`                 |
-| `palette`     | `uniform int iPalette;`                       |
-| `mirror`      | `uniform int iMirror;` (booleans become ints) |
-| `tintColor`   | `uniform vec3 iTintColor;` (color picker)     |
-
-Write the uniform declaration at the top of your shader; the SDK pushes the value before every draw. Boolean and combobox controls upload through integer uniform calls (`uniform1i`), so declare them as `int`, not `float`.
-
-```glsl
-uniform float iSpeed;
-uniform float iIntensity;
-uniform int   iPalette;
-
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * iResolution.xy) / iResolution.y;
-    float t = iTime * (0.25 + iSpeed * 0.08);
-    // ...
-}
-```
-
-You can override the uniform name per control with the `uniform` option on any control factory:
-
-```typescript
-speed: num("Speed", [1, 10], 5, { uniform: "uSpeed" });
-```
-
-The build step validates this binding. `bun run build` parses your shader for `uniform <type> i<Name>;` declarations and cross-checks them against the controls you declared. A control with no matching uniform is a hard error; a uniform with no matching control is a warning. Keeping the default names is the path of least friction.
-
-### Magic controls
-
-Two control keys carry special behavior in shaders:
-
-- **`speed`.** A control named `speed` triggers automatic normalization: the SDK maps the raw slider value out of its declared range into a usable scalar before writing the uniform. You still declare `uniform float iSpeed;` and multiply it into time.
-- **`palette`.** Every combobox control uploads as an integer uniform carrying the selected index, so a control named `palette` arrives as `uniform int iPalette` whichever way you declared it: `combo()`, `paletteControl()`, `font()`, or a bare string-array shorthand. Branch on `iPalette` inside a `palette()` function to pick the color math.
-
-What `paletteControl()` changes is not the uniform but the value your `setup` and `frame` hooks read from `ctx.controls`. If you want to sample the registry in TypeScript rather than branch on an index in GLSL, do it there. See [Palettes](@/effects/palettes.md) for that pattern.
-
-## Audio uniforms
-
-Set `audio: true` in the options and the SDK registers a full set of audio uniforms, pushing fresh values every frame:
-
-```glsl
-uniform float iAudioLevel;            // overall RMS (0-1)
-uniform float iAudioBass;             // bass band (0-1)
-uniform float iAudioMid;              // mid band (0-1)
-uniform float iAudioTreble;           // treble band (0-1)
-uniform float iAudioBeat;             // 1 on detected beat frame, 0 otherwise
-uniform float iAudioBeatPulse;        // decaying pulse (1 -> 0)
-uniform float iAudioBeatPhase;        // phase inside current beat (0-1)
-uniform float iAudioBeatConfidence;   // confidence (0-1)
-uniform float iAudioOnset;            // 1 on transient onset frame
-uniform float iAudioOnsetPulse;       // decaying onset (1 -> 0)
-uniform float iAudioSpectralFlux;     // overall spectrum change rate
-uniform float iAudioHarmonicHue;      // Circle of Fifths hue (0-360)
-uniform float iAudioChordMood;        // -1 minor ... +1 major
-uniform float iAudioBrightness;       // spectral centroid (0-1)
-uniform float iAudioMomentum;         // level derivative (-1..1)
-uniform float iAudioSwell;            // positive momentum (0-1)
-uniform float iAudioTempo;            // estimated BPM
-uniform vec3  iAudioFluxBands;        // band-specific flux [bass, mid, treble]
-```
-
-Shaders get a deliberate **subset** of the audio surface. There are no `chromagram`, `melBands`, or `dominantPitch` uniforms; those exist in the canvas API only. If a shader genuinely needs pitch-class energy, drop to a [TypeScript canvas effect](@/effects/typescript-effects.md) instead. The full per-frame audio model and the Rust-vs-TypeScript field-name split live in [Audio reactivity](@/effects/audio.md).
-
-Typical shader uses:
-
-```glsl
-// a subtle breathing that tightens on beats
-float pulse = max(iAudioBeatPulse, iAudioBass * 0.8 + iAudioLevel * 0.4);
-
-// harmonic tinting across the screen
-vec3 hueCol = vec3(
-    0.5 + 0.5 * cos(radians(iAudioHarmonicHue) + vec3(0.0, 2.094, 4.189))
-);
-
-// minor chords cool, major chords warm
-float mood = iAudioChordMood;
-vec3 warm = mix(vec3(0.2, 0.4, 0.8), vec3(1.0, 0.6, 0.2), clamp(mood * 0.5 + 0.5, 0.0, 1.0));
-```
-
-{% <callout type="tip"> %}
-Drive beats through motion, not raw brightness. Mapping the binary `iAudioBeat` straight onto luminance strobes the LEDs. Reach for `iAudioBeatPulse` (a decaying envelope) and gate it by `iAudioBeatConfidence` so non-rhythmic music doesn't twitch the whole rig.
-{% </callout> %}
-
-## A minimal shader effect
-
-```glsl
-#version 300 es
-precision highp float;
-
-out vec4 fragColor;
-
-uniform float iTime;
-uniform vec2  iResolution;
-uniform float iSpeed;
-uniform float iIntensity;
-uniform int   iPalette;
-uniform float iAudioBeatPulse;
-uniform float iAudioBass;
-
-vec3 paletteColor(float t, int mode) {
-    if (mode == 1) return mix(vec3(0.95, 0.35, 0.18), vec3(1.00, 0.80, 0.25), t);
-    if (mode == 2) return mix(vec3(0.05, 0.18, 0.42), vec3(0.25, 0.85, 0.95), t);
-    return mix(vec3(0.12, 0.58, 0.95), vec3(0.68, 0.22, 1.00), t);
-}
-
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * iResolution.xy) / iResolution.y;
-    float t = iTime * (0.25 + iSpeed * 0.08);
-    float pulse = max(iAudioBeatPulse, iAudioBass * 0.8);
-    float swirl = sin(uv.x * (3.0 + pulse * 2.0) + t) + cos(uv.y * 4.5 - t * 1.4);
-    float bloom = smoothstep(1.15, 0.12, length(uv) - swirl * (0.08 + pulse * 0.12));
-    float intensity = clamp(iIntensity / 100.0, 0.0, 1.0);
-
-    vec3 col = paletteColor(0.5 + 0.5 * sin(t + swirl + pulse * 3.0), iPalette);
-    col *= mix(0.28, 1.2, bloom) * mix(0.35, 1.1, intensity + pulse * 0.2);
-
-    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
-}
-```
-
-Paired with the TypeScript stub:
-
-```typescript
-import { effect } from "hypercolor";
+import { effect, num, paletteControl } from "hypercolor";
 import shader from "./fragment.glsl";
 
 export default effect(
   "Swirl",
   shader,
   {
-    intensity: [0, 100, 70],
-    palette: ["Aurora", "Fire", "Ocean"],
-    speed: [1, 10, 5],
+    palette: paletteControl("Palette", ["Aurora", "Fire", "Ocean"]),
+    speed: num("Speed", [1, 10], 5),
+    intensity: num("Intensity", [0, 200], 100, { normalize: "percentage" }),
   },
-  { audio: true, description: "A layered audio-reactive swirl" },
+  { audio: true, description: "Slow swirls that swell with the bass" },
 );
 ```
 
-Two shader-shape rules the SDK assumes: target GLSL ES 3.00 (`#version 300 es` on the first line) and write to a single `out vec4 fragColor`. The default vertex shader the SDK supplies draws a full-screen quad from an `aPosition` attribute, so your fragment shader is the entire surface. If you need a custom vertex stage or a persisting drawing buffer, pass `vertexShader` or `preserveDrawingBuffer: true` in the options.
+`fragment.glsl` draws it:
 
-## GLSL patterns for LED work
+```glsl
+#version 300 es
+precision highp float;
 
-Fragment shaders on LED hardware are not the same as fragment shaders on a monitor. The daemon samples your canvas at LED positions, so every "pixel you draw" is a color being emitted from a real diode. Rules that actually help:
+uniform float iTime;
+uniform vec2 iResolution;
+uniform int iPalette;
+uniform float iSpeed;
+uniform float iIntensity;
+uniform float iAudioBass;
+uniform float iAudioBeatPulse;
 
-**Normalize UV once and reuse it.**
+out vec4 fragColor;
+
+vec3 paletteColor(float t, int which) {
+  if (which == 1) return mix(vec3(0.55, 0.0, 0.0), vec3(1.0, 0.55, 0.0), t); // Fire
+  if (which == 2) return mix(vec3(0.0, 0.12, 0.25), vec3(0.22, 0.8, 0.8), t); // Ocean
+  return mix(vec3(0.0, 0.74, 0.83), vec3(0.42, 0.17, 1.0), t); // Aurora
+}
+
+void main() {
+  vec2 uv = (gl_FragCoord.xy - 0.5 * iResolution.xy) / iResolution.y;
+  float t = iTime * iSpeed;
+  float push = 0.5 * iAudioBass + 0.4 * iAudioBeatPulse;
+
+  float swirl = sin(uv.x * 3.0 + t) + cos(uv.y * 4.5 - t * 1.4);
+  float glow = smoothstep(1.0 + push, 0.1, length(uv) - 0.12 * swirl);
+
+  vec3 color = paletteColor(0.5 + 0.25 * swirl, iPalette);
+  fragColor = vec4(clamp(color * glow * glow * iIntensity, 0.0, 1.0), 1.0);
+}
+```
+
+Start the shader with `#version 300 es` on the first line and write the color to one `out vec4`.
+
+`iTime * iSpeed` is the simplest way to use a speed slider, but the picture jumps when someone moves it. The [hooks section](#setup-and-frame-hooks) has a version that does not.
+
+The `glsl` template of the [scaffolder](@/effects/setup.md) gives you this layout. If your editor or `bunx tsc --noEmit` complains that it cannot find `./fragment.glsl`, add the small declaration file from [type-checking](@/effects/setup.md#type-checking).
+
+## The `effect()` call
+
+```typescript
+effect(name, shader, controls, options?)
+```
+
+`description`, `author`, `category`, `presets`, `audio`, `input`, and `screen` work as they do for [canvas effects](@/effects/typescript-effects.md#the-canvas-call). Four options exist only here:
+
+| Option | What it does |
+| --- | --- |
+| `setup` | Runs once, after the shader has compiled. See [hooks](#setup-and-frame-hooks) |
+| `frame` | Runs before every frame. See [hooks](#setup-and-frame-hooks) |
+| `vertexShader` | Replaces the built-in vertex shader, which covers the canvas with one rectangle. Yours receives the corner as `in vec2 aPosition` |
+| `preserveDrawingBuffer` | Keeps the last picture, for shaders that `discard` pixels |
+
+## Built-in uniforms
+
+Declare the ones you use. The SDK fills them in before every frame:
+
+```glsl
+uniform float iTime;       // seconds. Stops while output is paused
+uniform vec2  iResolution; // canvas size in pixels
+```
+
+With `input: true` you also get the pointer:
+
+```glsl
+uniform vec2  iMouse;      // pointer position from 0 to 1, counted from the top left
+uniform float iMouseDown;  // 1 while a mouse button is held
+uniform float iWheel;      // total scrolling so far. 120 is one notch of a mouse wheel
+```
+
+`gl_FragCoord` counts from the bottom and `iMouse.y` from the top, so flip one of them before you compare the two: `vec2(iMouse.x, 1.0 - iMouse.y)`. For keys and touches, use a [hook](#setup-and-frame-hooks).
+
+The canvas is 640×480 by default, but people can change it, and an effect on part of a zone gets a canvas in the shape of those devices. Derive everything from `iResolution`:
 
 ```glsl
 vec2 uv = (gl_FragCoord.xy - 0.5 * iResolution.xy) / iResolution.y;
 ```
 
-This gives you `[-aspect/2, aspect/2]` horizontally and `[-0.5, 0.5]` vertically. Centered, aspect-corrected, resolution-independent.
+With this line, `uv` is zero in the middle and runs from -0.5 to 0.5 from bottom to top, and circles stay round.
 
-**Clamp final output.** Let the shader blow out internally if it wants, but saturate before the fragment color. Otherwise the daemon samples out-of-range values and the LED output becomes unpredictable.
+## Controls become uniforms
 
-```glsl
-col = clamp(col, 0.0, 1.0);
-fragColor = vec4(col, 1.0);
+Each control arrives in a uniform named `i` plus its key with a capital letter:
+
+| Control | Declare it as |
+| --- | --- |
+| `speed: num(...)` | `uniform float iSpeed;` |
+| `trailLength: num(...)` | `uniform float iTrailLength;` |
+| `palette: paletteControl(...)` or `combo(...)` | `uniform int iPalette;` The position in the list, starting at 0 |
+| `mirror: toggle(...)` | `uniform bool iMirror;` or `int` |
+| `tint: color(...)` | `uniform vec3 iTint;` Red, green, and blue from 0 to 1 |
+
+The build compares your controls with the uniforms in the shader, and stops if one is missing:
+
+```text
+Shader binding validation failed for effects/swirl/main.ts: missing control uniforms iSpeed
 ```
 
-**Suppress white blowout.** When all three channels converge on 1.0, the LED looks flat white and loses all hue. A hue-preserving soft clamp keeps saturation:
+It looks for lines of the form `uniform float iSpeed;`. Declare one uniform per line and leave out qualifiers such as `highp`, or it will not find them.
 
-```glsl
-float peak = max(col.r, max(col.g, col.b));
-if (peak > 1.0) col /= peak;
+To use another name, set the `uniform` option on the control. The name has to start with `i`:
+
+```typescript
+backdrop: color("Background", "#0d0221", { uniform: "iBackgroundColor" });
 ```
 
-For a stronger version, cap the floor-to-peak ratio so the darkest channel never climbs too close to the brightest:
+A control keyed `speed` is converted on the way: 5 on the slider arrives as 1, and 10 as about 2.8. [Speed and percentages](@/effects/controls.md#auto-normalized-speed) has the details. Text, sensor, and rectangle controls have no form a shader could use directly. They need a uniform too, but it stays 0, so read them in a hook and pass on what you need.
+
+## Audio uniforms
+
+Set `audio: true` and declare the ones you need:
 
 ```glsl
-float peak = max(col.r, max(col.g, col.b));
-float floor = min(col.r, min(col.g, col.b));
-if (peak > 1e-5 && floor / peak > 0.34) {
-    float target = peak * 0.34;
-    col = max((col - vec3(floor)) * (peak - target) / (peak - floor) + vec3(target), 0.0);
+uniform float iAudioLevel;          // overall level, 0 to 1
+uniform float iAudioBass;           // 20 to 80 Hz, 0 to 1
+uniform float iAudioMid;            // 80 Hz to 1.8 kHz, 0 to 1
+uniform float iAudioTreble;         // 1.8 to 20 kHz, 0 to 1
+
+uniform float iAudioBeat;           // 1 for one frame after a bass attack
+uniform float iAudioBeatPulse;      // jumps up on a beat, falls to 0 within 200 ms
+uniform float iAudioBeatPhase;      // position between two beats, 0 to 1
+uniform float iAudioBeatConfidence; // how steady the tempo is, 0 to 1
+uniform float iAudioTempo;          // beats per minute, 120 when unknown
+uniform float iAudioOnset;          // 1 for one frame after any attack
+uniform float iAudioOnsetPulse;     // like iAudioBeatPulse, for any attack
+
+uniform float iAudioSpectralFlux;   // how much the spectrum is changing, 0 to 1
+uniform vec3  iAudioFluxBands;      // rising energy in bass, mid, and treble
+uniform float iAudioHarmonicHue;    // strongest note times 30, in degrees
+
+uniform float iAudioSwell;          // largest of pulses, flux, and level, falls slowly
+uniform float iAudioMomentum;       // mid minus bass, smoothed, -1 to 1
+uniform float iAudioBrightness;     // rises with treble, 0.22 in silence
+uniform float iAudioChordMood;      // mid minus about half the bass, -1 to 1
+```
+
+Each carries the value of the field with the same name on the [audio page](@/effects/audio.md#fields), and `iAudioLevel` is `levelLinear`. That page explains what they measure and which to pick. `iAudioChordMood` does not detect major or minor, in spite of its name.
+
+Send beats into size or position before you send them into brightness. `iAudioBeat` on brightness strobes, and `iAudioBeatPulse` is kinder.
+
+The arrays, such as the spectrum and the twelve notes, have no uniforms. A [hook](#setup-and-frame-hooks) can pass on single values from them.
+
+## Setup and frame hooks
+
+`setup` and `frame` are TypeScript functions that run next to your shader. Use them for what a shader cannot do alone: remember something from the last frame, or read touches, sensors, and notes. Register a uniform in `setup` and set it in `frame`.
+
+This effect uses a hook to add up the movement, so that the speed slider changes the speed without making the picture jump:
+
+```typescript
+import { effect, num } from "hypercolor";
+import shader from "./fragment.glsl";
+
+let last: number | undefined;
+let travel = 0;
+
+export default effect(
+  "Stripes",
+  shader,
+  { speed: num("Speed", [1, 10], 5) },
+  {
+    setup: (ctx) => {
+      ctx.registerUniform("uTravel", 0);
+    },
+    frame: (ctx, time) => {
+      const dt = Math.min(time - (last ?? time), 0.1);
+      last = time;
+      travel += dt * (ctx.controls.speed as number);
+      ctx.setUniform("uTravel", travel);
+    },
+  },
+);
+```
+
+```glsl
+#version 300 es
+precision highp float;
+
+uniform vec2 iResolution;
+uniform float iSpeed;
+uniform float uTravel;
+
+out vec4 fragColor;
+
+void main() {
+  float x = gl_FragCoord.x / iResolution.x;
+  float wave = 0.5 + 0.5 * sin(x * 12.0 - uTravel);
+  fragColor = vec4(vec3(0.0, 0.75, 1.0) * wave * wave, 1.0);
 }
 ```
 
-**Prefer cosine palettes for generative gradients.** They're cheap, smooth, and don't need a texture upload. Inigo Quilez's four-vec3 form is the ergonomic classic:
+Give your own uniforms a name that does not start with `i`. The build then knows that no control belongs to them.
 
-```glsl
-vec3 cosPal(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
-    return a + b * cos(6.28318 * (c * t + d));
-}
+The hooks receive the same object:
+
+| Member | What it is |
+| --- | --- |
+| `controls` | Current control values, under their keys. Menus arrive as text, `paletteControl` as its position in the list |
+| `audio` | Everything `audio()` returns, including the arrays |
+| `width`, `height` | Canvas size |
+| `registerUniform(name, value)`, `setUniform(name, value)` | A number, or a list of 2 to 4 numbers |
+| `gl`, `program` | The WebGL2 context and the compiled program, for textures and arrays |
+
+Interference (`sdk/src/effects/interference/`) is a bundled effect that sends touches to its shader this way.
+
+## Color helpers
+
+If your shader calls one of these functions without defining it, the build adds it for you:
+
+| Function | What it does |
+| --- | --- |
+| `vec3 hsv2rgb(vec3 c)`, `vec3 rgb2hsv(vec3 c)` | Convert between RGB and hue, saturation, value, all from 0 to 1 |
+| `vec3 saturateColor(vec3 color, float factor)` | More or less saturated |
+| `vec3 limitWhiteness(vec3 color, float threshold)` | Lowers the smallest channel until it is at most `threshold` times the largest, which keeps bright colors from turning white |
+| `vec3 softClip(vec3 c, float k)` | Compresses bright values gently |
+| `vec3 blendOverlay(vec3 base, vec3 blend)`, `vec3 blendSoftLight(vec3 base, vec3 blend)` | The blend modes you know from image editors |
+
+## Shaders for LEDs
+
+- **Keep colors from drifting to white.** Adding light on light pushes all three channels up. Divide by the largest channel when it goes over 1, or use `limitWhiteness(color, 0.3)`.
+- **Do not gamma-correct the result.** Hypercolor converts your colors for the hardware. A second correction makes everything too dark.
+- **Leave room for black.** A dark background makes the bright parts stand out, and it costs nothing.
+- **Skip fine detail.** The canvas is read at each LED's position. Thin lines and fine noise turn into flicker.
+- **Mind the cost.** Your shader runs for every pixel of the canvas. If it takes too long, Hypercolor lowers its frame rate. Keep loops short, and prefer formulas to many steps of marching.
+
+[Color science](@/effects/color-science.md) and [performance](@/effects/performance.md) go further.
+
+## Finding errors
+
+The build checks that every control has its uniform. It does not compile your shader. A typo in the GLSL shows up when the effect starts, as an empty canvas and a message in the effect console:
+
+```bash
+hypercolor effects console
 ```
 
-**Gamma-adjust before returning.** LEDs are close to linear PWM; eyes are logarithmic. A gentle mid-lift keeps colors readable at low brightness without blowing out highlights:
+The message contains `Shader compile failed`, followed by the line and the reason from the GLSL compiler. Lines are counted in the shader as built, so if the build added [color helpers](#color-helpers), they are included in the count.
 
-```glsl
-vec3 liftMids(vec3 color, float amount) {
-    vec3 lifted = pow(max(color, vec3(0.0)), vec3(0.86));
-    return mix(color, lifted, clamp(amount, 0.0, 1.0));
-}
-```
-
-See [Color science for LEDs](@/effects/color-science.md) for the theory behind every clamp above. The `sdk/src/effects/breakthrough/fragment.glsl` shader is a working reference that uses the full toolkit, and the `breakthrough` tile in the effect gallery is what it renders to.
-
-## Servo WebGL2 compatibility
-
-Because GLSL effects run through Servo's WebGL2 context rather than a desktop GL driver, a few habits keep you on the supported path:
-
-- **GLSL ES 3.00 only.** Start the fragment shader with `#version 300 es` and `precision highp float;`. Use `in`/`out` and `texture()`, not the legacy `varying`/`gl_FragColor`/`texture2D` forms.
-- **Single `out vec4`.** Multiple render targets and framebuffer ping-pong are not part of the SDK's quad setup. One fragment output, one pass.
-- **No frame-to-frame state by default.** Each draw clears unless you opt into `preserveDrawingBuffer: true`. Even then, prefer recomputing from `iTime` over relying on accumulated buffer state; the canvas can resize and the session can restart.
-- **Keep it within the render budget.** The daemon targets adaptive FPS across five tiers up to 60. A shader heavy enough to miss the frame budget makes the loop downshift. Profile expensive loops and raymarchers against the real canvas size, and lean on cheap analytic math (cosine palettes, signed-distance fields) over brute-force iteration.
-
-## Debugging shaders
-
-`bun run build` catches shader compile and uniform-binding errors before install. Useful patterns:
-
-- Drop intermediate values straight into `fragColor.rgb` to eyeball them: `fragColor = vec4(pulse, pulse, pulse, 1.0);`
-- Add a temporary toggle control (`debug: toggle('Debug', false)`) and branch on `iDebug > 0` to render a diagnostic pass.
-- Color-code the aspect ratio (`iResolution.x / iResolution.y`) against the daemon canvas sizes you care about, so you catch a stretched UV before it ships.
-
-When you ship, make sure `bun run validate` passes. The validator won't catch logic bugs, but it will catch a missing render surface, missing metadata, or unparseable controls before the daemon refuses the artifact. The full build-validate-install loop lives in [Dev workflow](@/effects/dev-workflow.md).
-
-## When to choose canvas instead
-
-Shaders are the right tool for noise fields, warped coordinate systems, kaleidoscopes, raymarched scenes, and "every pixel is a function of its position" effects. They are the wrong tool for:
-
-- particle systems with state that needs to persist across frames
-- physics or interactive simulation
-- effects that depend on the chromagram, mel bands, or dominant pitch
-- logic that reads more cleanly as imperative code than as math
-
-For anything on that list, [TypeScript canvas effects](@/effects/typescript-effects.md) are cleaner, faster to iterate on, and expose the full SDK audio surface. And if you want a renderer compiled into the engine itself rather than shipped as an HTML artifact, that's the native Rust path: a hand-written `EffectRenderer` registered in `core/src/effect/builtin/mod.rs`. Eleven of those built-in renderers ship today (solid color, gradient, rainbow, breathing, audio pulse, color wave, color zones, screen cast, media player, calibration, and the Servo-gated web viewport). They are pure-Rust CPU renderers, the only true "native" effects, and [Native Rust effects](@/effects/native-rust-effects.md) covers authoring one.
+When a shader runs but looks wrong, output the value you are unsure about as a gray: `fragColor = vec4(vec3(glow), 1.0);`. The [dev workflow](@/effects/dev-workflow.md) shows how to capture the canvas and rebuild on every save.

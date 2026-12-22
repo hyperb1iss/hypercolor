@@ -92,9 +92,10 @@ class EffectHealthStatus:
         gpu_pass_timings (GpuPassTimingsStatus | Unset): GPU timestamp coverage for SparkleFlinger's compute passes.
 
             Durations exclude Servo's separate GPU context, uploads, transfer commands,
-            and queue latency. Counters belong to the current compositor instance.
-        gpu_transfers (GpuTransferStatus | Unset): Successful GPU mappings consumed by CPU publications or LED decoding.
-            Bytes count the mapped payload consumed, excluding RGBA row padding.
+            and queue latency. Compositors on the render device share one timing session.
+        gpu_transfers (GpuTransferStatus | Unset): SparkleFlinger queue submissions, CPU uploads and consumed GPU
+            mappings.
+            Readback bytes count the mapped payload consumed, excluding RGBA row padding.
             Counters are process totals and reset when the daemon restarts.
         servo_gpu_import_fallback_reason (None | str | Unset):
         servo_gpu_import_windows_sync_mode (None | str | Unset):

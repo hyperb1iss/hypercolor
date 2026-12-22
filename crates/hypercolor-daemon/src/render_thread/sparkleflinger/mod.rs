@@ -67,8 +67,8 @@ use crate::render_thread::sparkleflinger::gpu::{
 use crate::startup::StartupProgress;
 #[cfg(feature = "wgpu")]
 pub(crate) use gpu::ZoneTextureSample;
-#[cfg(feature = "wgpu")]
-pub(crate) use zone_preview::ZonePreviewStage;
+#[cfg(test)]
+pub(crate) use transform::layer_draws_for_test;
 
 use super::producer_queue::ProducerFrame;
 use super::render_zones::ZoneClassKey;
@@ -77,6 +77,7 @@ use super::render_zones::ZoneClassKey;
 /// class, which is one per zone for a zone with no scoped layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProjectedZoneTextureRequirement {
+    pub(crate) direct_face: bool,
     pub(crate) key: ZoneClassKey,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -470,6 +471,18 @@ impl CompositionPlan {
         self
     }
 
+    /// Keep a scene preview readback in flight when `keep` is set: this
+    /// frame of the scene composes no preview, and an earlier one's has not
+    /// landed.
+    #[must_use]
+    pub(crate) fn keeping_scene_preview(self, keep: bool) -> Self {
+        if keep {
+            self.preserving_scene_preview()
+        } else {
+            self
+        }
+    }
+
     /// Compose on the CPU whatever the backend. A GPU compositor hands a
     /// CPU canvas back through one readback latch keyed by size alone, a
     /// frame late, so of several plans of one size composed in a frame one
@@ -625,6 +638,28 @@ pub struct ComposedFrameSet {
 }
 
 pub(crate) type RenderFrame = (Canvas, Option<PublishedSurface>);
+
+/// The preview lanes that share the scene canvas readback and publish at
+/// their own cadence.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ScenePreviewLanes {
+    pub(crate) canvas: bool,
+    pub(crate) screen_canvas: bool,
+}
+
+impl ScenePreviewLanes {
+    pub(crate) const fn any(self) -> bool {
+        self.canvas || self.screen_canvas
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self {
+            canvas: self.canvas || other.canvas,
+            screen_canvas: self.screen_canvas || other.screen_canvas,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreviewSurfaceRequest {
@@ -813,6 +848,14 @@ pub(crate) enum ZoneSamplingRequest<'a> {
     /// Retained zone textures, each sampled with its own prepared plan.
     #[cfg(feature = "wgpu")]
     ZoneTextures(&'a [ZoneTextureSample]),
+}
+
+#[cfg(feature = "wgpu")]
+#[derive(Clone, Copy)]
+pub(crate) struct DisplayFinalizeRequest<'a> {
+    pub scene: &'a ProducerFrame,
+    pub face: Option<&'a ProducerFrame>,
+    pub params: DisplayFinalizeParams,
 }
 
 #[cfg(feature = "wgpu")]
@@ -1690,34 +1733,22 @@ impl SparkleFlinger {
         face_overlay::blend_face_overlay_rgba(scene_rgba, face_rgba, blend_mode, opacity);
     }
 
+    /// Submit the display lanes together, preserving one result per request.
     #[cfg(feature = "wgpu")]
-    pub(crate) fn begin_finalize_display_face(
+    pub(crate) fn begin_display_finalizations<'a>(
         &mut self,
-        scene: &ProducerFrame,
-        face: &ProducerFrame,
-        params: DisplayFinalizeParams,
-    ) -> Result<DisplayFinalizeDispatch> {
-        match &mut self.backend {
-            SparkleFlingerBackend::Cpu(_) => Ok(DisplayFinalizeDispatch::Unsupported),
-            SparkleFlingerBackend::Gpu { gpu, .. } => Ok(map_gpu_display_finalize_dispatch(
-                gpu.begin_finalize_display_face(scene, face, params)?,
-            )),
-        }
-    }
-
-    #[cfg(feature = "wgpu")]
-    pub(crate) fn begin_finalize_display_face_yuv420(
-        &mut self,
-        scene: &ProducerFrame,
-        face: &ProducerFrame,
-        params: DisplayFinalizeParams,
-    ) -> Result<DisplayFinalizeDispatch> {
-        match &mut self.backend {
-            SparkleFlingerBackend::Cpu(_) => Ok(DisplayFinalizeDispatch::Unsupported),
-            SparkleFlingerBackend::Gpu { gpu, .. } => Ok(map_gpu_display_finalize_dispatch(
-                gpu.begin_finalize_display_face_yuv420(scene, face, params)?,
-            )),
-        }
+        requests: impl ExactSizeIterator<Item = DisplayFinalizeRequest<'a>> + Clone,
+    ) -> Vec<Result<DisplayFinalizeDispatch>> {
+        let results = match &mut self.backend {
+            SparkleFlingerBackend::Cpu(_) => requests
+                .map(|_| Ok(GpuDisplayFinalizeDispatch::Unsupported))
+                .collect(),
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.begin_display_finalizations(requests),
+        };
+        results
+            .into_iter()
+            .map(|result| result.map(map_gpu_display_finalize_dispatch))
+            .collect()
     }
 
     /// Finalize a screen's backdrop alone, in the route's frame format.
@@ -1788,16 +1819,55 @@ impl SparkleFlinger {
         }
     }
 
+    /// Drop the scene preview readbacks the GPU has not finished.
+    pub(crate) fn discard_scene_preview(&mut self) {
+        #[cfg(feature = "wgpu")]
+        if let SparkleFlingerBackend::Gpu { gpu, .. } = &mut self.backend {
+            gpu.discard_preview_work();
+        }
+    }
+
+    /// Mark the newest scene preview readback as made for `lanes`. `false`
+    /// when none is in flight.
+    pub(crate) fn assign_scene_preview(&mut self, lanes: ScenePreviewLanes) -> bool {
+        match &mut self.backend {
+            SparkleFlingerBackend::Cpu(_) => {
+                let _ = lanes;
+                false
+            }
+            #[cfg(feature = "wgpu")]
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.assign_scene_preview(lanes),
+        }
+    }
+
+    /// The lanes with a scene preview readback the GPU has not finished.
+    pub(crate) fn scene_previews_in_flight(&self) -> ScenePreviewLanes {
+        match &self.backend {
+            SparkleFlingerBackend::Cpu(_) => ScenePreviewLanes::default(),
+            #[cfg(feature = "wgpu")]
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.scene_previews_in_flight(),
+        }
+    }
+
+    /// The lanes the scene previews finished since the last call were made
+    /// for.
+    pub(crate) fn take_landed_scene_previews(&mut self) -> ScenePreviewLanes {
+        match &mut self.backend {
+            SparkleFlingerBackend::Cpu(_) => ScenePreviewLanes::default(),
+            #[cfg(feature = "wgpu")]
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.take_landed_scene_previews(),
+        }
+    }
+
     pub(crate) fn preview_only_frame(
         &mut self,
         frame: ProducerFrame,
         preview_surface_request: Option<PreviewSurfaceRequest>,
+        keep_scene_preview: bool,
     ) -> ComposedFrameSet {
         let backend = self.backend_kind();
-        match &mut self.backend {
-            SparkleFlingerBackend::Cpu(_) => {}
-            #[cfg(feature = "wgpu")]
-            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.discard_preview_work(),
+        if !keep_scene_preview {
+            self.discard_scene_preview();
         }
         self.active_preview_request = preview_surface_request;
 
@@ -2078,6 +2148,14 @@ impl SparkleFlinger {
     }
 
     #[cfg(feature = "wgpu")]
+    pub(crate) fn output_for_snapshot(&self) -> Option<GpuTextureFrame> {
+        match &self.backend {
+            SparkleFlingerBackend::Cpu(_) => None,
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.output_for_snapshot(),
+        }
+    }
+
+    #[cfg(feature = "wgpu")]
     pub(crate) fn current_output_frame(&mut self) -> Result<Option<GpuTextureFrame>> {
         match &mut self.backend {
             SparkleFlingerBackend::Cpu(_) => Ok(None),
@@ -2220,6 +2298,15 @@ impl SparkleFlinger {
     pub(crate) fn defer_next_preview_map_resolve_for_test(&mut self) {
         if let SparkleFlingerBackend::Gpu { gpu, .. } = &mut self.backend {
             gpu.defer_next_preview_map_resolve();
+        }
+    }
+
+    /// Leave every scene preview map unfinished for its first `polls`
+    /// resolves, the way a GPU that finishes frames late leaves them.
+    #[cfg(all(test, feature = "wgpu"))]
+    pub(crate) fn withhold_preview_map_polls_for_test(&mut self, polls: u32) {
+        if let SparkleFlingerBackend::Gpu { gpu, .. } = &mut self.backend {
+            gpu.withhold_preview_map_polls(polls);
         }
     }
 

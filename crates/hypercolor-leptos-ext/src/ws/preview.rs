@@ -290,10 +290,36 @@ impl PreviewFrame {
     }
 
     pub fn try_encode(&self) -> Result<Bytes, PreviewFrameDecodeError> {
-        validate_payload(self.width, self.height, self.format, &self.payload)?;
+        self.try_encode_payload(&self.payload)
+    }
+
+    /// Encode borrowed pixels or a compressed frame using this frame's metadata.
+    pub fn try_encode_payload(&self, payload: &[u8]) -> Result<Bytes, PreviewFrameDecodeError> {
+        validate_payload(self.width, self.height, self.format, payload)?;
+        let mut out = self.encode_header(payload.len())?;
+        out.extend_from_slice(payload);
+        Ok(Bytes::from(out))
+    }
+
+    /// Allocate a complete RGB or RGBA message. Fill the bytes after
+    /// `header_len()` directly to avoid an intermediate pixel buffer.
+    pub fn try_encode_raw_buffer(&self) -> Result<Vec<u8>, PreviewFrameDecodeError> {
+        let bytes_per_pixel =
+            self.format
+                .bytes_per_pixel()
+                .ok_or(PreviewFrameDecodeError::UnknownPixelFormat {
+                    actual: self.format.tag(),
+                })?;
+        let len = raw_payload_len(self.width, self.height, bytes_per_pixel)?;
+        let mut out = self.encode_header(len)?;
+        out.resize(out.len() + len, 0);
+        Ok(out)
+    }
+
+    fn encode_header(&self, payload_len: usize) -> Result<Vec<u8>, PreviewFrameDecodeError> {
         let encoded_len = self
             .header_len()
-            .checked_add(self.payload.len())
+            .checked_add(payload_len)
             .ok_or(PreviewFrameDecodeError::DimensionsOverflow)?;
         let mut out = Vec::new();
         out.try_reserve_exact(encoded_len)
@@ -314,8 +340,7 @@ impl PreviewFrame {
             out.put_u32_le(self.height);
         }
         out.put_u8(self.format.tag());
-        out.extend_from_slice(&self.payload);
-        Ok(Bytes::from(out))
+        Ok(out)
     }
 
     #[must_use]
@@ -393,10 +418,36 @@ impl ZonePreviewFrame {
     }
 
     pub fn try_encode(&self) -> Result<Bytes, PreviewFrameDecodeError> {
-        validate_payload(self.width, self.height, self.format, &self.payload)?;
+        self.try_encode_payload(&self.payload)
+    }
+
+    /// Encode borrowed pixels or a compressed frame using this frame's metadata.
+    pub fn try_encode_payload(&self, payload: &[u8]) -> Result<Bytes, PreviewFrameDecodeError> {
+        validate_payload(self.width, self.height, self.format, payload)?;
+        let mut out = self.encode_header(payload.len())?;
+        out.extend_from_slice(payload);
+        Ok(Bytes::from(out))
+    }
+
+    /// Allocate a complete RGB or RGBA message. Fill the bytes after
+    /// `header_len()` directly to avoid an intermediate pixel buffer.
+    pub fn try_encode_raw_buffer(&self) -> Result<Vec<u8>, PreviewFrameDecodeError> {
+        let bytes_per_pixel =
+            self.format
+                .bytes_per_pixel()
+                .ok_or(PreviewFrameDecodeError::UnknownPixelFormat {
+                    actual: self.format.tag(),
+                })?;
+        let len = raw_payload_len(self.width, self.height, bytes_per_pixel)?;
+        let mut out = self.encode_header(len)?;
+        out.resize(out.len() + len, 0);
+        Ok(out)
+    }
+
+    fn encode_header(&self, payload_len: usize) -> Result<Vec<u8>, PreviewFrameDecodeError> {
         let encoded_len = self
             .header_len()
-            .checked_add(self.payload.len())
+            .checked_add(payload_len)
             .ok_or(PreviewFrameDecodeError::DimensionsOverflow)?;
         let mut out = Vec::new();
         out.try_reserve_exact(encoded_len)
@@ -418,8 +469,7 @@ impl ZonePreviewFrame {
             out.put_u32_le(self.height);
         }
         out.put_u8(self.format.tag());
-        out.extend_from_slice(&self.payload);
-        Ok(Bytes::from(out))
+        Ok(out)
     }
 
     #[must_use]

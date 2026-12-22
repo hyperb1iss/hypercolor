@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use hypercolor_driver_api::{MailboxFrame, SkipReason};
+use hypercolor_driver_api::{Frame, SkipReason};
 use hypercolor_hal::protocol::{
     FrameBatch, Protocol, ProtocolCommand, ProtocolError, ResponseStatus, ResponseTolerance,
 };
@@ -18,9 +18,10 @@ use tracing::{debug, trace, warn};
 use crate::device::held_frame_skip;
 
 use super::{
-    AbortTaskOnDrop, DRAIN_REPORT_TIMEOUT, DeviceTransportOperation, MAX_RETRIES, RETRY_BACKOFF,
-    UsbBackend, UsbDeviceCommand, UsbDisplayPayload, describe_packet, format_error_chain,
-    format_hex_preview, map_hal_transport_error, map_transport_error, record_usb_display_lane,
+    AbortTaskOnDrop, DRAIN_REPORT_TIMEOUT, DeviceTransportOperation, MAX_RETRIES, PendingFrame,
+    RETRY_BACKOFF, UsbBackend, UsbDeviceCommand, UsbDisplayPayload, describe_packet,
+    format_error_chain, format_hex_preview, map_hal_transport_error, map_transport_error,
+    record_usb_display_lane,
 };
 
 /// Unsolicited reports one responding command reads past before it fails.
@@ -76,8 +77,8 @@ impl UsbBackend {
         transport: Arc<dyn Transport>,
         active: Arc<AtomicBool>,
         lifecycle_gate: Arc<StdMutex<()>>,
-        frame_tx: watch::Sender<Option<Arc<MailboxFrame>>>,
-        frame_rx: watch::Receiver<Option<Arc<MailboxFrame>>>,
+        frame_tx: watch::Sender<Option<PendingFrame>>,
+        frame_rx: watch::Receiver<Option<PendingFrame>>,
         display_tx: watch::Sender<Option<Arc<UsbDisplayPayload>>>,
         display_rx: watch::Receiver<Option<Arc<UsbDisplayPayload>>>,
         command_rx: mpsc::UnboundedReceiver<UsbDeviceCommand>,
@@ -185,7 +186,7 @@ impl UsbBackend {
         device_name: &'static str,
         protocol: Arc<dyn Protocol>,
         transport: Arc<dyn Transport>,
-        frame_rx: watch::Receiver<Option<Arc<MailboxFrame>>>,
+        frame_rx: watch::Receiver<Option<PendingFrame>>,
         display_rx: watch::Receiver<Option<Arc<UsbDisplayPayload>>>,
         command_rx: mpsc::UnboundedReceiver<UsbDeviceCommand>,
     ) -> Result<()> {
@@ -223,7 +224,7 @@ impl UsbBackend {
         device_name: &'static str,
         protocol: Arc<dyn Protocol>,
         transport: Arc<dyn Transport>,
-        frame_rx: watch::Receiver<Option<Arc<MailboxFrame>>>,
+        frame_rx: watch::Receiver<Option<PendingFrame>>,
         display_rx: watch::Receiver<Option<Arc<UsbDisplayPayload>>>,
         command_rx: mpsc::UnboundedReceiver<UsbDeviceCommand>,
     ) -> Result<()> {
@@ -251,7 +252,7 @@ impl UsbBackend {
         device_name: &'static str,
         protocol: Arc<dyn Protocol>,
         transport: Arc<dyn Transport>,
-        mut frame_rx: watch::Receiver<Option<Arc<MailboxFrame>>>,
+        mut frame_rx: watch::Receiver<Option<PendingFrame>>,
         mut command_rx: mpsc::UnboundedReceiver<UsbDeviceCommand>,
     ) -> Result<()> {
         let mut keepalive_interval = protocol.keepalive().map(|keepalive| {
@@ -324,7 +325,7 @@ impl UsbBackend {
                         break;
                     }
 
-                    let Some(frame) = frame_rx.borrow_and_update().clone() else {
+                    let Some(frame) = frame_rx.borrow_and_update().as_ref().and_then(PendingFrame::claim) else {
                         continue;
                     };
 
@@ -332,7 +333,7 @@ impl UsbBackend {
                         device_id,
                         protocol.as_ref(),
                         transport.as_ref(),
-                        &frame,
+                        frame,
                         &frame_rx,
                         &mut frame_commands,
                     )
@@ -530,7 +531,7 @@ impl UsbBackend {
         device_name: &'static str,
         protocol: Arc<dyn Protocol>,
         transport: Arc<dyn Transport>,
-        mut frame_rx: watch::Receiver<Option<Arc<MailboxFrame>>>,
+        mut frame_rx: watch::Receiver<Option<PendingFrame>>,
         mut display_rx: watch::Receiver<Option<Arc<UsbDisplayPayload>>>,
         mut command_rx: mpsc::UnboundedReceiver<UsbDeviceCommand>,
     ) -> Result<()> {
@@ -679,7 +680,7 @@ impl UsbBackend {
                         break;
                     }
 
-                    let Some(frame) = frame_rx.borrow_and_update().clone() else {
+                    let Some(frame) = frame_rx.borrow_and_update().as_ref().and_then(PendingFrame::claim) else {
                         continue;
                     };
 
@@ -687,7 +688,7 @@ impl UsbBackend {
                         device_id,
                         protocol.as_ref(),
                         transport.as_ref(),
-                        &frame,
+                        frame,
                         &frame_rx,
                         &mut frame_commands,
                     )
@@ -719,7 +720,7 @@ impl UsbBackend {
         device_name: &'static str,
         protocol: Arc<dyn Protocol>,
         transport: Arc<dyn Transport>,
-        frame_rx: watch::Receiver<Option<Arc<MailboxFrame>>>,
+        frame_rx: watch::Receiver<Option<PendingFrame>>,
         display_rx: watch::Receiver<Option<Arc<UsbDisplayPayload>>>,
         command_rx: mpsc::UnboundedReceiver<UsbDeviceCommand>,
     ) -> Result<()> {
@@ -739,18 +740,22 @@ impl UsbBackend {
         device_id: DeviceId,
         protocol: &dyn Protocol,
         transport: &dyn Transport,
-        frame_rx: &mut watch::Receiver<Option<Arc<MailboxFrame>>>,
+        frame_rx: &mut watch::Receiver<Option<PendingFrame>>,
         commands: &mut Vec<ProtocolCommand>,
     ) -> Result<bool> {
         if !frame_rx.has_changed().unwrap_or(false) {
             return Ok(false);
         }
 
-        let Some(frame) = frame_rx.borrow_and_update().clone() else {
+        let Some(frame) = frame_rx
+            .borrow_and_update()
+            .as_ref()
+            .and_then(PendingFrame::claim)
+        else {
             return Ok(false);
         };
 
-        Self::run_resilient_device_frame(device_id, protocol, transport, &frame, frame_rx, commands)
+        Self::run_resilient_device_frame(device_id, protocol, transport, frame, frame_rx, commands)
             .await
             .map(|()| true)
     }
@@ -759,14 +764,12 @@ impl UsbBackend {
         device_id: DeviceId,
         protocol: &dyn Protocol,
         transport: &dyn Transport,
-        frame: &MailboxFrame,
-        frame_rx: &watch::Receiver<Option<Arc<MailboxFrame>>>,
+        frame: Frame,
+        frame_rx: &watch::Receiver<Option<PendingFrame>>,
         commands: &mut Vec<ProtocolCommand>,
     ) -> Result<()> {
-        let Some(attempt) = frame.claim() else {
-            return Ok(());
-        };
-        let (pixel_bytes, completion) = match protocol.encode_frame_into(frame.colors(), commands) {
+        let (colors, attempt) = frame.into_parts();
+        let (pixel_bytes, completion) = match protocol.encode_frame_into(&colors, commands) {
             FrameBatch::Write {
                 pixel_bytes,
                 completion,
@@ -777,14 +780,8 @@ impl UsbBackend {
             }
             FrameBatch::Held => {
                 attempt.skip(held_frame_skip(protocol));
-                return Self::run_held_commands(
-                    device_id,
-                    protocol,
-                    transport,
-                    frame.colors(),
-                    commands,
-                )
-                .await;
+                return Self::run_held_commands(device_id, protocol, transport, &colors, commands)
+                    .await;
             }
         };
         let transmission = attempt.start();
@@ -792,11 +789,12 @@ impl UsbBackend {
             device_id,
             protocol,
             transport,
-            frame.colors(),
+            &colors,
             commands,
             Some(frame_rx),
         )
         .await;
+        drop(colors);
         if let Some(token) = completion {
             protocol.frame_write_finished(token, matches!(written, Ok(ControlFlow::Continue(()))));
         }
@@ -919,7 +917,7 @@ impl UsbBackend {
         transport: &dyn Transport,
         colors: &[[u8; 3]],
         commands: &mut Vec<ProtocolCommand>,
-        frame_rx: Option<&watch::Receiver<Option<Arc<MailboxFrame>>>>,
+        frame_rx: Option<&watch::Receiver<Option<PendingFrame>>>,
     ) -> Result<ControlFlow<()>> {
         if tracing::enabled!(tracing::Level::TRACE) {
             let first_packet = commands.first().map_or_else(
@@ -1090,7 +1088,7 @@ impl UsbBackend {
         protocol: &dyn Protocol,
         transport: &dyn Transport,
         commands: &[ProtocolCommand],
-        frame_rx: Option<&watch::Receiver<Option<Arc<MailboxFrame>>>>,
+        frame_rx: Option<&watch::Receiver<Option<PendingFrame>>>,
     ) -> Result<ControlFlow<()>> {
         let total_commands = commands.len();
 

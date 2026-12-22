@@ -1,386 +1,332 @@
 +++
 title = "Controls reference"
-description = "The full Hypercolor SDK controls API: shorthand inference, every factory, groups, the speed magic, palettes, presets, and build-time meta."
+description = "Declare the sliders, menus, and pickers people use to adjust your effect: the shorthand, every factory, groups, presets, and what your code receives."
 weight = 40
 template = "page.html"
 +++
 
-Controls are what a user adjusts on a live effect: sliders, dropdowns, color pickers, toggles, font menus, sensor pickers, viewport rectangles. The SDK gives you a shorthand for quick declarations and explicit factories for anything that needs a tooltip, a group, a custom default, or a non-numeric type.
+Controls are the settings people change while your effect runs: sliders, menus, color pickers, switches. You declare them once, as an object with one entry per control. The build writes them into the HTML file, the app draws a panel from them, and your draw function receives the current values on every frame.
 
-Every factory returns a `ControlSpec` that both `canvas()` and `effect()` consume. The SDK builds the UI, serializes the declarations into HTML `<meta>` tags at build time, and resolves the live values before handing them to your render function. You declare controls once; the studio panel, the daemon UI, the validator, and the runtime all read from that single declaration.
+```typescript
+import { canvas, num, paletteControl, toggle } from "hypercolor";
+import type { PaletteFn } from "hypercolor";
 
-For the authoring path these controls plug into, see [TypeScript canvas effects](@/effects/typescript-effects.md). For where they show up to a user, see [Effects and controls in the studio](@/studio/effects-and-controls.md).
+export default canvas(
+  "Drift",
+  {
+    repeat: num("Repeat", [1, 6], 2, { step: 1 }),
+    palette: paletteControl("Palette", ["Aurora", "Ember", "Ocean"]),
+    mirror: toggle("Mirror", false),
+  },
+  (ctx, time, controls) => {
+    const repeat = controls.repeat as number;
+    const color = controls.palette as PaletteFn;
+    const mirror = controls.mirror as boolean;
 
-## Updating a live effect
-
-Live control values belong to a specific layer in the active scene. Read
-`GET /api/v1/scene`, select the effect layer you intend to change, and use the
-real zone and layer ids embedded in that document. Never derive a layer id from
-the zone id.
-
-```bash
-scene=$(curl -s http://localhost:9420/api/v1/scene)
-zone_id=$(printf '%s' "$scene" | jq -r '.data.zones[0].id')
-layer_id=$(printf '%s' "$scene" | jq -r '.data.zones[0].layers[-1].id')
-
-curl -X PATCH \
-  "http://localhost:9420/api/v1/scene/zones/$zone_id/layers/$layer_id/controls" \
-  -H 'Content-Type: application/json' \
-  -d '{"values":{"speed":{"kind":"float","value":45.0},"palette":{"kind":"enum","value":"Aurora"}}}'
+    const { width, height } = ctx.canvas;
+    const columns = 32;
+    for (let i = 0; i < columns; i++) {
+      const place = i / columns;
+      const position = mirror ? Math.abs(place * 2 - 1) : place;
+      ctx.fillStyle = color((position * repeat + time * 0.2) % 1);
+      ctx.fillRect(place * width, 0, width / columns + 1, height);
+    }
+  },
+);
 ```
 
-The control patch never uses `If-Match`. Values commit in arrival order, while
-layer identity prevents a stale patch from changing a replacement effect. An
-effect apply or whole-layer replacement mints a fresh `SceneLayerId`; a later
-patch to the old id returns `404 layer_not_found`. An apply response also
-returns the updated zone resource, so a client can take the new layer id from
-that response without another scene read.
+The keys (`repeat`, `palette`, `mirror`) are the names your code uses, and the names that scenes, presets, the CLI, and the API save values under. The labels are what people read. You can change a label at any time, but renaming a key loses the value people had set.
 
-When a control has an active input binding, a manual value returns
-`409 control_bound`. Clear the binding and set the value atomically with the
-shared patch shape:
+## Every control type
 
-```json
-{
-  "values": { "speed": { "kind": "float", "value": 45.0 } },
-  "clear_bindings": ["speed"]
-}
-```
-
-The CLI hides the lookup step. `hypercolor effects patch --param speed=45`
-reads the live scene, resolves the current effect layer, and sends the same
-canonical layer-control patch.
-
-## Control types at a glance
-
-There are nine control types. The discriminated union lives in `controls/specs.ts`; this table is its public face. Pick the factory in the right-hand column, or reach for the inferred shorthand where one exists.
-
-| Type | Factory | Runtime value | Inferred shorthand |
+| Control | Factory | Your code receives | Shorthand |
 | --- | --- | --- | --- |
-| Number slider | `num` | `number` | `[min, max, default]` |
-| Combobox | `combo`, `paletteControl`, `font` | `string` (or `PaletteFn` when tagged) | `readonly string[]` |
-| Toggle | `toggle` | `boolean` | `boolean` |
-| Color | `color` | `'#rrggbb'` | `'#rrggbb'` |
-| Hue | `hue` | `number` (degrees) | none |
-| Text | `text` | `string` | non-`#` string |
-| Sensor | `sensor` | sensor label `string` | none |
+| Slider | `num` | `number` | `[min, max, default]` |
+| Menu | `combo` | `string` | `["A", "B"]` |
+| Palette menu | `paletteControl` | A `PaletteFn` in canvas effects | none |
+| Font menu | `font` | `string`, a family name | none |
+| Switch | `toggle` | `boolean` | `true` or `false` |
+| Color | `color` | `string` like `"#80ffea"` | `"#80ffea"` |
+| Hue | `hue` | `number`, in degrees | none |
+| Text | `text` | `string` | `"any other text"` |
+| Sensor | `sensor` | `string`, a sensor label | none |
 | Rectangle | `rect` | `{ x, y, width, height }` | none |
-| Asset | `asset` | media reference `string` | none |
+| Media reference | `asset` | `string` | none |
 
-Hue, sensor, rect, and asset have no literal shape, so they exist only as factories. Everything else has both a shorthand and a factory.
+In shader effects each control arrives as a uniform instead. See [controls in shaders](#controls-in-shaders).
 
-## Shorthand inference
+## Shorthand { #shorthand-inference }
 
-For quick drafts, declare a control by value shape alone and let the SDK infer the type. Inference is shape-based: the SDK looks at the literal you wrote and picks a control type.
+For a quick draft, write the value and let the SDK work out the control:
 
-| Value shape | Inferred control | Example |
-| --- | --- | --- |
-| `[min, max, default]` | Number slider | `speed: [1, 10, 5]` |
-| `[min, max, default, step]` | Number slider with a step | `density: [0, 1000, 200, 10]` |
-| `readonly string[]` | Combobox (first is default) | `palette: ['Fire', 'Ice']` |
-| `boolean` | Toggle | `mirror: false` |
-| `'#rrggbb'` | Color picker | `tint: '#80ffea'` |
-| `'plain string'` | Text field | `label: 'HELLO'` |
-| `number` (bare) | Number slider, range 0-100 | `opacity: 80` |
+| You write | You get |
+| --- | --- |
+| `speed: [1, 10, 5]` | Slider from 1 to 10, starting at 5 |
+| `density: [0, 1000, 200, 10]` | The same, in steps of 10 |
+| `opacity: 80` | Slider from 0 to 100, starting at 80 |
+| `shape: ["Circle", "Square"]` | Menu, starting at the first entry |
+| `mirror: false` | Switch |
+| `tint: "#80ffea"` | Color picker |
+| `message: "HELLO"` | Text field |
 
-Two details from the inference rules are worth pinning down. A bare number such as `opacity: 80` becomes a slider with range `0-100` whose default is the value you wrote. A string is a color only when it starts with `#`; every other string becomes a text field.
-
-Inferred controls derive their label from the key by splitting camelCase into words: `trailLength` becomes `"Trail Length"`, `edgeGlow` becomes `"Edge Glow"`. Anything the inference table can't classify (an empty array, a `null`, an object) throws a build error naming the offending key, so a bad shorthand fails loud instead of rendering a broken control:
+The label comes from the key: `trailLength` becomes "Trail Length". A string is a color only if it starts with `#`. A value the SDK cannot place fails the build and names the key:
 
 ```text
 Cannot infer control type for "weird". Expected [min, max, default],
 string[], boolean, '#hex', string, or number. Got: {}
 ```
 
-Shorthand is great for throwaway effects and prototypes. Upgrade to factories the moment you need a tooltip, a group, a non-first default, or any type that has no literal shape: hue, sensor, asset, rect.
+Use a factory when you want a tooltip, a group, your own label, or a type that has no shorthand. You can mix both in one effect.
 
-## Factory functions
+## Factories
 
-Import the factories you need from `hypercolor`:
+Every factory takes the label first and an optional options object last. These options work on all of them:
 
-```typescript
-import {
-  asset,
-  color,
-  combo,
-  font,
-  hue,
-  num,
-  paletteControl,
-  rect,
-  sensor,
-  text,
-  toggle,
-} from "hypercolor";
-```
+- `tooltip`: text shown when someone points at the control.
+- `group`: the heading the control is listed under. See [groups](#groups).
+
+All except `font`, `sensor`, `rect`, and `asset` also take `uniform`, which renames the control's [shader uniform](#controls-in-shaders).
 
 ### `num(label, [min, max], default, options?)`
 
-Number slider.
+A slider.
 
 ```typescript
 density: num("Particle Density", [10, 1000], 200, {
   step: 10,
-  tooltip: "How many particles live in the field",
-  group: "Simulation",
+  tooltip: "How many particles are in the field",
 });
 ```
 
-Options:
-
-- `step`: slider increment
-- `tooltip`: hover tooltip text
-- `group`: UI grouping label
-- `normalize`: `'speed'`, `'percentage'`, or `'none'`. Applies an internal normalization before the value reaches your render function or the shader uniform.
-- `uniform`: override the auto-derived `iSpeed`-style GLSL uniform name
+- `step`: the distance between two positions. If you leave it out, the app picks one from the range: whole numbers for a range of 50 or more, and finer steps for smaller ones. Set `step: 1` for a small count, such as 3 to 12 petals.
+- `normalize`: `"speed"`, `"percentage"`, or `"none"`. See [speed and percentages](#auto-normalized-speed).
 
 ### `combo(label, values, options?)`
 
-Dropdown selector. The runtime value is the selected string.
+A menu. Your code gets the selected string.
 
 ```typescript
-shape: combo("Shape", ["Circle", "Square", "Hexagon"], {
-  default: "Hexagon",
-  group: "Geometry",
-});
+shape: combo("Shape", ["Circle", "Square", "Hexagon"], { default: "Hexagon" });
 ```
 
-Options: `default` (otherwise the first value wins), `tooltip`, `group`, `uniform`.
+- `default`: the entry to start with. Without it, the first one.
 
-{% <callout type="info"> %}
-**The palette function comes from `paletteControl`, not the key name.** A plain `combo('Palette', ['A', 'B', 'C'])`, or the shorthand `palette: ['A', 'B', 'C']`, stays a raw string at runtime. The automatic `PaletteFn` (canvas) and integer index (shaders) come from the dedicated `paletteControl()` factory, which tags the spec with `meta.palette = true`. The key name `palette` is not magic. If you have a plain combobox and want the function, call `createPaletteFn(name)` inside your draw. See [Palettes](@/effects/palettes.md).
-{% </callout> %}
+Do not put a comma inside a value. The build stores the list separated by commas, so `"Red, Blue"` would come out as two entries.
 
 ### `paletteControl(label, values, options?)`
 
-Palette picker. Returns a `combobox` spec tagged with `meta.palette = true`. That flag is what drives both the studio's palette-picker UI and the palette-function conversion at runtime, described under [Palette controls](#palette-controls). Same option set as `combo()`: `default`, `tooltip`, `group`, `uniform`.
+A menu of palettes from the SDK's collection. Canvas effects receive a function that turns a position from 0 to 1 into a color. It takes the same options as `combo`.
 
 ```typescript
-palette: paletteControl("Palette", ["Aurora", "Fire", "Ocean"], {
-  group: "Color",
-});
+palette: paletteControl("Palette", ["Aurora", "Fire", "Ocean"]);
 ```
+
+Only `paletteControl` gives you the function. A `combo` full of palette names gives you a name. [Palettes](@/effects/palettes.md) covers both.
 
 ### `color(label, default, options?)`
 
-Color picker, produces a hex string.
+A color picker. Give the default as six-digit hex.
 
 ```typescript
-tint: color("Tint", "#80ffea", { group: "Color" });
+tint: color("Tint", "#80ffea");
 ```
-
-Canvas effects receive `'#rrggbb'` strings. Shader effects receive a `vec3` uniform with components in the `0.0-1.0` range.
 
 ### `toggle(label, default, options?)`
 
-Boolean toggle.
+A switch.
 
 ```typescript
-mirror: toggle("Mirror Mode", false, {
-  tooltip: "Reflect the effect horizontally",
-});
+mirror: toggle("Mirror", false, { tooltip: "Reflect the effect left to right" });
 ```
-
-In shaders, booleans become integer uniforms (`0` or `1`).
 
 ### `hue(label, [min, max], default, options?)`
 
-Hue-angle slider, typically `[0, 360]`. Semantically a `num`, but the UI draws a hue-gradient track so the value reads as a position on the color wheel.
+A slider for a hue angle, usually from 0 to 360. The app draws it like any other slider.
 
 ```typescript
-baseHue: hue("Base Hue", [0, 360], 270, { group: "Color" });
+baseHue: hue("Base Hue", [0, 360], 270);
 ```
 
 ### `text(label, default, options?)`
 
-Single-line text input. Useful for [display faces](@/effects/display-faces.md), labels, and any effect that renders typed content.
+A one-line text field, for effects and [display faces](@/effects/display-faces.md) that draw words.
 
 ```typescript
-message: text("Display Text", "HYPERCOLOR", { group: "Content" });
+message: text("Message", "HELLO");
 ```
 
 ### `font(label, defaultFamily, options?)`
 
-Font family picker. This is syntactic sugar over `combo()`: it produces a `combobox` spec whose values are font family names. The face runtime loads the selected family before the first render, so the glyphs are ready by frame one. Capture mode disables remote font loading.
+A menu of typefaces. Your code gets the family name, ready for `ctx.font` or CSS.
 
 ```typescript
-family: font("Family", "JetBrains Mono", { group: "Typography" });
-```
-
-If you omit `families`, the SDK uses a curated, LED-legible default list: `JetBrains Mono`, `Inter`, `Orbitron`, `Audiowide`, `Bebas Neue`, `DM Sans`, `Exo 2`, `Roboto Condensed`, `Rajdhani`, `Space Mono`, `Space Grotesk`, and `Sora`. When you pass your own `families` list and the `defaultFamily` is not already in it, the factory prepends the default automatically so the menu always opens on a valid selection.
-
-Options:
-
-- `families`: override the curated list with your own families
-- `tooltip`, `group`
-
-### `sensor(label, default, options?)`
-
-Sensor picker. The user chooses from the live system sensors the daemon exposes (CPU temperature, GPU load, network throughput, and so on). The runtime value is the **sensor label string**, not a reading; pass it to the engine's sensor API to get the current value each frame.
-
-```typescript
-import { face, sensor } from "hypercolor";
-
-export default face("Temperature", {
-  target: sensor("Sensor", "cpu_temp"),
+typeface: font("Font", "JetBrains Mono", {
+  families: ["JetBrains Mono", "Orbitron"],
+  weights: [400, 700],
 });
 ```
 
-Inside the render function, resolve the label to a live reading. `getSensorValue` hands back a `{ value, min, max, unit }` object (or `null` when the sensor is unavailable); the live number is `reading.value`:
+- `families`: the choices. Without it, you get a built-in list of families that read well on small screens. Your default is added if the list does not contain it.
+- `weights`: the weights to embed, 400 and 600 unless you say otherwise.
+
+The build recognizes the control by the word "font" in its key or its label, and embeds the families it has files for. Hypercolor does not download fonts while an effect runs. A family that is not embedded falls back to one installed on the computer, and the build warns you. The npm package contains no font files, so in your own workspace embed the font yourself. [Display faces](@/effects/display-faces.md#fonts) explains how.
+
+### `sensor(label, default, options?)`
+
+A menu of the sensors this computer reports, such as CPU temperature or GPU load. Your code gets the sensor's label, and you look up the reading with it. In a canvas effect, use the `engine` global:
 
 ```typescript
-const label = controls.target as string;
-const reading = engine.getSensorValue(label);
-const current = reading?.value ?? 0;
-```
+import { canvas, sensor } from "hypercolor";
 
-Sensor controls are the backbone of data-driven [display faces](@/effects/display-faces.md): a gauge that tracks `gpu_load`, a bar that breathes with `cpu_temp`. Options: `tooltip`, `group`.
+export default canvas(
+  "Load Bar",
+  { source: sensor("Sensor", "cpu_load") },
+  (ctx, _time, controls) => {
+    const reading = engine.getSensorValue(controls.source as string);
+    const range = reading ? reading.max - reading.min : 0;
+    const level = reading && range > 0 ? (reading.value - reading.min) / range : 0;
 
-### `asset(label, mediaKind?, options?)`
-
-User media picker. The user supplies an image, video, or Lottie animation, and the control hands your effect a reference to it. The `mediaKind` argument scopes what the picker accepts.
-
-```typescript
-backdrop: asset("Backdrop", "image", { group: "Content" });
-```
-
-`mediaKind` is one of `'any'` (the default), `'image'`, `'video'`, or `'lottie'`. Options: `default` (a starting asset reference, an empty string when omitted), `tooltip`, `group`. Asset controls are the one control type exempt from the shader uniform-binding check, since user media has no scalar uniform form.
-
-### `rect(label, default, options?)`
-
-Interactive viewport rectangle. The user drags a rectangle over a live preview, and the value is `{ x, y, width, height }` in normalized `[0, 1]` coordinates, resolution-independent like every spatial value in Hypercolor.
-
-```typescript
-viewport: rect(
-  "Viewport",
-  { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
-  {
-    aspectLock: 16 / 9,
-    preview: "screen",
+    const { width, height } = ctx.canvas;
+    ctx.fillStyle = "#0d0221";
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = "#80ffea";
+    ctx.fillRect(0, 0, width * level, height);
   },
 );
 ```
 
-Options:
+A reading has `value`, `min`, `max`, and `unit`. A sensor that does not exist reads as 0 out of 100. In a face, use the `sensors` argument, which also formats and scales the reading for you. See [data you can show](@/effects/display-faces.md#data-you-can-show).
 
-- `aspectLock`: lock the aspect ratio while the user drags
-- `preview`: `'screen'`, `'web'`, or `'canvas'`, picking the backdrop the picker draws the rectangle over
-- `tooltip`, `group`
+### `rect(label, default, options?)`
+
+A rectangle drawn over a preview. All four numbers run from 0 to 1, as a share of the preview's width and height.
+
+```typescript
+region: rect(
+  "Region",
+  { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+  { aspectLock: 16 / 9, preview: "screen" },
+);
+```
+
+- `aspectLock`: keep this ratio of width to height while someone drags.
+- `preview`: what is shown behind the rectangle: `"screen"`, `"web"`, or `"canvas"`. For `"web"`, add a text control with the key `url` in the same group. The preview shows that page.
+
+### `asset(label, mediaKind?, options?)`
+
+A reference to an image, video, or Lottie file. `mediaKind` is `"any"`, `"image"`, `"video"`, or `"lottie"`.
+
+{% <callout type="warning"> %}
+The app shows this control as a plain text field, and your code receives exactly what was typed. Hypercolor does not turn it into a file or a URL. To put pictures or video on the lights, people can add a [media layer](@/studio/effects-and-controls.md#media) next to your effect.
+{% </callout> %}
 
 ## Groups
 
-Grouping keeps the panel readable once an effect carries more than three or four controls. The `group` option on any factory files the control under a collapsible header:
+Once an effect has more than a handful of controls, sort them under headings with `group`:
 
 ```typescript
 {
-  bloom: num('Bloom', [0, 100], 62, { group: 'Color' }),
-  nucleus: num('Nucleus', [0, 100], 55, { group: 'Color' }),
-  palette: paletteControl('Palette', ['Aurora', 'Fire', 'Ocean'], { group: 'Color' }),
+  palette: paletteControl("Palette", ["Aurora", "Fire", "Ocean"], { group: "Color" }),
+  bloom: num("Bloom", [0, 100], 62, { group: "Color" }),
 
-  rotation: num('Rotation', [-10, 10], 4, { group: 'Motion' }),
-  speed: num('Speed', [1, 10], 5, { group: 'Motion' }),
+  speed: num("Speed", [1, 10], 5, { group: "Motion" }),
+  rotation: num("Rotation", [-10, 10], 4, { group: "Motion" }),
 
-  petals: combo('Petals', ['6', '8', '12'], { group: 'Shape' }),
+  petals: combo("Petals", ["6", "8", "12"], { group: "Shape" }),
 }
 ```
 
-Group names are arbitrary strings. Pick them from the domain of the effect (Color, Motion, Shape) rather than generic labels like "Settings".
+Headings appear in alphabetical order, and the controls under one keep the order you wrote them in. An effect with a single group shows no heading. Give every control a group or none at all. Controls without one get no heading, so in a mixed panel they can look as if they belong to the group above them.
 
 ## Reading values
 
-Controls reach your render function as a `Record<string, unknown>`. Cast each to its expected type:
+Values arrive as `Record<string, unknown>`, so cast each one to its type:
 
 ```typescript
+import type { PaletteFn, RectValue } from "hypercolor";
+
 const speed = controls.speed as number;
-const palette = controls.palette as string;
+const color = controls.palette as PaletteFn;
 const mirror = controls.mirror as boolean;
-const viewport = controls.viewport as {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-};
+const region = controls.region as RectValue;
 ```
 
-The runtime re-polls control values during playback (every 0.1s, or immediately when the panel marks them dirty), so a slider drag updates the next frame without a reload. Most values arrive raw; the exceptions are a control keyed `speed` and any `paletteControl`, described next.
+Read them inside your draw function. A change in the app reaches your next frame, and the effect does not restart.
 
-## Auto-normalized speed
+Position that depends on `time * speed` jumps when someone moves the speed slider, because the whole elapsed time is multiplied by the new value. To avoid that, add up the movement frame by frame. [TypeScript effects](@/effects/typescript-effects.md#motion-that-does-not-jump) shows how.
 
-One control name triggers automatic normalization. The SDK's `MAGIC_NAMES` table holds exactly one entry: `speed`. When a control is keyed `speed` and you haven't set an explicit `normalize` option, its value runs through `normalizeSpeed()` (`max(0.2, (speed / 5) ** 1.5)`, a multiplier in the `0.2-3.0` range) before your function or the shader sees it, so a slider value of `5` maps to a `1.0` time multiplier. In shaders it surfaces as `uniform float iSpeed`. No other key is normalized automatically.
+## Speed and percentages { #auto-normalized-speed }
 
-To opt out, either rename the key (for example `speedMult`) and normalize the value yourself, or set an explicit `normalize: 'none'` on the factory. The `normalize` option on `num` also lets you apply `'speed'` or `'percentage'` normalization to a differently-named control on purpose. Normalization keys off the resolved hint, which is your explicit option first and the `MAGIC_NAMES` lookup only as a fallback.
+A slider with the key `speed` is converted before you see it. The value becomes a multiplier: 5 on the slider arrives as 1, 1 as 0.2, and 10 as about 2.8. The conversion assumes a slider from 1 to 10, and the build warns if yours has another range.
 
-{% <callout type="tip"> %}
-`'percentage'` normalization maps a `0-200` slider to a `0-2` multiplier via `normalizePercentage()` (`max(0.01, value / 100)`), so `100` reads as `1.0`. It is the right hint for "intensity" or "scale" controls you want centered on unity.
-{% </callout> %}
+This is the only key that behaves this way. You can steer it with `normalize`:
 
-## Palette controls
+| `normalize` | What your code receives |
+| --- | --- |
+| `"speed"` | `max(0.2, (value / 5) ** 1.5)`. The default for the key `speed` |
+| `"percentage"` | `max(0.01, value / 100)`, so 100 arrives as 1 |
+| `"none"` | The slider's own value. The default for every other key |
 
-Palette conversion is a separate, opt-in mechanism that has nothing to do with the control's key name. A combobox carries the palette behavior only when its spec is tagged `meta.palette = true`, which is what the `paletteControl()` factory does. For a tagged palette control, the runtime replaces the selected string with a `PaletteFn` in canvas effects and an integer index (`uniform int iPalette`) in shaders.
+`"percentage"` suits an intensity or scale slider from 0 to 200, where 100 means "as designed".
 
-| Mechanism | Canvas behavior | Shader behavior |
+## Controls in shaders
+
+In a shader effect, declare one uniform per control. Its name is `i` plus the key with a capital letter: `trailLength` becomes `iTrailLength`.
+
+| Control | Uniform | Value |
 | --- | --- | --- |
-| `speed` key (no explicit normalize) | Normalized through `normalizeSpeed()` | Normalized, exposed as `uniform float iSpeed` |
-| `paletteControl()` (`meta.palette`) | Replaced with a `PaletteFn` | Replaced with index, exposed as `uniform int iPalette` |
+| `num`, `hue` | `float` | The number, after any conversion |
+| `combo`, `paletteControl`, `font` | `int` | Position in the list, starting at 0 |
+| `toggle` | `int` or `bool` | 0 or 1 |
+| `color` | `vec3` | Red, green, and blue from 0 to 1 |
+| `text`, `sensor`, `rect` | `float` | Always 0. Read the value in a [hook](@/effects/glsl-effects.md#setup-and-frame-hooks) instead |
+| `asset` | none | Needs no uniform |
 
-A plain `combo()`, the shorthand `palette: ['A', 'B', 'C']`, or any other untagged combobox leaves the value as a plain string. Recover a palette function with `createPaletteFn(name)` in your draw. See [Palettes](@/effects/palettes.md) for the registry and the Oklab sampling internals.
-
-Uniform names for shader effects derive from the control key as `i` + PascalCase: `trailLength` becomes `iTrailLength`, `edgeGlow` becomes `iEdgeGlow`. Override with the `uniform` option. See [GLSL shader effects](@/effects/glsl-effects.md) for the full uniform contract, including the build-time check that every non-asset control has a matching `i<Key>` uniform.
+The build fails if a control has no uniform, unless the shader declares no `i` uniforms at all. To use another name, set the `uniform` option. The name has to start with `i`, for example `uniform: "iBackgroundColor"`.
 
 ## Presets
 
-Presets live in the options object passed to `canvas()` / `effect()` / `face()`, not in the controls map. Each preset is a named bundle of control values:
+A preset is a named set of values. Presets go in the options, the last argument of `canvas()` and `effect()`:
 
 ```typescript
-export default canvas("Prism Choir", controls, draw, {
+{
   presets: [
     {
       name: "Rose Window",
-      description: "Twelve petals, slow rotation, generous bloom",
-      controls: {
-        bloom: 70,
-        nucleus: 55,
-        palette: "SilkCircuit",
-        petals: "12",
-        rotation: 3,
-      },
+      description: "Twelve petals, slow rotation, plenty of bloom",
+      controls: { bloom: 70, palette: "SilkCircuit", petals: "12", rotation: 3, speed: 3 },
     },
     {
-      name: "Hex Choir",
-      description: "Six-petal mode with a steady hexagonal pulse",
-      controls: {
-        bloom: 55,
-        nucleus: 60,
-        palette: "Aurora",
-        petals: "6",
-        rotation: 2,
-      },
+      name: "Hex",
+      description: "Six petals, quick and tight",
+      controls: { bloom: 40, palette: "Aurora", petals: "6", rotation: 8, speed: 7 },
     },
   ],
-});
+}
 ```
 
-Aim to set every control in every preset. Partial presets are allowed, but users expect a preset to fully reset the effect, so leaving controls unset leads to surprising carry-over from whatever was selected before. Preset names render as buttons in the studio and the daemon UI.
+Use the same values the controls use: slider positions, menu entries, hex colors. A control you leave out goes to its default. A name that is not one of your controls is dropped, and `bunx hypercolor validate` warns about it.
 
-## Build-time metadata
+People pick presets from the menu under the preview, next to the ones they saved themselves.
 
-On build, the SDK serializes every control declaration into HTML `<meta>` tags that the daemon parses directly. You never hand-write these, but reading the output helps when a control isn't showing up the way you expect:
+## What the build writes
+
+Each control becomes a `<meta>` tag in the HTML file, and so does each preset. You never write these yourself in a TypeScript effect, but they are the place to look when a control does not appear the way you expect:
 
 ```html
-<meta property="speed" label="Speed" type="number" min="1" max="10" default="5" group="Motion" />
-<meta property="palette" label="Palette" type="combobox" values="Aurora,Fire,Ocean" default="Aurora" group="Color" />
-<meta property="backdrop" label="Backdrop" type="asset" default="" group="Content" media-kind="image" />
-<meta preset="Rose Window" preset-description="Twelve petals" preset-controls='{"bloom":70,"palette":"SilkCircuit"}' />
+<meta property="speed" label="Speed" type="number" min="1" max="10" step="1" default="5" group="Motion" />
+<meta property="palette" label="Palette" type="combobox" default="Aurora" values="Aurora,Fire,Ocean" group="Color" />
 ```
 
-Each control becomes one `<meta property=… type=… />` tag carrying whatever attributes it declared: `min`/`max`/`step` for numbers, `values` for comboboxes, `aspectLock`/`preview` for rectangles, `media-kind` for assets, plus the shared `label`, `default`, `tooltip`, and `group`. A `rect` default serializes as the comma-joined `"x,y,width,height"` string. Each preset becomes one `<meta preset=… preset-controls='{json}' />` tag.
+[Raw HTML](@/effects/raw-html.md#controls-as-meta-tags) describes every attribute. `bunx hypercolor validate` checks them: duplicate names, ranges that run backward, menus without entries, and presets that do not match.
 
-On the daemon side these tags deserialize into the effect's `controls` array and `presets`, which is what the REST API hands back. `GET /api/v1/effects/{id}` returns those declarations, and the live control values for the active effect are exposed through the effects domain alongside a controls-version token you can echo for optimistic updates. See the [REST reference](@/api/rest.md) for the full effect surface.
+## Changing controls from outside
 
-Run the validator on the built artifact before installing. It parses these tags and flags missing fields, duplicate control ids, invalid ranges, malformed preset JSON, unknown control types, and unknown media kinds, before the daemon ever loads the artifact. (The shader uniform-binding check is a separate, earlier gate: the build step itself fails if a non-asset control has no matching `i<Key>` uniform, so a built artifact has already cleared that one.)
+The CLI changes controls on the running effect by key:
 
 ```bash
-bunx hypercolor validate dist/*.html
+hypercolor effects patch --param speed=7 --param palette=Fire
+hypercolor effects patch --param speed=3 --zone Desk
 ```
 
-See [Dev workflow](@/effects/dev-workflow.md) for the build, validate, and install loop and every CLI flag.
+Scripts and apps can use the REST API, where a control belongs to a layer in a zone of the live scene. [The zone API](@/studio/zone-api-and-concurrency.md#layers) describes the request. Agents use the `adjust_controls` tool from the [tools reference](@/agents/tools-reference.md).

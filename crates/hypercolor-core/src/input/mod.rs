@@ -1646,7 +1646,8 @@ impl InputManager {
                 return Err(ScreenReconfigurationConflict::InvalidReplacementDemand.into());
             }
             if let Some(capacity) = &prepared.capacity {
-                state.validate_screen_capacity(capacity)?;
+                let starting_capture = current.is_none() && prepared.has_replacement();
+                state.validate_screen_capacity_for_swap(capacity, starting_capture)?;
             }
             current
         };
@@ -2499,6 +2500,14 @@ impl InputManagerState {
         &self,
         preparation: &ScreenCapacityPreparation,
     ) -> Result<(), ScreenReconfigurationConflict> {
+        self.validate_screen_capacity_for_swap(preparation, false)
+    }
+
+    fn validate_screen_capacity_for_swap(
+        &self,
+        preparation: &ScreenCapacityPreparation,
+        starting_capture: bool,
+    ) -> Result<(), ScreenReconfigurationConflict> {
         if self.source_graph_generation != preparation.expected_graph_generation {
             return Err(SourceSwapConflict::GraphChanged.into());
         }
@@ -2509,7 +2518,14 @@ impl InputManagerState {
         if plan.generation() != preparation.expected_plan_generation
             || plan.demand_revision() != preparation.expected_demand_revision
         {
-            return Err(ScreenReconfigurationConflict::PublicationStateChanged);
+            // Retirement can finish while the first source starts. Recheck
+            // the empty plan, including any storage still held by readers.
+            if !starting_capture || !plan.branches().is_empty() {
+                return Err(ScreenReconfigurationConflict::PublicationStateChanged);
+            }
+            self.screen_plan_builder
+                .validate_capacity(preparation.publication_capacity)
+                .map_err(|_| ScreenReconfigurationConflict::PublicationStateChanged)?;
         }
         let resource_snapshot = self.screen_plan_builder.admission_coordinator().snapshot();
         if resource_snapshot.capacity_revision() != preparation.expected_resource_capacity_revision
@@ -2701,7 +2717,7 @@ impl InputManagerState {
                     .map_err(|_| screen::ScreenPlanError::AllocationFailed)?;
                 owners.push((source_id, source_index, 1));
             }
-            resolved.push(branch);
+            resolved.push(branch.with_source_slot(self.sources[source_index].slot.id()));
         }
 
         let mut active_consumer_counts = Vec::new();

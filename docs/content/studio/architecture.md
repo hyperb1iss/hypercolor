@@ -1,12 +1,13 @@
 +++
 title = "Studio architecture"
-description = "Developer view of Studio: StudioContext, the one target zone, the one Studio history, live layout commit, and the reused LayerPanel and LayoutWorkspace contracts."
+description = "Developer view of Studio: StudioContext, the one target zone, the one Studio history, live layout commit, the reused LayerPanel and LayoutWorkspace contracts, and the names the interface uses."
 weight = 110
+aliases = ["/studio/vocabulary-and-naming/"]
 +++
 
 Studio is a Leptos workspace built from shared app-wide state plus a thin layer of page-local UI state. This page maps that split for developers working in `crates/hypercolor-ui/`: which context owns which signal, how every Studio write goes through one history, how canvas edits commit live, and how the reused `LayerPanel` and `LayoutWorkspace` contracts mount.
 
-If you want the runtime wire protocol and the daemon REST surface behind these contracts, read the [zone API and concurrency](@/studio/zone-api-and-concurrency.md) page next. For the user-facing tour, start at the [Studio overview](@/studio/overview.md).
+If you want the runtime wire protocol and the daemon REST surface behind these contracts, read the [zone API and concurrency](@/studio/zone-api-and-concurrency.md) page next. For the user-facing tour, see the [workspace tour](@/studio/workspace-tour.md).
 
 {% <callout type="info"> %}
 This is a developer reference. The canonical wire type is `hypercolor_types::api::scene::SceneDocument`. The UI stores that document directly in its shared scene memo. Local surface helpers derive presentation state without creating another REST contract.
@@ -21,7 +22,7 @@ Studio reads from three app-root contexts and provides its own. The rule of thum
 | `ZonesContext` | `zones.rs` | App root | The shared active scene, the zone lists, the target zone (`focused_zone`) |
 | `ScenesContext` | `zones.rs` | App root | The scene library, switching and activation state |
 | `EffectsContext` | `app.rs` | App root | Per-zone effect state, active-effect signals, and the apply path that lands in the target zone |
-| `StudioContext` | `pages/studio/mod.rs` | Studio page | Tab selection, slide-over state, pane state, rail highlight and hidden-output UI state, the rig layout |
+| `StudioContext` | `pages/studio/mod.rs` | Studio page | Tab selection, whether the composition panel is open, pane state, rail highlight and hidden-output UI state, the rig layout |
 | `StudioHistory` | `pages/studio/history.rs`, `history/zones.rs` | Studio page | The undo journal and the queue every membership, zone-structure, and layout write goes through |
 | `DragController` | `pages/studio/drag.rs` | Studio page | The one pointer drag between the pane, the tabs, and the canvas, the **Move to** menu, and the move announcements |
 | `LayoutEditorContext` / `ZoneCanvasActions` | `components/layout_builder.rs` | The Stage | The in-flight `SpatialLayout`, selection, undo and redo, Fit |
@@ -38,7 +39,7 @@ Because the scene projection is shared and WebSocket-fresh, a structural change 
 
 - `zones`: every zone of lights in the active scene, in scene order. A screen is no surface of its own: it is an output of the zone that places it.
 - `led_zones`: LED-role zones only; what effect application targets.
-- `multi_zone`: whether the scene has more than one LED zone. This is the trigger for every per-zone affordance outside Studio.
+- `multi_zone`: whether the rig has more than one LED zone. This is the trigger for every per-zone affordance outside Studio.
 - `scene_resolved`: whether the active scene has been read for this connection, so `multi_zone` describes the scene rather than an empty page still loading.
 - `focused_zone: RwSignal<Option<String>>`: the target zone.
 
@@ -46,11 +47,14 @@ Because the scene projection is shared and WebSocket-fresh, a structural change 
 
 `ZonesContext::focused_zone` is the only record of which LED zone quick actions target. `ZonesContext::target_zone()` resolves it: the focused LED zone when it is still in the scene, otherwise the primary zone. `None`, a stale id, and a Screen id all resolve to the primary zone. `surface::apply_zone_id` turns the target into the zone an effect apply names; the primary zone goes unnamed and keeps the daemon's default apply path.
 
-Three writers move it:
+These writers move it:
 
-- Studio's selection effect writes it whenever a tab is opened.
+- Studio's selection effect writes it whenever a tab is opened, and a second effect opens the tab of a zone picked elsewhere.
 - `CompactZoneTabs` (`components/zone_tabs.rs`) writes it from the preview cabinet on the Dashboard and Effects page. The tabs hide while `multi_zone` is false.
-- Nothing else. There is no "all zones" target and no second signal to keep in step.
+- `SidebarZoneSelector` and `ApplyTarget` (`components/zone_now_playing.rs`) write it from the sidebar's player and from **Apply to**.
+- The zone list in the phone's player (`components/phone_now_playing.rs`) writes it.
+
+There is no "all zones" target and no second signal to keep in step.
 
 `EffectsContext::apply_effect` applies to the target zone. The command palette names the target zone next to its search field when there are several.
 
@@ -64,8 +68,9 @@ Three writers move it:
 | `selected_surface_id` | `RwSignal<Option<String>>` | The open tab's zone; the single selection source |
 | `active_scene` | `Signal<Option<SceneDocument>>` | Re-exposed shared active-scene document, the last one read through a failed read |
 | `refresh_scene` | `Callback<()>` | Re-fetch the shared active scene after a zone mutation |
-| `composition_open` | `RwSignal<bool>` | Whether the composition slide-over is open |
+| `composition_open` | `RwSignal<bool>` | Whether the composition panel is open |
 | `screens` | `screens::Screens` | Everything Studio shares about screens: the ones zones place, the ones selected, the panel they turn the composition panel to, their saved faces, Focus, and the screen no zone places whose layers are open |
+| `targets` | `layer_target::LayerTargets` | What layers apply to: the open zone's outputs, the target the next layer takes, and the editor and canvas pick that choose one |
 | `hidden_outputs` | `RwSignal<HashMap<String, HashSet<String>>>` | Per-`(scene, zone)` hidden-output sets, client UI state only |
 | `selected_output_ids` | `RwSignal<HashSet<String>>` | Pane click selection bridged into the canvas |
 | `hovered_output_ids` | `RwSignal<HashSet<String>>` | Pane hover highlight bridged into the canvas |
@@ -74,13 +79,14 @@ Three writers move it:
 | `render_canvas_size` | `Memo<(u32, u32)>` | The daemon's render canvas extent, read by anything fitting a footprint to the canvas |
 | `rig_layout`, `refresh_rig_layout` | `Signal<Option<SpatialLayout>>`, `Callback<()>` | The active named layout, read once for Studio; arriving outputs are placed from it |
 | `rail_disclosure` | `RwSignal<Option<String>>` | The single open-disclosure slot shared by the device cards' menus |
+| `open_output_lists` | `RwSignal<HashSet<String>>` | Device cards whose folded output list is open |
 | `zone_rename_draft` | `RwSignal<Option<(String, String)>>` | An in-flight tab rename as `(zone id, draft text)` |
 | `pane_expanded` | `RwSignal<HashSet<String>>` | Which Other zones rows are expanded |
 | `pane_auto_expanded` | `RwSignal<Option<(String, HashSet<String>)>>` | The rows a new zone opened on its own, closed again when it gains a device or its tab is left |
-| `undo_notice` | `RwSignal<Option<UndoNotice>>` | The Undo bar's offer to restore a deleted zone |
+| `undo_notice` | `RwSignal<Option<UndoNotice>>` | The Undo bar's offer, after a zone delete or a move that carried layers |
 | `pane_drawer` | `RwSignal<bool>` | Whether the narrow-viewport device drawer is open |
 
-`rail_disclosure` and `zone_rename_draft` exist because the pane and the tab strip rebuild on every scene event and every search keystroke. Disclosure state and in-flight text have to outlive the DOM that renders them, or a menu snaps shut and a half-typed name vanishes mid-edit. One shared disclosure slot also means opening a menu closes the previous one.
+`rail_disclosure`, `open_output_lists`, and `zone_rename_draft` exist because the pane and the tab strip rebuild on every scene event and every search keystroke. Disclosure state and in-flight text have to outlive the DOM that renders them, or a menu snaps shut and a half-typed name vanishes mid-edit. One shared disclosure slot also means opening a menu closes the previous one.
 
 Two more details are easy to get wrong. The hidden-output state is keyed `(scene_id, zone_id)` through `hidden_outputs_storage_key` and persisted to `localStorage`. It is purely client UI state and is never mirrored to the daemon's `layout_auto_exclusions`, which is discovery-reconciliation memory and a different concept entirely. And the highlight signals (`selected_output_ids`, `hovered_output_ids`) clear on every real tab switch, so a stale highlight from the previous zone never lingers on the new one.
 
@@ -97,20 +103,21 @@ flowchart TD
     C --> F[ZoneLayoutProvider]
     C --> P[DevicePane sections]
     D --> G[ZonesContext.focused_zone]
-    E --> H[LayerPanel in the slide-over]
+    E --> H[LayerPanel in the composition panel]
     F --> I[Stage canvas]
 {% </mermaid> %}
 
-The selection-guard effect keeps `selected_surface_id` pointing at a still-present zone. A fresh selection opens the target zone when it is an LED zone of the scene, otherwise the first LED zone, so Studio always opens on a Light and opens on the zone the rest of the app was pointed at:
+The selection-guard effect keeps `selected_surface_id` pointing at a zone that still exists. It considers zones of lights only, never a screen's view. A fresh selection opens the target zone, else the first zone, so Studio opens on the zone the rest of the app was pointed at:
 
 ```rust
-let next = led_zones()
+let next = zones()
     .find(|zone| focused.as_deref() == Some(zone.id.to_string().as_str()))
-    .or_else(|| led_zones().next())
-    .or_else(|| scene.zones.first())
+    .or_else(|| zones().next())
     .map(|zone| zone.id.to_string());
 selected_surface_id.set(next);
 ```
+
+`CompositionPanel` (`pages/studio/composition_panel.rs`) hosts the layer editor. It docks beside the Stage when there is room for it and under the Stage otherwise, so the canvas stays in view and editable. A phone gets `phone_summary.rs` instead of the workspace, unless the address asks for `?view=editor`.
 
 `layers_resource` projects the open zone's stack straight out of the shared document instead of fetching it again.
 
@@ -141,13 +148,18 @@ Every write that changes membership, changes zone structure, or replays a layout
 - `committing` marks the layout writer holding the scene for a write. Editing carries on.
 - An operation asked for while either holds waits its turn in order instead of being dropped. Pending layout writes always go first, so an operation acts on a scene with every finished edit already written.
 
-The journal records five kinds of step:
+The journal records these kinds of step:
 
 - `StudioEdit::Layout`: a zone's editor snapshot before and after.
-- `StudioEdit::Members`: the canonical `MemberEdit` receipts `POST /scene/members/edit` returns.
+- `StudioEdit::Members`: the canonical `MemberEdit` receipts `POST /scene/members/edit` returns, with the `LayerMove` receipts of the limited layers the daemon carried along or narrowed.
+- `StudioEdit::LayerScope`: a change of what one layer applies to.
+- `StudioEdit::LayersAdded`, `LayerRemoved`, and `LayersReordered`: changes to a stack's structure. One face added to screens in several zones is one step.
 - `StudioEdit::ZoneCreated`: a zone Studio made, together with the move that filled it when it came from **Move to** ▸ **A new zone**, so the pair undoes as one step.
-- `StudioEdit::ZonePatched`: a rename, recolor, power change, brightness drag, or reorder, as the changed fields were and became. History writes all of these itself except the brightness drag, which has already written its value and is only recorded.
+- `StudioEdit::ZonePatched`: a rename, recolor, reorder, or change of power, brightness, or audio, as the changed fields were and became. History writes all of these itself except the brightness drag, which has already written its value and is only recorded.
 - `StudioEdit::ZoneDeleted`: the `DeletedZone` record of a delete.
+- `StudioEdit::Unresolved`: a step whose outcome a lost connection hid. It holds its place, and neither undo nor redo moves past it, until it settles.
+
+Everything else about a layer (blend, opacity, transform, effect controls), the Unassigned policy, and **Copy to every scene** is written without a step.
 
 Undo replays a members step by swapping each receipt's `before` and `after`, rebased on the live scene; an output still where the step left it returns to the placement the step recorded. Undoing a `ZoneCreated` moves its devices back and deletes the zone, unless the zone has gained devices or layers since: then it keeps the zone, toasts "Kept" and the name, and records only the move it reversed. A restore or redo that makes a zone again under a new id remaps every journal entry that named the old one. Each undo and redo announces what it did through the drag controller's live region (`history/announce.rs`), for example "Undid: moved X back to Main". An undo or redo waits for a canvas gesture to end, and one that finds a newer edit recorded since it was asked for stands down rather than reversing the wrong thing. The journal does not reset when scenes change. Each step keeps the scene every zone showed as it was made (`history/looks.rs`), and `replay_in` decides what of it can be replayed: membership, layouts, and zone names are the rig's and always can; layers, power, and brightness only where the zone still shows that scene, and layers only while it is not locked. A step over several zones replays in those it can and names the rest, and one with nothing left to replay is dropped with the reason.
 
@@ -159,10 +171,10 @@ Two pieces of Studio are shared components mounted with a fixed contract, so the
 
 ### LayerPanel
 
-`LayerPanel` (`components/layer_panel/mod.rs`) is the single layer-stack editor. Studio's composition slide-over is its only mount today; the mount contract keeps it host-agnostic, small, and deliberate:
+`LayerPanel` (`components/layer_panel/mod.rs`) is the single layer-stack editor. Studio's composition panel is its only mount today; the mount contract keeps it host-agnostic, small, and deliberate:
 
 - **Zone identity**: the shared active-scene projection plus the selected zone id identify the live stack. Structural routes need the zone id, and layer-specific routes use the real layer id embedded by `GET /scene`.
-- **Scene revision**: `layers_resource` extracts the selected zone's stack and the enclosing document `revision`. Structural layer writes may send that value as `If-Match`.
+- **Scene revision**: `layers_resource` extracts the selected zone's stack and the enclosing document `revision`. Structural layer writes send it, qualified by the run, as `If-Match`.
 - **One mutation callback**: `on_layers_mutated: Callback<()>` fires after every applied or rejected mutation; the host refetches the active scene in response. There is exactly one.
 - **Internal content selection**: the asset list and effect-name resolution are owned inside the panel, so it is decoupled from any host page's selection state.
 
@@ -239,11 +251,11 @@ Studio has one optimistic-concurrency token: `SceneDocument.revision`. Zone, mem
 `LayerPanel` threads the scene revision through structural layer writes. The outcome type is the discriminator:
 
 ```rust
-match api::update_layer(&zone_id, &layer_id, &request, Some(revision)).await {
+match api::update_layer(&zone_id, &layer_id, &request, Some(&fence)).await {
     Ok(api::LayerStackOutcome::Applied(_)) => on_layers_mutated.run(()),
     Ok(api::LayerStackOutcome::Stale { .. }) => {
         on_layers_mutated.run(());
-        toasts::toast_error("Layer stack changed elsewhere; reloaded");
+        toasts::toast_error("Layer stack changed elsewhere, so it was reloaded");
     }
     Err(error) => toasts::toast_error(&format!("Layer update failed: {error}")),
 }
@@ -253,13 +265,13 @@ match api::update_layer(&zone_id, &layer_id, &request, Some(revision)).await {
 
 Adding a face to screens in several zones is one layer per zone, written in order through the journal, each against the revision the previous write returned. The loop stops on the first stale or failed write, and the step records what landed so one undo takes it all back.
 
-Live control editing is separate. `patch_layer_controls` sends `PatchControlsRequest` to `/scene/zones/{zone}/layers/{layer}/controls` without a revision header. The layer id comes from the current document; replacing a layer retires that id, so a late control patch cannot land on its replacement.
+Live control editing is separate. The shared patch session (`control_session.rs`) shows a change at once, keeps the newest value per control, and flushes the batch after a quiet spell: `LAYER_CONTROLS_DEBOUNCE_MS` (120 ms) in the layer panel, `FACE_CONTROLS_DEBOUNCE_MS` (120 ms) for a face saved with its screen, and `ZONE_CONTROLS_DEBOUNCE_MS` (75 ms) on the Effects page. Those cadences are product contracts. `patch_layer_controls` sends `PatchControlsRequest` to `/scene/zones/{zone}/layers/{layer}/controls` without a revision header. The layer id comes from the current document; replacing a layer retires that id, so a late control patch cannot land on its replacement.
 
 A zone brightness drag is separate too. `ZoneBrightness` (`components/zone_now_playing.rs`, with its rules in `zones/brightness.rs`) patches `brightness` on `/scene/zones/{zone}` without a revision header, one write at a time: the newest value waits, replacing any other that waits, and goes out once the write before it is answered and 50 ms have passed. The answer's `ETag` names the revision the write landed at, so the slider shows the drag until a scene read that recent arrives. Once the drag is let go and its last value has landed, `StudioHistory::record_zone_drag` records it as one step in the scene it was made in; a drag with a refused write records nothing.
 
 ### Membership and zone writes
 
-Device adds, moves, unassigns, and their undo and redo all go through `POST /scene/members/edit`. An add from Unassigned sends the `assignment` form with `placements` the UI computed from the rig (`placement::assignment_hints`); a move sends explicit `changes` whose `after` states already carry the arrival geometry from `placement.rs`. Zone create posts to `/scene/zones`, and rename, color, power, and reorder `PATCH /scene/zones/{zone}`, reordering through `index` against the scene's full zone order (`tab_model::zone_move_index`). A delete's restore also recreates the zone's layers through the layer routes. While Studio is open it lends `ZonesContext::studio_zone_change` a way into its history, so a zone turned off or dimmed from the sidebar is an undo step there; on other pages the sidebar's change is written with no undo step. The Unassigned policy waits in the same queue but records no undo step.
+Device adds, moves, unassigns, and their undo and redo all go through `POST /scene/members/edit`. An add from Unassigned sends the `assignment` form with `placements` the UI computed from the rig (`placement::assignment_hints`); a move sends explicit `changes` whose `after` states already carry the arrival geometry from `placement.rs`. Zone create posts to `/scene/zones`, and rename, color, power, audio, and reorder `PATCH /scene/zones/{zone}`, reordering through `index` against the scene's full zone order (`tab_model::zone_move_index`). A delete's restore also recreates the zone's layers through the layer routes. While Studio is open it lends `ZonesContext::studio_zone_change` a way into its history, so a zone turned off or dimmed from the sidebar is an undo step there; on other pages the sidebar's change is written with no undo step. The Unassigned policy waits in the same queue but records no undo step.
 
 A rig's only LED zone is rebuilt from the active named layout on every layout apply, on activating a scene that names a layout, and on a restart. The daemon writes an output that arrives in such a zone, or moves in it, into that layout in the same commit, and takes a screen that leaves the zone out of it, so Studio sends the edit and nothing after it. A light that leaves the zone stays in the layout, which is the rig, and returns at the next rebuild. An undo replays the receipt reversed and follows the same rule, so undoing a light's assignment empties the zone and leaves the light in the layout.
 
@@ -277,10 +289,33 @@ pub fn zone_crud_ready(&self) -> bool {
 
 The **+** after the tabs and the **A new zone** move target need all three, because a user who can create a zone but cannot render it or move outputs into it would have an unusable zone. The Unassigned policy select gates separately on `scene-unassigned-behavior-write`.
 
-{{< img path="img/ui/studio.webp" alt="The Hypercolor Studio workspace" />}}
+## Names in the interface
+
+Each concept has one name, and the interface, the CLI, and these docs all use it. A second word for an existing concept is a regression.
+
+| Concept | Say | Do not say |
+| --- | --- | --- |
+| A part of the rig with its own outputs and layout | **Zone** | "room", "group", "area" |
+| What the zones show, saved and switchable | **Scene** | "preset" for the whole rig, "world" |
+| The primary zone of a fresh rig | **Main** | "Primary", "Default zone", "All Lights" |
+| Hardware in no zone | **Unassigned** | "Available", "free" |
+| A device's display | **Screen**, and what it shows is its **face** | "display zone" |
+| One thing a zone plays | **Layer** | "channel" |
+| A zone's canvas and its placements | **Layout** | "scene" |
+| One run of lights, or one screen, placed on a layout | **Output** | "device zone", "slot" |
+| An addressable run on a device | **Channel**, or **segment** on the wire | "zone" |
+| What is wired to a channel | **Component** | "attachment" |
+
+Zones are parts of a rig, not rooms of a house, so keep smart-home wording out. Vendor software and OpenRGB call a hardware region a "zone"; Hypercolor calls those channels.
+
+Two helpers in `zones/surface.rs` keep internal names off the screen:
+
+- `zone_display_name(name, role)` shows a primary zone as **Main** when its stored name is blank, "Primary", or "Default zone", in any case. Any other zone shows its stored name, trimmed.
+- `layer_source_kind(source)` names a layer's kind in plain words: Effect, Media, Screen capture, Web page, or Color. It is the fallback: a layer shows its own name first, then the name of the effect it runs. A raw id never reaches the screen.
+
+On the wire the same concepts are `zones`, `members`, `layers`, and `revision`.
 
 ## Where to read next
 
 - [Zone API and concurrency](@/studio/zone-api-and-concurrency.md): the REST routes, the WebSocket preview protocol, and the full `If-Match` story.
-- [Vocabulary and naming](@/studio/vocabulary-and-naming.md): the locked type names and the never-rooms rule.
 - [Render pipeline](@/architecture/render-pipeline.md): how the composited canvas becomes LED color downstream of Studio.

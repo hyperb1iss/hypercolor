@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use hypercolor_windows_capture::fixtures::{GpuSurfaceFixtureConfig, publish_gpu_surface};
 use hypercolor_windows_capture::{
-    CaptureExtent, CaptureRegion, GpuSurfaceDescriptor, GpuSurfacePlanGeneration,
+    CaptureExtent, CaptureRegion, GpuSurfaceColorPipeline, GpuSurfaceDescriptor,
+    GpuSurfaceDescriptorConfig, GpuSurfaceFilter, GpuSurfacePlanGeneration,
 };
 use hypercolor_windows_gpu_interop::{D3d11On12ScreenBridge, D3d11On12ScreenInteropError};
 
@@ -147,6 +148,56 @@ fn copies_exact_pixels_and_separates_native_resource_incarnations() -> Result<()
 }
 
 #[test]
+fn imports_linear_area_pixels_and_padding_from_the_shared_texture() -> Result<(), String> {
+    if std::env::var(RUN_FIXTURE_ENV).as_deref() != Ok("1") {
+        eprintln!("set {RUN_FIXTURE_ENV}=1 to run the D3D11On12 fixture");
+        return Ok(());
+    }
+
+    let wgpu = WgpuFixture::new_dx12("hypercolor D3D11On12 Area fixture")?;
+    let bridge = D3d11On12ScreenBridge::new(wgpu.device.clone(), wgpu.queue.clone())
+        .map_err(|error| error.to_string())?;
+    let descriptor = GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+        filter: GpuSurfaceFilter::Area,
+        color_pipeline: GpuSurfaceColorPipeline::LinearSdr,
+        output_extent: CaptureExtent::try_new(2, 3).map_err(|error| error.to_string())?,
+        ..fixture_descriptor_config(31, 4, 3)?
+    })
+    .with_centered_content(CaptureExtent::try_new(2, 1).map_err(|error| error.to_string())?)
+    .ok_or("fixture content must fit")?;
+    let fixture = publish_gpu_surface(GpuSurfaceFixtureConfig {
+        adapter_luid: bridge.adapter_luid(),
+        plan_generation: fixture_plan_generation(37)?,
+        source_id: Arc::from("fixture:area"),
+        topology_generation: 3,
+        duplication_generation: 7,
+        descriptor,
+        bgra: [0, 0, 0, 255, 255, 255, 255, 255].repeat(6),
+        width: 4,
+        height: 3,
+    })
+    .map_err(|error| error.to_string())?;
+    let target = bridge
+        .prepare_target(fixture.target_preparation())
+        .map_err(|error| error.to_string())?;
+    let copy = bridge
+        .copy_publication(&target, fixture.publication())
+        .map_err(|error| error.to_string())?;
+    assert_eq!((copy.width, copy.height), (2, 3));
+    let pixels = read_texture_pixels(
+        &wgpu.device,
+        &wgpu.queue,
+        &copy.texture,
+        copy.width,
+        copy.height,
+    )?;
+    let mut expected = [0, 0, 0, 255].repeat(6);
+    expected[8..16].copy_from_slice(&[188, 188, 188, 255, 188, 188, 188, 255]);
+    assert_eq!(pixels, expected);
+    Ok(())
+}
+
+#[test]
 fn sequential_plan_turnover_keeps_target_and_surface_caches_bounded() -> Result<(), String> {
     if std::env::var(RUN_FIXTURE_ENV).as_deref() != Ok("1") {
         eprintln!("set {RUN_FIXTURE_ENV}=1 to run the D3D11On12 fixture");
@@ -218,12 +269,22 @@ fn fixture_plan_generation(value: u64) -> Result<GpuSurfacePlanGeneration, Strin
 }
 
 fn fixture_descriptor(id: u64, width: u32, height: u32) -> Result<GpuSurfaceDescriptor, String> {
+    Ok(GpuSurfaceDescriptor::new(fixture_descriptor_config(
+        id, width, height,
+    )?))
+}
+
+fn fixture_descriptor_config(
+    id: u64,
+    width: u32,
+    height: u32,
+) -> Result<GpuSurfaceDescriptorConfig, String> {
     use std::time::Duration;
 
     use hypercolor_windows_capture::{
-        DisplayRotation, GPU_SURFACE_ALGORITHM_REVISION, GpuSurfaceColorPipeline,
-        GpuSurfaceCoordinateSpace, GpuSurfaceCursorPolicy, GpuSurfaceDescriptorConfig,
-        GpuSurfaceDescriptorId, GpuSurfaceFilter, GpuSurfaceFormat, GpuSurfaceSourceColorSpace,
+        DisplayRotation, GPU_SURFACE_ALGORITHM_REVISION, GpuSurfaceCoordinateSpace,
+        GpuSurfaceCursorPolicy, GpuSurfaceDescriptorId, GpuSurfaceFormat,
+        GpuSurfaceSourceColorSpace,
     };
 
     let extent = CaptureExtent::try_new(width, height).map_err(|error| error.to_string())?;
@@ -231,7 +292,7 @@ fn fixture_descriptor(id: u64, width: u32, height: u32) -> Result<GpuSurfaceDesc
         .ok_or_else(|| "fixture capture region must be non-empty".to_owned())?;
     let id =
         NonZeroU64::new(id).ok_or_else(|| "fixture descriptor id must be non-zero".to_owned())?;
-    Ok(GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+    Ok(GpuSurfaceDescriptorConfig {
         id: GpuSurfaceDescriptorId::new(id),
         source_region: region,
         coordinate_space: GpuSurfaceCoordinateSpace::LogicalDisplay,
@@ -244,7 +305,7 @@ fn fixture_descriptor(id: u64, width: u32, height: u32) -> Result<GpuSurfaceDesc
         cursor: GpuSurfaceCursorPolicy::Exclude,
         algorithm_revision: GPU_SURFACE_ALGORITHM_REVISION,
         freshness: Duration::from_secs(1),
-    }))
+    })
 }
 
 fn assert_pixels(

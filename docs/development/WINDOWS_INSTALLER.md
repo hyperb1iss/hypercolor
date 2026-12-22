@@ -42,9 +42,10 @@ install as one journaled transaction:
    the recorded user start it). In any other build it removes that service.
 7. drops every unit nothing refers to and any leftover of a killed run.
 
-Only a build with the `managed-update` feature of the `hypercolor` package,
-which only the official release sets, registers the update service
-(`scripts/build-windows-installer.ps1 -ManagedUpdate`).
+A managed build is one compiled with the `managed-update` feature of the
+`hypercolor` package (`scripts/build-windows-installer.ps1 -ManagedUpdate`).
+The feature is off by default and the tag lane does not set it, so an installer
+from this repository's releases registers no update service.
 
 Each step finds what exists and does what is missing, so a killed installer
 is finished by running it again. Only after step 7 does the installer write

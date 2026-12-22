@@ -4,7 +4,7 @@
 
 This driver targets Philips Hue Bridge (v2) and connected lights. It discovers
 bridges via mDNS (`_hue._tcp`) and the Hue Nupnp cloud lookup service, pairs with
-them through the physical link-button flow, and streams RGBA color data over the
+them through the physical link-button flow, and streams color data over the
 Hue Entertainment API using DTLS 1.2 on UDP. The `use_cie_xy` config flag switches
 between CIE xy+brightness and raw RGB output; CIE xy is the default and gives the
 most accurate color reproduction across Hue bulb gamuts. Per-bridge credentials
@@ -17,7 +17,7 @@ most accurate color reproduction across Hue bulb gamuts. Per-bridge credentials
   `serde_json`, `tokio`, `tracing`, `webrtc-dtls`, `webrtc-util`, `rustls`
   (aws_lc_rs backend)
 - Consumed by: `hypercolor-driver-builtin` (via the `hue` feature)
-- Only network driver that requires DTLS; brings in a TLS dependency
+- The only driver that streams over DTLS
 
 ## Key Public Surface
 

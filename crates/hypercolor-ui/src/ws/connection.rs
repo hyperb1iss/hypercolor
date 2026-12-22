@@ -236,6 +236,7 @@ pub struct WsManager {
     pub active_effect: ReadSignal<Option<String>>,
     pub output_paused: ReadSignal<bool>,
     pub layout_generation: ReadSignal<u64>,
+    pub(crate) canvas_config_generation: ReadSignal<u64>,
     pub last_device_event: ReadSignal<Option<DeviceEventHint>>,
     pub last_scene_event: ReadSignal<Option<SceneEventHint>>,
     pub last_effect_error: ReadSignal<Option<EffectErrorHint>>,
@@ -341,6 +342,7 @@ impl WsManager {
         let (output_paused, set_output_paused) = signal(false);
         let output_power_reconciler = StoredValue::new(OutputPowerReconciler::default());
         let (layout_generation, set_layout_generation) = signal(0_u64);
+        let (canvas_config_generation, set_canvas_config_generation) = signal(0_u64);
         let (last_device_event, set_last_device_event) = signal(None::<DeviceEventHint>);
         let (last_extension_event, set_last_extension_event) = signal(None::<ExtensionEventHint>);
         let (last_input_source_status_event, set_last_input_source_status_event) =
@@ -493,7 +495,7 @@ impl WsManager {
             last_frame_timestamp.set_value(None);
             smoothed_fps.set_value(0.0);
             requested_preview.set_value(None);
-            requested_screen_preview.set_value(None);
+            clear_screen_preview_subscription(requested_screen_preview, &set_screen_canvas_frame);
             requested_web_viewport_preview.set_value(None);
             preview_counters.end_stream();
             if !zone_selection_supported.get_untracked() {
@@ -644,7 +646,10 @@ impl WsManager {
                                         }
                                     }
                                     PreviewFrameChannel::ScreenCanvas => {
-                                        set_screen_canvas_frame.set(Some(frame));
+                                        // The last frame can arrive after a hidden tab unsubscribes.
+                                        if requested_screen_preview.get_value().is_some() {
+                                            set_screen_canvas_frame.set(Some(frame));
+                                        }
                                     }
                                     PreviewFrameChannel::WebViewportCanvas => {
                                         set_web_viewport_canvas_frame.set(Some(frame));
@@ -756,6 +761,7 @@ impl WsManager {
                             backpressure_notice,
                             &set_backpressure_notice,
                             &set_layout_generation,
+                            &set_canvas_config_generation,
                             &set_last_device_event,
                             &set_last_scene_event,
                             &set_last_effect_error,
@@ -886,6 +892,7 @@ impl WsManager {
             preview_hold_timeout.set_value(Some(timeout));
         });
 
+        let screen_canvas_size = crate::render_canvas::use_render_canvas_size();
         Effect::new(move |_| {
             if !frame_topics || connection_state.get() != ConnectionState::Connected {
                 return;
@@ -912,6 +919,7 @@ impl WsManager {
                     ws.as_ref(),
                     requested_screen_preview,
                     engine_target,
+                    screen_canvas_size.get().0,
                 );
             }
         });
@@ -1261,6 +1269,7 @@ impl WsManager {
             active_effect,
             output_paused,
             layout_generation,
+            canvas_config_generation,
             last_device_event,
             last_scene_event,
             last_effect_error,

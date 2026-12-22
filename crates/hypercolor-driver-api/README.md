@@ -14,10 +14,9 @@ rejected by the registry.
 
 - Depends on: `hypercolor-types`, `hypercolor-platform-fs`, `serde`,
   `serde_json`, `anyhow`, `async-trait`, `thiserror`
-- Consumed by: every network driver crate (`hypercolor-driver-hue`,
-  `hypercolor-driver-nanoleaf`, `hypercolor-driver-wled`, `hypercolor-driver-govee`),
-  HAL catalog wrappers in `hypercolor-driver-builtin`, `hypercolor-network`, and
-  `hypercolor-daemon`
+- Consumed by: every standalone driver crate, `hypercolor-driver-support`, the HAL
+  wrappers in `hypercolor-driver-builtin`, `hypercolor-network`, `hypercolor-core`,
+  `hypercolor-daemon`, and the shared contract tests in `hypercolor-driver-conformance`
 - Does NOT depend on `hypercolor-core`; this is the deliberate stable boundary
 
 ## Key Public Surface

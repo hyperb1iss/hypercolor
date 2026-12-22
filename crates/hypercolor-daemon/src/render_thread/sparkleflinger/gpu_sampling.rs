@@ -1,3 +1,4 @@
+use crate::render_thread::sparkleflinger::gpu::submit;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{
     Arc,
@@ -146,6 +147,8 @@ struct CachedGpuSamplePass {
 
 #[derive(Debug, Clone)]
 struct CachedGpuSamplingPlan {
+    /// The scene pass can be probed independently before fallback outputs join it.
+    scene_pass: Option<GpuSamplingPlanKey>,
     key: GpuSamplingPlanKey,
     plan: GpuSamplingPlan,
     encoded_points: Vec<u8>,
@@ -885,6 +888,15 @@ impl GpuSpatialSampler {
         height: u32,
         prepared_zones: &[PreparedZonePlan],
     ) -> bool {
+        // A single-zone scene checks residency before its fallback pass is
+        // known. Preserve the combined dispatch when its first pass matches.
+        if let (Some(admitted), Some(cached)) = (&self.admitted_plan, &self.cached_plan)
+            && (admitted.width, admitted.height) == (width, height)
+            && let Some(scene_pass) = cached.scene_pass
+            && GpuSamplingPlan::key_for_plans([prepared_zones]) == Some(scene_pass)
+        {
+            return true;
+        }
         let preparation = self.prepare_plan(device, width, height, prepared_zones);
         let admitted = preparation.is_admitted();
         self.apply_preparation(preparation);
@@ -1049,6 +1061,10 @@ impl GpuSpatialSampler {
         GpuSamplingPreparation::replace(
             admission,
             CachedGpuSamplingPlan {
+                scene_pass: match passes {
+                    [scene, _, ..] => GpuSamplingPlan::key_for_plans([scene.prepared_zones]),
+                    _ => None,
+                },
                 key: plan_key,
                 plan,
                 encoded_points,
@@ -1255,7 +1271,7 @@ impl GpuSpatialSampler {
             return Ok(GpuSamplingDispatch {
                 sampled: false,
                 queue_saturated: false,
-                submission_index: encoder.map(|encoder| queue.submit(Some(encoder.finish()))),
+                submission_index: encoder.map(|encoder| submit(queue, Some(encoder.finish()))),
                 pending_readback: None,
             });
         }
@@ -1268,7 +1284,7 @@ impl GpuSpatialSampler {
             return Ok(GpuSamplingDispatch {
                 sampled: true,
                 queue_saturated: false,
-                submission_index: encoder.map(|encoder| queue.submit(Some(encoder.finish()))),
+                submission_index: encoder.map(|encoder| submit(queue, Some(encoder.finish()))),
                 pending_readback: None,
             });
         };
@@ -1277,7 +1293,7 @@ impl GpuSpatialSampler {
             return Ok(GpuSamplingDispatch {
                 sampled: true,
                 queue_saturated: false,
-                submission_index: encoder.map(|encoder| queue.submit(Some(encoder.finish()))),
+                submission_index: encoder.map(|encoder| submit(queue, Some(encoder.finish()))),
                 pending_readback: None,
             });
         };
@@ -1357,7 +1373,7 @@ impl GpuSpatialSampler {
             self.last_readback_copy_bytes = output_bytes;
         }
         if output_bytes == 0 {
-            let submission_index = queue.submit(Some(encoder.finish()));
+            let submission_index = submit(queue, Some(encoder.finish()));
             zones.clear();
             return Ok(GpuSamplingDispatch {
                 sampled: true,
@@ -1371,12 +1387,12 @@ impl GpuSpatialSampler {
             return Ok(GpuSamplingDispatch {
                 sampled: false,
                 queue_saturated: true,
-                submission_index: Some(queue.submit(Some(encoder.finish()))),
+                submission_index: Some(submit(queue, Some(encoder.finish()))),
                 pending_readback: None,
             });
         };
         encoder.copy_buffer_to_buffer(&output_buffer, 0, &readback_buffer, 0, output_bytes);
-        let submission_index = queue.submit(Some(encoder.finish()));
+        let submission_index = submit(queue, Some(encoder.finish()));
         let zone_ranges = Arc::clone(
             &self
                 .cached_plan

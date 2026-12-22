@@ -15,8 +15,8 @@ on the spatial canvas.
 The Twinkly driver is **experimental**. It has been tested against a fake device that
 follows the community protocol documentation, but not yet on real Twinkly hardware. It
 is enabled by default like the other network drivers; if something looks wrong, please
-open an issue with your product code and firmware version from the device diagnostics
-panel.
+open an issue and include the output of `hypercolor devices controls "<light>"`, which has
+your product code and firmware version.
 {% </callout> %}
 
 ## Prerequisites
@@ -44,8 +44,8 @@ During a scan, Hypercolor:
 hypercolor devices discover --target twinkly
 ```
 
-Or use the **Discover** button on the Devices page in the web UI. Lights connect
-automatically after discovery. On connect, Hypercolor logs in, reads the LED layout, and
+Or press **Scan** on the Devices page in the web UI. New lights wait until you add them to a
+[zone in Studio](@/studio/device-assignment.md), then connect by themselves from then on. On connect, Hypercolor logs in, reads the LED layout, and
 switches the device to real-time mode.
 
 ## One login at a time
@@ -55,7 +55,7 @@ Twinkly integration, or a second Hypercolor logs in, Hypercolor is signed out. H
 checks its session every 5 seconds, and the first time it finds itself signed out it
 steps back instead of fighting for the lights: it stops sending colors, leaves the lights to
 the other app, logs a warning that another app took control, and shows **Control** as
-`yielded_to_another_app` in the device diagnostics.
+`yielded_to_another_app` in `hypercolor devices controls "<light>"`.
 
 After 30 seconds Hypercolor tries once to take the lights back. If the other app signs it
 out again, the next pause doubles, up to 10 minutes; holding the lights for 10 minutes
@@ -67,8 +67,13 @@ lights back right away.
   30 seconds and keeps signing Hypercolor out.
 
 Hypercolor also notices when something switches the lights to a movie or effect and puts
-them back in real-time mode. When Hypercolor disconnects from the lights, for example
-when you disable the device, it puts them back in the mode they were in before it connected.
+them back in real-time mode.
+
+## When Hypercolor disconnects
+
+The lights go back to the mode they were in before Hypercolor connected, such as the movie or
+effect you last chose in the Twinkly app. If another app holds the login at that moment,
+Hypercolor leaves them alone.
 
 ## Supported devices
 
@@ -95,27 +100,31 @@ Not supported yet:
 Twinkly devices store the layout you mapped with the camera in the Twinkly app. Hypercolor
 reads it at connect:
 
-- A **2D or 3D mapping** places each LED at its measured position inside the device's
-  zone. 3D layouts (trees) are viewed from the front.
+- A **2D or 3D mapping** places each LED at its measured position within the device. 3D layouts (trees) are viewed from the front.
 - **No mapping** (a string straight out of the box) lays the LEDs out as a strip in wiring
   order, LED 1 nearest the controller.
 
-After you remap the lights in the Twinkly app, open the device's diagnostics panel and run
-**Refresh Layout** to reconnect and read the new layout. The zone keeps its place on the
-canvas; only the LED positions inside it change.
+After you remap the lights in the Twinkly app, open the device on the Devices page and run
+**Refresh Layout** under **Driver Controls** to reconnect and read the new layout. The device
+keeps its place on the canvas; only the LED positions inside it change. From the command line:
+
+```bash
+hypercolor devices action <device-id> refresh_layout --yes
+```
 
 ## Frame rate
 
 Twinkly does not document how fast its real-time path accepts frames, so Hypercolor streams
 at the engine's default rate of 60 frames per second and always sends the newest frame.
-The device's reported movie frame rate appears in diagnostics as **Reported Frame Rate**
-for reference only. If a large installation stutters, lower the **Frame Rate** driver
-setting:
+The movie frame rate the device reports appears as **Reported Frame Rate** in
+`hypercolor devices controls "<light>"`, for reference only. If a large installation stutters,
+lower the rate:
 
-```toml
-[drivers.twinkly]
-max_fps = 30
+```bash
+hypercolor config set drivers.twinkly.max_fps 30
 ```
+
+One device can have up to 4096 LEDs.
 
 When an effect holds still, Hypercolor re-sends the last frame once a second so the lights
 stay in real-time mode.
@@ -126,24 +135,20 @@ Hypercolor sends 8-bit RGB per LED. On RGBW lights the white LED stays off for n
 and pastels are mixed from the red, green, and blue LEDs. Hypercolor's device brightness
 scales the frame itself and leaves the brightness you set in the Twinkly app untouched.
 
-## Driver controls
+## Settings
 
-| Setting | Default | Effect |
+| Key under `[drivers.twinkly]` | Default | Effect |
 |---|---|---|
-| Device IPs | empty | Addresses probed directly during discovery |
-| Broadcast Discovery | on | Send the discovery datagram as a broadcast |
-| Frame Rate | 60 | Real-time frames per second, 1 to 120 |
+| `device_ips` | `[]` | Addresses contacted directly on every scan |
+| `broadcast_discovery` | `true` | Look for lights with a UDP broadcast; turn off to rely on `device_ips` only |
+| `max_fps` | `60` | Real-time frames per second, 1 to 120 |
 
-Per device, the diagnostics panel shows the IP and MAC address, product code, hardware
-version, LED profile, real-time protocol version, layout source, firmware, and LED count.
+[Change a driver setting](@/hardware/network-devices.md#change-a-driver-setting) shows both ways to set these.
 
 ## Manual IP configuration
 
-```toml
-# ~/.config/hypercolor/hypercolor.toml
-[drivers.twinkly]
-device_ips = ["192.168.1.40", "192.168.1.41"]
-broadcast_discovery = true
+```bash
+hypercolor config set drivers.twinkly.device_ips '["192.168.1.40", "192.168.1.41"]'
 ```
 
 Give your lights DHCP reservations so their addresses stay put. A light that moves to a new
@@ -160,8 +165,8 @@ address is still recognized by its MAC address.
 ## Troubleshooting
 
 **The lights are found but never change.** Another client probably holds the login. Close
-the Twinkly app and disable other integrations, then wait a few seconds for Hypercolor to
-log in again.
+the Twinkly app and disable other integrations. Hypercolor takes the lights back by itself
+after its pause; run **Refresh Layout** to do it right away.
 
 **The lights are not found.** Check that the host and lights share a subnet, or add the
 lights to `device_ips`. Lights on a guest network with client isolation cannot be reached.

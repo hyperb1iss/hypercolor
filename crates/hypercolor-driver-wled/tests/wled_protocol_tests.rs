@@ -1609,6 +1609,39 @@ async fn frame_sink_reports_wled_dedup_as_suppressed() {
 }
 
 #[tokio::test]
+async fn ddp_stream_matches_frame_builder_across_fragment_and_sequence_boundaries() {
+    let _guard = ddp_test_port_guard().await;
+    let receiver = UdpSocket::bind("127.0.0.1:4048")
+        .await
+        .expect("DDP loopback");
+    let mut backend = WledBackend::new();
+    backend.set_realtime_http_enabled(false);
+    backend.set_dedup_threshold(0);
+    let id = DeviceId::new();
+    adopt_test_device(
+        &backend,
+        id,
+        "127.0.0.1".parse().expect("loopback IP"),
+        test_wled_info(481, true, 30, true),
+    );
+    backend.connect(&id).await.expect("connect");
+    let mut sequence = DdpSequence::default();
+    let mut packet = [0_u8; 1500];
+    for value in 1..=16 {
+        let mut colors = vec![[value, 22, 33]; 481];
+        colors[480] = [44, 55, value];
+        backend.write_colors(&id, &colors).await.expect("write");
+        for expected in build_ddp_frame(colors.as_flattened(), DDP_DTYPE_RGB8, &mut sequence) {
+            let len = timeout(Duration::from_secs(1), receiver.recv(&mut packet))
+                .await
+                .expect("DDP packet")
+                .expect("receive");
+            assert_eq!(&packet[..len], expected.as_bytes());
+        }
+    }
+}
+
+#[tokio::test]
 async fn backend_write_colors_allows_duplicate_frames_when_dedup_is_disabled() {
     let _guard = ddp_test_port_guard().await;
     let receiver = UdpSocket::bind("127.0.0.1:4048")

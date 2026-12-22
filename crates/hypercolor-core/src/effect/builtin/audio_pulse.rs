@@ -22,7 +22,9 @@ use hypercolor_types::effect::{
 };
 
 use super::common::{builtin_effect_id, color_control, preset_with_desc, slider_control};
-use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
+use crate::effect::traits::{
+    EffectRenderOutput, EffectRenderer, FrameInput, prepare_target_canvas,
+};
 
 /// Hard cap on concurrent rings. At 120 BPM and the default wave speed a ring
 /// lives ~1.7 s, so four or five are typical; the cap guards against runaway
@@ -103,6 +105,13 @@ impl EffectRenderer for AudioPulseRenderer {
         Ok(())
     }
 
+    fn render_cpu_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<EffectRenderOutput> {
+        // Both the ambient fill and mirrored rings overwrite every alpha byte.
+        let mut canvas = Canvas::try_new_transparent(input.canvas_width, input.canvas_height)?;
+        self.render_into(input, &mut canvas)?;
+        Ok(EffectRenderOutput::Cpu(canvas))
+    }
+
     #[expect(
         clippy::cast_precision_loss,
         clippy::as_conversions,
@@ -162,49 +171,81 @@ impl EffectRenderer for AudioPulseRenderer {
         let rms_t = (input.audio.rms_level * self.sensitivity).clamp(0.0, 1.0);
         let ambient = base.lerp(peak, rms_t);
 
-        // Rings momentarily widen with beat energy so each hit reads as a
-        // stronger pulse without any canvas-wide brightness add.
+        let encode = |r: f32, g: f32, b: f32| {
+            LinearRgba::new(
+                (r * self.brightness).clamp(0.0, 1.0),
+                (g * self.brightness).clamp(0.0, 1.0),
+                (b * self.brightness).clamp(0.0, 1.0),
+                1.0,
+            )
+            .to_encoded()
+        };
+        if self.waves.is_empty() {
+            canvas.fill(encode(ambient.r, ambient.g, ambient.b));
+            return Ok(());
+        }
+
+        let shade = |wave_t: f32| {
+            encode(
+                ambient.r + (accent.r - ambient.r) * wave_t,
+                ambient.g + (accent.g - ambient.g) * wave_t,
+                ambient.b + (accent.b - ambient.b) * wave_t,
+            )
+        };
+        let background = shade(0.0);
+
+        // No pixel is farther than 1.0. Keep offscreen rings in the simulation
+        // because another beat or a width change can bring them back into view.
         let half_width = self.wave_width.max(1e-4) * (1.0 + self.beat_energy * 0.5);
+        let mut rings = [(0.0, 0.0); MAX_WAVES];
+        let mut count = 0;
+        for wave in &self.waves {
+            if wave.radius - 1.0 < half_width {
+                let age_fade = (1.0 - wave.radius * 0.5).clamp(0.0, 1.0);
+                rings[count] = (wave.radius, age_fade);
+                count += 1;
+            }
+        }
+        let visible = &rings[..count];
+        if visible.is_empty() {
+            canvas.fill(background);
+            return Ok(());
+        }
 
         let row_stride = (width as usize) * BYTES_PER_PIXEL;
         let bytes = canvas.as_rgba_bytes_mut();
 
-        for y in 0..height {
+        // Rings are symmetric around the pixel grid's center on both axes.
+        for y in 0..height.div_ceil(2) {
             let row_offset = (y as usize) * row_stride;
             let dy = (y as f32) + 0.5 - cy;
-            for x in 0..width {
+            for x in 0..width.div_ceil(2) {
                 let dx = (x as f32) + 0.5 - cx;
                 let dist_norm = (dx * dx + dy * dy).sqrt() / half_diag;
 
                 let mut wave_accum = 0.0_f32;
-                for wave in &self.waves {
-                    let age_fade = (1.0 - wave.radius * 0.5).clamp(0.0, 1.0);
-                    if age_fade <= 0.0 {
-                        continue;
-                    }
-                    let ring_dist = (dist_norm - wave.radius).abs();
+                for &(radius, age_fade) in visible {
+                    let ring_dist = (dist_norm - radius).abs();
                     if ring_dist < half_width {
                         let falloff = 1.0 - (ring_dist / half_width);
                         wave_accum += age_fade * falloff * falloff;
                     }
                 }
-                let wave_t = wave_accum.clamp(0.0, 1.0);
-
-                let mut r = ambient.r + (accent.r - ambient.r) * wave_t;
-                let mut g = ambient.g + (accent.g - ambient.g) * wave_t;
-                let mut b = ambient.b + (accent.b - ambient.b) * wave_t;
-
-                r = (r * self.brightness).clamp(0.0, 1.0);
-                g = (g * self.brightness).clamp(0.0, 1.0);
-                b = (b * self.brightness).clamp(0.0, 1.0);
-
-                let rgba = LinearRgba::new(r, g, b, 1.0).to_encoded();
+                let rgba = if wave_accum == 0.0 {
+                    background
+                } else {
+                    shade(wave_accum.clamp(0.0, 1.0))
+                };
                 let pixel_offset = row_offset + (x as usize) * BYTES_PER_PIXEL;
                 bytes[pixel_offset] = rgba.r;
                 bytes[pixel_offset + 1] = rgba.g;
                 bytes[pixel_offset + 2] = rgba.b;
                 bytes[pixel_offset + 3] = 255;
+                let opposite = row_offset + (width - 1 - x) as usize * BYTES_PER_PIXEL;
+                bytes.copy_within(pixel_offset..pixel_offset + BYTES_PER_PIXEL, opposite);
             }
+            let opposite = (height - 1 - y) as usize * row_stride;
+            bytes.copy_within(row_offset..row_offset + row_stride, opposite);
         }
 
         Ok(())

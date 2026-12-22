@@ -185,9 +185,14 @@ async fn status_includes_latest_frame_surface_stats() {
 
     // Other tests render in this process. Their producer counters can advance
     // during the request, while the fixture's session counters stay exact.
-    let snapshot = || effect_health_status(crate::performance::EffectHealthSummary::default());
+    let snapshot = || {
+        effect_health_status(
+            crate::performance::EffectHealthSummary::default(),
+            &state.render_acceleration,
+        )
+    };
     let before = snapshot();
-    let response = get_status(State(state)).await;
+    let response = get_status(State(Arc::clone(&state))).await;
     let after = snapshot();
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
@@ -416,6 +421,8 @@ async fn status_includes_latest_frame_surface_stats() {
     let health: EffectHealthStatus = serde_json::from_value(json["data"]["effect_health"].clone())
         .expect("effect health must match the shared diagnostic contract");
     assert_eq!(health.errors_total, 1);
+    assert_eq!(health.gpu_pass_timings.instance_id, 0);
+    assert!(!health.gpu_pass_timings.enabled);
     assert_eq!(health.fallbacks_applied_total, 1);
     assert_eq!(health.producer_gpu_readback_failures_total, 2);
     assert!(

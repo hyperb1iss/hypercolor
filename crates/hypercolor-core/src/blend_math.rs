@@ -50,215 +50,81 @@ pub fn blend_rgba_pixels_in_place(
         return;
     }
 
+    let dst = target_pixels.as_chunks_mut::<4>().0;
+    let src = source_pixels.as_chunks::<4>().0;
     match mode {
-        PixelBlendMode::Normal => {
-            let len = target_pixels.len().min(source_pixels.len());
-            if opacity >= 1.0 {
-                let mut offset = 0;
-                while offset + 3 < len {
-                    let source_alpha_channel = source_pixels[offset + 3];
-                    if source_alpha_channel == 0 {
-                        offset += 4;
-                        continue;
-                    }
-
-                    if source_alpha_channel == 255 && target_pixels[offset + 3] == 255 {
-                        target_pixels[offset..offset + 4]
-                            .copy_from_slice(&source_pixels[offset..offset + 4]);
-                        offset += 4;
-                        continue;
-                    }
-
-                    let blended = blend_rgba_pixel(
-                        [
-                            target_pixels[offset],
-                            target_pixels[offset + 1],
-                            target_pixels[offset + 2],
-                            target_pixels[offset + 3],
-                        ],
-                        [
-                            source_pixels[offset],
-                            source_pixels[offset + 1],
-                            source_pixels[offset + 2],
-                            source_pixels[offset + 3],
-                        ],
-                        PixelBlendMode::Normal,
-                        opacity,
-                    );
-                    target_pixels[offset..offset + 4].copy_from_slice(&blended);
-                    offset += 4;
+        PixelBlendMode::Normal if opacity >= 1.0 => {
+            for (target, source) in dst.iter_mut().zip(src) {
+                if source[3] == 255 && target[3] == 255 {
+                    *target = *source;
+                } else if source[3] != 0 {
+                    *target = blend_rgba_pixel(*target, *source, mode, opacity);
                 }
+            }
+        }
+        PixelBlendMode::Screen | PixelBlendMode::Difference => {
+            if opacity < 1.0 {
+                blend_linear_rgba(dst, src, mode, opacity);
+                return;
+            }
+            let table = if mode == PixelBlendMode::Screen {
+                &*SCREEN_BLEND_LUT
             } else {
-                let inverse_alpha = 1.0 - opacity;
-                let mut offset = 0;
-                while offset + 3 < len {
-                    let source_alpha_channel = source_pixels[offset + 3];
-                    if source_alpha_channel == 0 {
-                        offset += 4;
-                        continue;
+                &*DIFFERENCE_BLEND_LUT
+            };
+            for (target, source) in dst.iter_mut().zip(src) {
+                if source[3] == 255 && target[3] == 255 {
+                    for channel in 0..3 {
+                        target[channel] = table
+                            [(usize::from(target[channel]) << 8) | usize::from(source[channel])];
                     }
-
-                    if source_alpha_channel == 255 && target_pixels[offset + 3] == 255 {
-                        target_pixels[offset] = encode_srgb_channel(
-                            decode_srgb_channel(target_pixels[offset]).mul_add(
-                                inverse_alpha,
-                                decode_srgb_channel(source_pixels[offset]) * opacity,
-                            ),
-                        );
-                        target_pixels[offset + 1] = encode_srgb_channel(
-                            decode_srgb_channel(target_pixels[offset + 1]).mul_add(
-                                inverse_alpha,
-                                decode_srgb_channel(source_pixels[offset + 1]) * opacity,
-                            ),
-                        );
-                        target_pixels[offset + 2] = encode_srgb_channel(
-                            decode_srgb_channel(target_pixels[offset + 2]).mul_add(
-                                inverse_alpha,
-                                decode_srgb_channel(source_pixels[offset + 2]) * opacity,
-                            ),
-                        );
-                        offset += 4;
-                        continue;
-                    }
-
-                    let blended = blend_rgba_pixel(
-                        [
-                            target_pixels[offset],
-                            target_pixels[offset + 1],
-                            target_pixels[offset + 2],
-                            target_pixels[offset + 3],
-                        ],
-                        [
-                            source_pixels[offset],
-                            source_pixels[offset + 1],
-                            source_pixels[offset + 2],
-                            source_pixels[offset + 3],
-                        ],
-                        PixelBlendMode::Normal,
-                        opacity,
-                    );
-                    target_pixels[offset..offset + 4].copy_from_slice(&blended);
-                    offset += 4;
+                } else if source[3] != 0 {
+                    *target = blend_rgba_pixel(*target, *source, mode, opacity);
                 }
             }
         }
-        PixelBlendMode::Screen => {
-            blend_screen_rgba_pixels_in_place(target_pixels, source_pixels, opacity);
-        }
-        PixelBlendMode::Add
-        | PixelBlendMode::Multiply
-        | PixelBlendMode::Overlay
-        | PixelBlendMode::SoftLight
-        | PixelBlendMode::ColorDodge => {
-            for (dst_px, src_px) in target_pixels
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(source_pixels.as_chunks::<4>().0)
-            {
-                let blended = blend_rgba_pixel(*dst_px, *src_px, mode, opacity);
-                *dst_px = blended;
-            }
-        }
-        PixelBlendMode::Difference => {
-            blend_difference_rgba_pixels_in_place(target_pixels, source_pixels, opacity);
-        }
+        _ => blend_linear_rgba(dst, src, mode, opacity),
     }
 }
 
-fn blend_screen_rgba_pixels_in_place(target_pixels: &mut [u8], source_pixels: &[u8], opacity: f32) {
-    if opacity < 1.0 {
-        blend_rgba_pixels_with_reference(
-            target_pixels,
-            source_pixels,
-            PixelBlendMode::Screen,
-            opacity,
-        );
-        return;
-    }
-
-    for (dst_px, src_px) in target_pixels
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(source_pixels.as_chunks::<4>().0)
-    {
-        if src_px[3] == 0 {
-            continue;
-        }
-
-        if src_px[3] == 255 && dst_px[3] == 255 {
-            dst_px[0] = screen_blend_channel(dst_px[0], src_px[0]);
-            dst_px[1] = screen_blend_channel(dst_px[1], src_px[1]);
-            dst_px[2] = screen_blend_channel(dst_px[2], src_px[2]);
-            continue;
-        }
-
-        let blended = blend_rgba_pixel(*dst_px, *src_px, PixelBlendMode::Screen, opacity);
-        *dst_px = blended;
+// Dispatch once per slice so the inner loop specializes on one blend operation.
+fn blend_linear_rgba(dst: &mut [[u8; 4]], src: &[[u8; 4]], mode: PixelBlendMode, opacity: f32) {
+    match mode {
+        PixelBlendMode::Normal => blend_slice(dst, src, opacity, |_, s| s),
+        PixelBlendMode::Screen => blend_slice(dst, src, opacity, screen_blend),
+        PixelBlendMode::Add => blend_slice(dst, src, opacity, |d, s| (d + s).min(1.0)),
+        PixelBlendMode::Multiply => blend_slice(dst, src, opacity, |d, s| d * s),
+        PixelBlendMode::Overlay => blend_slice(dst, src, opacity, overlay_blend),
+        PixelBlendMode::SoftLight => blend_slice(dst, src, opacity, soft_light_blend),
+        PixelBlendMode::ColorDodge => blend_slice(dst, src, opacity, color_dodge_blend),
+        PixelBlendMode::Difference => blend_slice(dst, src, opacity, |d, s| (d - s).abs()),
     }
 }
 
-fn blend_difference_rgba_pixels_in_place(
-    target_pixels: &mut [u8],
-    source_pixels: &[u8],
+fn blend_slice(
+    dst: &mut [[u8; 4]],
+    src: &[[u8; 4]],
     opacity: f32,
+    blend: impl Fn(f32, f32) -> f32,
 ) {
-    if opacity < 1.0 {
-        blend_rgba_pixels_with_reference(
-            target_pixels,
-            source_pixels,
-            PixelBlendMode::Difference,
-            opacity,
-        );
-        return;
-    }
-
-    for (dst_px, src_px) in target_pixels
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(source_pixels.as_chunks::<4>().0)
-    {
-        if src_px[3] == 0 {
+    let encode = &*LINEAR_TO_SRGB_LUT;
+    for (target, source) in dst.iter_mut().zip(src) {
+        if source[3] == 0 {
             continue;
         }
-
-        if src_px[3] == 255 && dst_px[3] == 255 {
-            dst_px[0] = difference_blend_channel(dst_px[0], src_px[0]);
-            dst_px[1] = difference_blend_channel(dst_px[1], src_px[1]);
-            dst_px[2] = difference_blend_channel(dst_px[2], src_px[2]);
+        let alpha = alpha_weight(source[3], opacity);
+        if alpha <= 0.0 {
             continue;
         }
-
-        let blended = blend_rgba_pixel(*dst_px, *src_px, PixelBlendMode::Difference, opacity);
-        *dst_px = blended;
+        for channel in 0..3 {
+            let base = decode_srgb_channel(target[channel]);
+            let mixed = blend(base, decode_srgb_channel(source[channel]));
+            target[channel] = encode_channel(encode, base.mul_add(1.0 - alpha, mixed * alpha));
+        }
+        if target[3] != 255 || source[3] != 255 {
+            target[3] = encode_alpha_channel(composite_alpha(target[3], alpha));
+        }
     }
-}
-
-fn blend_rgba_pixels_with_reference(
-    target_pixels: &mut [u8],
-    source_pixels: &[u8],
-    mode: PixelBlendMode,
-    opacity: f32,
-) {
-    for (dst_px, src_px) in target_pixels
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(source_pixels.as_chunks::<4>().0)
-    {
-        let blended = blend_rgba_pixel(*dst_px, *src_px, mode, opacity);
-        *dst_px = blended;
-    }
-}
-
-fn screen_blend_channel(dst: u8, src: u8) -> u8 {
-    SCREEN_BLEND_LUT[(usize::from(dst) << 8) | usize::from(src)]
-}
-
-fn difference_blend_channel(dst: u8, src: u8) -> u8 {
-    DIFFERENCE_BLEND_LUT[(usize::from(dst) << 8) | usize::from(src)]
 }
 
 pub fn blend_opaque_normal_rgba_pixels_in_place(
@@ -276,25 +142,20 @@ pub fn blend_opaque_normal_rgba_pixels_in_place(
     }
 
     let inverse_alpha = 1.0 - opacity;
-    let len = target_pixels.len().min(source_pixels.len());
-    let mut offset = 0;
-    while offset + 3 < len {
-        target_pixels[offset] =
-            encode_srgb_channel(decode_srgb_channel(target_pixels[offset]).mul_add(
-                inverse_alpha,
-                decode_srgb_channel(source_pixels[offset]) * opacity,
-            ));
-        target_pixels[offset + 1] =
-            encode_srgb_channel(decode_srgb_channel(target_pixels[offset + 1]).mul_add(
-                inverse_alpha,
-                decode_srgb_channel(source_pixels[offset + 1]) * opacity,
-            ));
-        target_pixels[offset + 2] =
-            encode_srgb_channel(decode_srgb_channel(target_pixels[offset + 2]).mul_add(
-                inverse_alpha,
-                decode_srgb_channel(source_pixels[offset + 2]) * opacity,
-            ));
-        offset += 4;
+    let encode = &*LINEAR_TO_SRGB_LUT;
+    for (dst, src) in target_pixels
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(source_pixels.as_chunks::<4>().0)
+    {
+        for channel in 0..3 {
+            dst[channel] = encode_channel(
+                encode,
+                decode_srgb_channel(dst[channel])
+                    .mul_add(inverse_alpha, decode_srgb_channel(src[channel]) * opacity),
+            );
+        }
     }
 }
 
@@ -357,67 +218,50 @@ pub fn apply_layer_adjust_rgba_pixels_in_place(pixels: &mut [u8], adjust: &Layer
 }
 
 #[must_use]
-pub fn blend_rgba_pixel(dst: [u8; 4], src: [u8; 4], mode: PixelBlendMode, opacity: f32) -> [u8; 4] {
-    let source_alpha_channel = src[3];
-    if source_alpha_channel == 0 || opacity <= 0.0 {
+pub fn blend_rgba_pixel(
+    mut dst: [u8; 4],
+    src: [u8; 4],
+    mode: PixelBlendMode,
+    opacity: f32,
+) -> [u8; 4] {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity <= 0.0 {
         return dst;
     }
+    blend_linear_rgba(
+        std::slice::from_mut(&mut dst),
+        std::slice::from_ref(&src),
+        mode,
+        opacity,
+    );
+    dst
+}
 
-    let source_alpha = alpha_weight(source_alpha_channel, opacity.clamp(0.0, 1.0));
-    if source_alpha <= 0.0 {
-        return dst;
-    }
-
-    let inverse_alpha = 1.0 - source_alpha;
-    let dst_red = decode_srgb_channel(dst[0]);
-    let dst_green = decode_srgb_channel(dst[1]);
-    let dst_blue = decode_srgb_channel(dst[2]);
-    let src_red = decode_srgb_channel(src[0]);
-    let src_green = decode_srgb_channel(src[1]);
-    let src_blue = decode_srgb_channel(src[2]);
-    let blend_channel = |dst_channel: f32, src_channel: f32| -> u8 {
-        let blended = match mode {
-            PixelBlendMode::Normal => src_channel,
-            PixelBlendMode::Add => (dst_channel + src_channel).min(1.0),
-            PixelBlendMode::Screen => screen_blend(dst_channel, src_channel),
-            PixelBlendMode::Multiply => dst_channel * src_channel,
-            PixelBlendMode::Overlay => {
-                if dst_channel < 0.5 {
-                    2.0 * dst_channel * src_channel
-                } else {
-                    1.0 - 2.0 * (1.0 - dst_channel) * (1.0 - src_channel)
-                }
-            }
-            PixelBlendMode::SoftLight => {
-                if src_channel < 0.5 {
-                    dst_channel - (1.0 - 2.0 * src_channel) * dst_channel * (1.0 - dst_channel)
-                } else {
-                    dst_channel + (2.0 * src_channel - 1.0) * (dst_channel.sqrt() - dst_channel)
-                }
-            }
-            PixelBlendMode::ColorDodge => {
-                if src_channel >= 1.0 {
-                    1.0
-                } else {
-                    (dst_channel / (1.0 - src_channel)).min(1.0)
-                }
-            }
-            PixelBlendMode::Difference => (dst_channel - src_channel).abs(),
-        };
-        encode_srgb_channel(dst_channel.mul_add(inverse_alpha, blended * source_alpha))
-    };
-    let alpha = if source_alpha_channel == 255 && dst[3] == 255 {
-        255
+#[inline]
+fn overlay_blend(dst_channel: f32, src_channel: f32) -> f32 {
+    if dst_channel < 0.5 {
+        2.0 * dst_channel * src_channel
     } else {
-        encode_alpha_channel(composite_alpha(dst[3], source_alpha))
-    };
+        1.0 - 2.0 * (1.0 - dst_channel) * (1.0 - src_channel)
+    }
+}
 
-    [
-        blend_channel(dst_red, src_red),
-        blend_channel(dst_green, src_green),
-        blend_channel(dst_blue, src_blue),
-        alpha,
-    ]
+#[inline]
+fn soft_light_blend(dst_channel: f32, src_channel: f32) -> f32 {
+    if src_channel < 0.5 {
+        dst_channel - (1.0 - 2.0 * src_channel) * dst_channel * (1.0 - dst_channel)
+    } else {
+        dst_channel + (2.0 * src_channel - 1.0) * (dst_channel.sqrt() - dst_channel)
+    }
+}
+
+#[inline]
+fn color_dodge_blend(dst_channel: f32, src_channel: f32) -> f32 {
+    if src_channel >= 1.0 {
+        1.0
+    } else {
+        (dst_channel / (1.0 - src_channel)).min(1.0)
+    }
 }
 
 #[must_use]
@@ -426,15 +270,20 @@ pub fn decode_srgb_channel(channel: u8) -> f32 {
 }
 
 #[must_use]
+pub fn encode_srgb_channel(channel: f32) -> u8 {
+    encode_channel(&LINEAR_TO_SRGB_LUT, channel)
+}
+
+#[inline]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::as_conversions,
     reason = "channel is clamped to the 16-bit LUT domain before rounding to an index"
 )]
-pub fn encode_srgb_channel(channel: f32) -> u8 {
+fn encode_channel(table: &[u8], channel: f32) -> u8 {
     let index = (channel.clamp(0.0, 1.0) * LINEAR_ENCODE_LUT_SCALE).round() as u16;
-    LINEAR_TO_SRGB_LUT[usize::from(index)]
+    table[usize::from(index)]
 }
 
 #[must_use]

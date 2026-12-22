@@ -153,4 +153,43 @@ test.describe("live preview keeps the source's aspect", () => {
     await setResolution(api, 640, 630);
     await expectTrueAspect(page, 640, 630);
   });
+
+  test("the screen crop control fits its preview and follows a live canvas resize", async ({ page }) => {
+    await setResolution(api, 960, 540);
+    let subscription;
+    page.on("websocket", (socket) => {
+      socket.on("framesent", ({ payload }) => {
+        if (typeof payload !== "string" || !payload.includes("screen_canvas")) return;
+        const message = JSON.parse(payload);
+        if (message.type !== "subscribe") return;
+        const screen = message.topics.find((item) => item.topic === "screen_canvas");
+        if (screen) subscription = { socket, ...screen.config };
+      });
+    });
+    const effects = await readEnvelope(await api.get("/api/v1/effects"));
+    const screen = effects.items.find((item) => item.name === "Screen Cast");
+    expect(screen).toBeDefined();
+    await readEnvelope(await api.post(`/api/v1/effects/${screen.id}/apply`));
+    await page.setViewportSize(VIEWPORTS.desktop);
+    await page.goto(`${getStack().appOrigin}/studio`, { waitUntil: "networkidle" });
+    const layers = page.getByRole("button", { name: "Screen Cast Layers" });
+    await expect(layers).toBeVisible();
+    if (await layers.getAttribute("aria-expanded") === "false") {
+      await layers.click();
+    }
+    const picker = page.getByRole("group", { name: "Viewport preview" });
+    await expect(picker.locator("canvas")).toBeVisible();
+    const [area, canvas] = await picker.evaluate((element) => [
+      element.clientHeight,
+      element.querySelector("canvas").clientHeight,
+    ]);
+    expect(area).toBeGreaterThan(0);
+    expect(area).toBe(canvas);
+    await expect.poll(() => subscription?.width).toBe(960);
+    const { socket } = subscription;
+    await setResolution(api, 800, 450);
+    await expect.poll(() => subscription?.width).toBe(800);
+    expect(subscription.height).toBe(0);
+    expect(subscription.socket).toBe(socket);
+  });
 });

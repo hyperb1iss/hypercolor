@@ -1,23 +1,27 @@
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hypercolor_core::input::screen::consumer::{
     CaptureEpoch, CaptureSourceId, PixelExtent, ScreenPublicationDemandSnapshot,
 };
 use hypercolor_core::input::screen::implementer::{
     CaptureColorimetry, CaptureGeometry, CapturePixelFormat, CaptureRotation, CpuReductionExecutor,
-    PhysicalOrigin, ScreenWorkerExactLedgerBuilder, SourceScale,
+    PhysicalOrigin, ScreenBranchPublisher, ScreenPublicationHealth, ScreenPublicationMetadata,
+    ScreenWorkerExactLedgerBuilder, SourceScale,
 };
 use hypercolor_core::input::screen::planner::{
-    CaptureBackendId, InputPublicationDemandRevision, RegisteredScreenBranchDemand,
-    ResolvedScreenSource, ResolvedScreenSourceConfig, ScreenAspectPolicy,
-    ScreenBackendResourceIdentity, ScreenExtentRequest, ScreenInputGraphGeneration,
-    ScreenProcessingProfile, ScreenPublicationExecutorRequest, ScreenPublicationHub,
-    ScreenPublicationKind, ScreenPublicationRequest, ScreenPublicationTransitionError,
-    ScreenResourceApi, ScreenResourceLifetime, ScreenSourceReflection, ScreenSourceSelector,
-    ScreenUpscalePolicy, ScreenWorkerBinding, ScreenWorkerBindingState, ScreenWorkerPreparation,
-    ScreenWorkerPreparationTicket, ScreenWorkerRetirement,
+    CaptureBackendId, CommittedScreenPlan, InputPublicationDemandRevision,
+    RegisteredScreenBranchDemand, ResolvedScreenPublicationDescriptor, ResolvedScreenSource,
+    ResolvedScreenSourceConfig, ScreenAspectPolicy, ScreenBackendResourceIdentity,
+    ScreenBranchDeliveryLifecycle, ScreenExtentRequest, ScreenInputGraphGeneration,
+    ScreenPayloadKind, ScreenProcessingProfile, ScreenPublicationExecutorRequest,
+    ScreenPublicationHub, ScreenPublicationKind, ScreenPublicationRequest,
+    ScreenPublicationTransitionError, ScreenResourceApi, ScreenResourceLifetime,
+    ScreenSourceReflection, ScreenSourceSelector, ScreenUpscalePolicy, ScreenWorkerBinding,
+    ScreenWorkerBindingState, ScreenWorkerPreparation, ScreenWorkerPreparationTicket,
+    ScreenWorkerRetirement,
 };
 use hypercolor_core::input::{
     InputData, InputManager, InteractionSource, InteractionSourceRole, ManagedSource,
@@ -39,14 +43,23 @@ fn branch_for(
     selector: ScreenSourceSelector,
     kind: ScreenPublicationKind,
 ) -> RegisteredScreenBranchDemand {
+    bounded_branch(selector, kind, 7_680, 4_320)
+}
+
+fn bounded_branch(
+    selector: ScreenSourceSelector,
+    kind: ScreenPublicationKind,
+    width: u32,
+    height: u32,
+) -> RegisteredScreenBranchDemand {
     RegisteredScreenBranchDemand::new(
         ScreenPublicationRequest::new(
             selector,
             kind,
             ScreenPublicationExecutorRequest::Cpu,
             ScreenExtentRequest::bounded(
-                NonZeroU32::new(7_680),
-                NonZeroU32::new(4_320),
+                NonZeroU32::new(width),
+                NonZeroU32::new(height),
                 ScreenUpscalePolicy::Never,
             ),
             ScreenAspectPolicy::Contain,
@@ -100,6 +113,37 @@ struct WorkerPreparationPause {
 }
 
 impl ExactWorkerState {
+    fn publish_first_frame(
+        &self,
+        hub: &ScreenPublicationHub,
+        descriptor: &ResolvedScreenPublicationDescriptor,
+    ) -> ScreenBranchPublisher {
+        let binding = self.last_binding.lock().expect("worker binding lock");
+        let binding = binding.as_ref().expect("worker prepared a binding");
+        let publisher = hub
+            .publisher(descriptor, binding)
+            .expect("worker owns the surface");
+        let now = Instant::now();
+        let intent = ScreenPublicationMetadata::try_intent(
+            descriptor.source_epoch().clone(),
+            binding.plan_generation(),
+            NonZeroU64::MIN,
+            now,
+            now + Duration::from_secs(1),
+        )
+        .expect("frame has a valid deadline");
+        let mut frame = hub
+            .prepare_writable_publication(&publisher, ScreenPayloadKind::Surface, &intent)
+            .expect("each worker can start at sequence one");
+        frame
+            .surface_pixels_mut()
+            .expect("surface is writable")
+            .fill(0x80);
+        hub.finalize_writable_publication(frame, Instant::now(), ScreenPublicationHealth::Healthy)
+            .expect("first frame publishes");
+        publisher
+    }
+
     fn reap(&self, state: ScreenWorkerBindingState) {
         self.allocations
             .lock()
@@ -363,7 +407,7 @@ fn demand(
 
 async fn finish_retirements(
     transition: hypercolor_core::input::screen::CommittedScreenPublicationTransition,
-) -> hypercolor_core::input::screen::CommittedScreenPlan {
+) -> CommittedScreenPlan {
     let (committed, retirements) = transition.into_parts();
     for (_, retirement) in retirements {
         retirement
@@ -372,6 +416,23 @@ async fn finish_retirements(
             .expect("test worker retirement completes");
     }
     committed
+}
+
+async fn commit_demand(
+    manager: &InputManager,
+    demand: &ScreenPublicationDemandSnapshot,
+) -> CommittedScreenPlan {
+    let prepared = manager
+        .begin_screen_publication_transition(demand.clone())
+        .expect("exact plan resolves")
+        .expect("source change prepares a plan")
+        .await_workers()
+        .await
+        .expect("worker acknowledges exact resources");
+    let committed = manager
+        .commit_screen_publication_transition(prepared, demand.revision())
+        .expect("exact plan commits");
+    finish_retirements(committed).await
 }
 
 fn manager_fixture() -> (
@@ -457,17 +518,7 @@ async fn manager_commits_exact_plan_once_through_detached_worker_preparation() {
 async fn unchanged_demand_replans_once_after_source_revision_advances() {
     let (manager, _, worker) = manager_fixture();
     let demand = demand(&manager, 5, [branch(ScreenPublicationKind::Surface)]);
-    let prepared = manager
-        .begin_screen_publication_transition(demand.clone())
-        .expect("exact plan resolves")
-        .expect("new exact plan prepares")
-        .await_workers()
-        .await
-        .expect("worker acknowledges exact resources");
-    let committed = manager
-        .commit_screen_publication_transition(prepared, demand.revision())
-        .expect("initial exact plan commits");
-    let committed = finish_retirements(committed).await;
+    let committed = commit_demand(&manager, &demand).await;
     let (_, retirement) = committed.into_parts();
     retirement
         .try_reclaim()
@@ -480,17 +531,7 @@ async fn unchanged_demand_replans_once_after_source_revision_advances() {
     );
 
     worker.resolution_revision.fetch_add(1, Ordering::AcqRel);
-    let prepared = manager
-        .begin_screen_publication_transition(demand.clone())
-        .expect("advanced source revision resolves")
-        .expect("advanced source revision forces one replan")
-        .await_workers()
-        .await
-        .expect("replacement exact resources prepare");
-    let committed = manager
-        .commit_screen_publication_transition(prepared, demand.revision())
-        .expect("replacement exact plan commits");
-    let committed = finish_retirements(committed).await;
+    let committed = commit_demand(&manager, &demand).await;
     let (_, retirement) = committed.into_parts();
     retirement
         .try_reclaim()
@@ -503,6 +544,62 @@ async fn unchanged_demand_replans_once_after_source_revision_advances() {
     );
     assert_eq!(worker.resolutions.load(Ordering::Acquire), 2);
     assert_eq!(worker.preparations.load(Ordering::Acquire), 1);
+}
+
+#[tokio::test]
+async fn replacement_worker_prepares_even_when_its_local_epoch_matches() {
+    let (manager, hub, original) = manager_fixture();
+    let registration = bounded_branch(
+        ScreenSourceSelector::Configured,
+        ScreenPublicationKind::Surface,
+        640,
+        360,
+    );
+    let first = commit_demand(&manager, &demand(&manager, 5, [registration.clone()])).await;
+    let descriptor = first.plan().branches()[0].descriptor();
+    let old_publisher = original.publish_first_frame(&hub, descriptor);
+    let lease = hub.lease(descriptor).expect("original surface leases");
+    let worker = Arc::new(ExactWorkerState::default());
+    let mut replacement: Option<Box<dyn ScreenSource>> = Some(Box::new(ExactDemandProbe::new(
+        Arc::new(Mutex::new(None)),
+        Arc::clone(&worker),
+    )));
+    let mut prepared = manager
+        .plan_screen_source_swap(true, None)
+        .expect("one screen source can be replaced")
+        .prepare(&mut replacement)
+        .expect("replacement is running");
+    manager
+        .commit_screen_source_swap(&mut prepared, |commit| {
+            Ok::<_, std::convert::Infallible>(commit.commit(|| {}))
+        })
+        .expect("screen source swaps")
+        .retire();
+
+    let second = commit_demand(&manager, &demand(&manager, 5, [registration])).await;
+    let next = second.plan().branches()[0].descriptor();
+    assert_eq!(descriptor.source_epoch(), next.source_epoch());
+    assert_eq!(original.preparations.load(Ordering::Acquire), 1);
+    assert_eq!(worker.preparations.load(Ordering::Acquire), 1);
+    assert_eq!(
+        lease.delivery_state(Instant::now()).lifecycle(),
+        ScreenBranchDeliveryLifecycle::Retired
+    );
+    assert!(hub.lease(descriptor).is_err());
+    assert!(
+        hub.report_delivery_health(&old_publisher, ScreenPublicationHealth::Failed)
+            .is_err()
+    );
+    let replacement_lease = hub.lease(next).expect("replacement surface leases");
+    assert!(replacement_lease.read().is_none());
+    worker.publish_first_frame(&hub, next);
+    assert_eq!(
+        replacement_lease
+            .read()
+            .expect("new frame")
+            .native_sequence(),
+        NonZeroU64::MIN
+    );
 }
 
 #[tokio::test]
@@ -951,4 +1048,93 @@ async fn empty_demand_retires_worker_and_reclaims_after_reader_release() {
     retirement
         .try_reclaim()
         .expect("retired storage reclaims after reader release");
+}
+
+/// The publication pump can finish retiring the old source's branches
+/// while a restart prepares its worker. The same plan change on a live
+/// source invalidates a replacement prepared against it.
+#[tokio::test]
+async fn only_a_restart_accepts_retirement_of_the_previous_publication_plan() {
+    use hypercolor_core::input::screen::planner::ScreenAdmissionCapacity;
+    use hypercolor_core::input::{ScreenReconfigurationConflict, ScreenSourceSwapCommitError};
+
+    for remove_source in [false, true] {
+        let (manager, hub, _) = manager_fixture();
+        let total = ScreenAdmissionCapacity::new(u64::MAX, u64::MAX);
+        manager
+            .set_screen_capacity_plan(total, total, total)
+            .expect("capacity enforcement should be installed");
+        let active = commit_demand(
+            &manager,
+            &demand(&manager, 5, [branch(ScreenPublicationKind::Surface)]),
+        )
+        .await;
+        let lease = hub
+            .lease(active.plan().branches()[0].descriptor())
+            .expect("viewer holds the original surface");
+        drop(active);
+        if remove_source {
+            let mut removal = manager
+                .plan_screen_source_swap(false, None)
+                .expect("one source can be removed")
+                .prepare(&mut None)
+                .expect("removal needs no replacement");
+            manager
+                .commit_screen_source_swap(&mut removal, |commit| {
+                    Ok::<_, std::convert::Infallible>(commit.commit(|| {}))
+                })
+                .expect("source removal commits before the pump catches up")
+                .retire();
+        }
+        assert_eq!(hub.committed_state().branch_count(), 1);
+        let generation = manager.source_graph_generation();
+        let capacity = manager
+            .prepare_screen_capacity(4_096)
+            .expect("the active plan fits")
+            .expect("capacity enforcement is installed");
+        let mut replacement: Option<Box<dyn ScreenSource>> = Some(Box::new(ExactDemandProbe::new(
+            Arc::new(Mutex::new(None)),
+            Arc::new(ExactWorkerState::default()),
+        )));
+        let mut prepared = manager
+            .plan_screen_source_swap(true, Some(capacity))
+            .expect("one source can be installed")
+            .prepare(&mut replacement)
+            .expect("the new worker is running");
+
+        let (_, retirement) = commit_demand(&manager, &demand(&manager, 6, []))
+            .await
+            .into_parts();
+        assert_eq!(hub.committed_state().branch_count(), 0);
+        assert!(matches!(
+            manager.validate_screen_capacity(&capacity),
+            Err(ScreenReconfigurationConflict::PublicationStateChanged)
+        ));
+        let result = manager.commit_screen_source_swap(&mut prepared, |commit| {
+            Ok::<_, std::convert::Infallible>(commit.commit(|| {}))
+        });
+        if remove_source {
+            result.expect("the retired source can restart").retire();
+            assert!(manager.has_screen_source());
+            assert_eq!(
+                manager.screen_publication_capacity(),
+                capacity.publication_capacity()
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(ScreenSourceSwapCommitError::Conflict(
+                    ScreenReconfigurationConflict::PublicationStateChanged
+                ))
+            ));
+            assert_eq!(manager.source_graph_generation(), generation);
+            assert_eq!(manager.screen_publication_capacity(), total);
+            assert!(prepared.has_replacement());
+            prepared.discard();
+        }
+        drop(lease);
+        retirement
+            .try_reclaim()
+            .expect("the viewer has released the surface");
+    }
 }

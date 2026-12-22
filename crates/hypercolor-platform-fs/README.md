@@ -1,6 +1,6 @@
 # hypercolor-platform-fs
 
-*The audited filesystem boundary — durable replacement, secret files, and
+*The audited filesystem boundary: durable replacement, secret files, and
 per-user directories.*
 
 Every filesystem operation whose correctness depends on the operating system
@@ -26,21 +26,22 @@ No Hypercolor crates.
 
 **Depended on by:** `hypercolor-core`, `hypercolor-daemon`, `hypercolor-cli`,
 `hypercolor-driver-api`, `hypercolor-driver-support`, `hypercolor-persistence`,
-and `hypercolor-macos-owner`.
+`hypercolor-install`, `hypercolor-macos-owner`, `hypercolor-windows-launcher`,
+and `hypercolor-windows-pawnio`.
 
 ## Key entry points
 
 **Free functions**
 
-- `durable_replace(source, destination)` — atomically replaces the destination
+- `durable_replace(source, destination)`: atomically replaces the destination
   and makes the replacement durable. Windows requests write-through durability
   from the OS; Unix syncs the destination's parent directory before returning.
-- `replace_file(source, destination)` — atomic replacement without the final
+- `replace_file(source, destination)`: atomic replacement without the final
   durability barrier.
-- `write_secret(path, contents)` — creates a file that must not already exist,
+- `write_secret(path, contents)`: creates a file that must not already exist,
   writes it, and syncs. Unix files are created mode `0600`. A failed write or
   sync removes the new file on a best-effort basis.
-- `open_no_follow(path)` — opens a path while refusing to traverse a symlink.
+- `open_no_follow(path)`: opens a path while refusing to traverse a symlink.
 
 **Per-user directories** (`user_dirs`)
 
@@ -52,7 +53,7 @@ and `hypercolor-macos-owner`.
 **Unix directory authorities**
 
 - `DirectoryAuthority`, `PublicDirectoryAuthority`, `ReadOnlyDirectoryAuthority`,
-  `ExclusiveDirectory`, and `PrivateStagingDirectory` — handle-scoped directory
+  `ExclusiveDirectory`, and `PrivateStagingDirectory`: handle-scoped directory
   access with bounded child counts (`MAX_PUBLIC_DIRECTORY_CHILD_COUNT`,
   `MAX_PUBLIC_DIRECTORY_CHILD_NAMES_BYTES`).
 - `ExactEntry`, `ExactDirectoryEntry`, `EntryReplacement`, `OpenedRegularFile`,
@@ -60,9 +61,16 @@ and `hypercolor-macos-owner`.
 
 **Windows**
 
-- `DestinationIdentity` — pins a replacement destination by parent volume
+- `DestinationIdentity`: pins a replacement destination by parent volume
   serial, parent file id, file name, and case sensitivity, so a replacement
   cannot land on a different file than the one that was resolved.
+- `WindowsDirectory`, `WindowsSecurity`, `WindowsSid`, `WindowsAce`: directory
+  handles that refuse links, and reading who may change what they hold.
+- `windows_create_pipe_server`, `windows_connect_pipe_client`, and
+  `windows_named_pipe_server_process_id`: named pipes whose peer can be proved.
+
+`windows_file_name_is_valid` compiles everywhere, so a payload built on Linux can be
+checked for names Windows would refuse.
 
 ## Feature flags
 
@@ -71,6 +79,6 @@ features.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source
 RGB lighting orchestration for Linux, Windows, and macOS. Licensed under
 Apache-2.0.

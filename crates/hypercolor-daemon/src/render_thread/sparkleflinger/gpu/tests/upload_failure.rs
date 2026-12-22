@@ -42,7 +42,7 @@ fn composed_preview(compositor: &mut GpuSparkleFlinger, plan: &CompositionPlan) 
 
 /// Read the compositor's current output texture straight from the GPU, so
 /// no cached CPU copy of a frame can stand in for what the texture holds.
-fn read_current_output(compositor: &mut GpuSparkleFlinger) -> Vec<u8> {
+pub(super) fn read_current_output(compositor: &mut GpuSparkleFlinger) -> Vec<u8> {
     let frame = compositor
         .current_output_frame()
         .expect("flushing the output submission should succeed")
@@ -99,6 +99,18 @@ fn read_current_output(compositor: &mut GpuSparkleFlinger) -> Vec<u8> {
     pixels
 }
 
+// Keep the previous output and cache keys intact, but force an allocation
+// miss so the next upload exercises the backend error path.
+fn fail_source_allocation_after(compositor: &mut GpuSparkleFlinger, succeeding: u32) {
+    compositor
+        .surfaces
+        .as_mut()
+        .expect("the first composition should allocate surfaces")
+        .pending_upload_buffers
+        .source_pool = None;
+    fail_buffer_with_contents_after_for_test(succeeding);
+}
+
 /// A failed composition's queued texture writes still run at the next
 /// submit, so the previous plan's output cannot be reused afterwards even
 /// though its cache key never changed.
@@ -126,7 +138,7 @@ fn a_failed_composition_does_not_leave_the_previous_output_reusable() {
     assert_eq!(read_current_output(&mut compositor), expected);
 
     // B queues its base straight into the texture holding A, then fails.
-    fail_buffer_with_contents_after_for_test(0);
+    fail_source_allocation_after(&mut compositor, 0);
     compositor
         .compose(&plan_b, false, None)
         .expect_err("a failed overlay upload must fail its composition");
@@ -154,7 +166,7 @@ fn a_failed_layer_upload_commits_nothing_and_the_next_frame_recomposes() {
     assert_eq!(&red_frame[..4], &[255, 0, 0, 255]);
 
     let green_plan = plan_over_black(&base, &[(&green, 1.0)]);
-    fail_buffer_with_contents_after_for_test(0);
+    fail_source_allocation_after(&mut compositor, 0);
     let error = compositor
         .compose(&green_plan, false, Some(PREVIEW))
         .expect_err("a failed overlay upload must fail its composition");
@@ -195,7 +207,7 @@ fn a_failed_upload_also_forgets_the_layers_encoded_before_it() {
 
     let next_plan = plan_over_black(&base, &[(&blue, 1.0), (&white, 0.5)]);
     // The blue layer's upload succeeds, then the white layer's fails.
-    fail_buffer_with_contents_after_for_test(1);
+    fail_source_allocation_after(&mut compositor, 1);
     compositor
         .compose(&next_plan, false, Some(PREVIEW))
         .expect_err("a failed overlay upload must fail its composition");
@@ -256,4 +268,51 @@ fn a_failed_preview_keeps_its_committed_composition() {
     );
     let preview = resolve_preview_surface_blocking(&mut compositor);
     assert_eq!(&preview.rgba_bytes()[..4], &[255, 0, 0, 255]);
+}
+
+#[test]
+fn changing_cpu_layers_reuse_uploads_in_order_for_aligned_and_padded_rows() {
+    let Some(mut compositor) = super::gpu_test_compositor() else {
+        return;
+    };
+    let height = 7;
+    for width in [64, 65] {
+        for frame in 0..16 {
+            let base = solid_canvas_with_size(width, height, Rgba::new(0, 0, 0, 255));
+            let first = patterned_canvas_with_size(width, height, frame);
+            let mut second = patterned_canvas_with_size(width, height, frame + 91);
+            // Expose alternating pixels from each overlay. Reordering uploads
+            // would make both dispatches see the second source.
+            for y in 0..height {
+                for x in (y % 2..width).step_by(2) {
+                    second.set_pixel(x, y, Rgba::new(0, 0, 0, 0));
+                }
+            }
+            let plan = CompositionPlan::with_layers(
+                width,
+                height,
+                vec![
+                    CompositionLayer::replace(ProducerFrame::Canvas(base)),
+                    CompositionLayer::alpha(ProducerFrame::Canvas(first), 1.0),
+                    CompositionLayer::alpha(ProducerFrame::Canvas(second), 1.0),
+                ],
+            );
+            compositor
+                .compose(&plan, false, None)
+                .expect("GPU composition should succeed");
+            let output = read_current_output(&mut compositor);
+            let expected = CpuSparkleFlinger::new()
+                .compose(plan, true, None)
+                .sampling_canvas
+                .expect("CPU composition should produce a canvas");
+            assert_eq!(
+                output,
+                expected.as_rgba_bytes(),
+                "width {width}, frame {frame}"
+            );
+        }
+        let surfaces = compositor.surfaces.as_ref().expect("composed surfaces");
+        assert_eq!(surfaces.source_upload_count, 32);
+        assert_eq!(surfaces.pending_upload_buffers.creation_count, 2);
+    }
 }

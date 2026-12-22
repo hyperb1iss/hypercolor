@@ -664,6 +664,32 @@ fn repack_writes_packed_pixels_filler_and_xor_mask() {
 }
 
 #[test]
+fn repack_restarts_xor_at_each_line_including_partial_mask_groups() {
+    let source: Vec<u8> = (0..24).map(|i| i * 11).collect();
+    for line_len in [9, 10, 11, 12] {
+        let mut plain = Vec::new();
+        let mut masked = Vec::new();
+        let layout = LineRepack {
+            line_len,
+            filler: 0xAC,
+            xor_mask: &[],
+            ..push2_like_repack()
+        };
+        layout
+            .repack_rgb888(&source, &mut plain)
+            .expect("unmasked reference");
+        for xor_mask in [push2_like_repack().xor_mask, &[0x57, 0x19, 0xE3]] {
+            LineRepack { xor_mask, ..layout }
+                .repack_rgb888(&source, &mut masked)
+                .expect("masked frame");
+            for (i, &byte) in masked.iter().enumerate() {
+                assert_eq!(byte, plain[i] ^ xor_mask[i % line_len % xor_mask.len()]);
+            }
+        }
+    }
+}
+
+#[test]
 fn repack_reuses_its_buffer_without_stale_bytes() {
     let repack = push2_like_repack();
     let mut out = Vec::new();

@@ -26,12 +26,11 @@ use super::{
 };
 #[cfg(feature = "spatial-workspace-test-hooks")]
 pub use integral::SpatialWorkspaceAllocationTestHook;
-pub(crate) use integral::{AreaWorkspacePool, SummedAreaWorkspace};
+pub(crate) use integral::{AreaWorkspacePool, SummedAreaWorkspace, prefers_direct_area_sampling};
 use resample::{
     prepare_area_sample_for_position, prepare_bilinear_sample_for_position,
     prepare_gaussian_kernel, prepare_gaussian_sample_for_position, prepare_nearest_sample,
-    sample_positions_for_mode_into_buffer, sample_prepared_canvas_pixels,
-    sample_prepared_canvas_pixels_into, sample_srgb_rgb,
+    sample_positions_for_mode_into_buffer, sample_prepared_canvas_pixels_into, sample_srgb_rgb,
 };
 
 // ── Coordinate transforms ──────────────────────────────────────────────────
@@ -287,26 +286,8 @@ pub(crate) fn sample_prepared_zone(
     zone: &PreparedZonePlan,
     area_workspace: Option<&SummedAreaWorkspace>,
 ) -> Vec<[u8; 3]> {
-    if canvas.width() == zone.prepared_canvas_width
-        && canvas.height() == zone.prepared_canvas_height
-    {
-        return sample_prepared_canvas_pixels(
-            canvas,
-            &zone.prepared_samples,
-            area_workspace,
-            zone.has_attenuation,
-        );
-    }
-
     let mut colors = Vec::new();
-    sample_positions_for_mode_into_buffer(
-        canvas,
-        &zone.sample_positions,
-        &zone.sampling_mode,
-        zone.edge_behavior,
-        area_workspace,
-        &mut colors,
-    );
+    sample_prepared_zone_into(canvas, zone, &mut colors, area_workspace);
     colors
 }
 
@@ -400,33 +381,8 @@ pub fn sample_canvas_position(
             }
             SamplingMode::Nearest | SamplingMode::Bilinear => unreachable!(),
         };
-        let workspace_pool = if matches!(prepared_samples, PreparedZoneSamples::Area(_)) {
-            match AreaWorkspacePool::try_new(
-                canvas.width(),
-                canvas.height(),
-                SpatialSamplingCapacity::UNBOUNDED,
-            ) {
-                Ok(pool) => Some(pool),
-                Err(_) => return Rgba::new(0, 0, 0, 255),
-            }
-        } else {
-            None
-        };
-        let workspace = match workspace_pool.as_ref() {
-            Some(pool) => match pool.try_checkout(canvas) {
-                Ok(workspace) => Some(workspace),
-                Err(_) => return Rgba::new(0, 0, 0, 255),
-            },
-            None => None,
-        };
         let mut colors = Vec::new();
-        sample_prepared_canvas_pixels_into(
-            canvas,
-            &prepared_samples,
-            workspace.as_deref(),
-            &mut colors,
-            false,
-        );
+        sample_prepared_canvas_pixels_into(canvas, &prepared_samples, None, &mut colors, false);
         let [r, g, b] = colors
             .into_iter()
             .next()
@@ -459,6 +415,16 @@ pub fn sample_zone(canvas: &Canvas, zone: &Output, layout: &SpatialLayout) -> Ve
     let Ok(prepared) = prepare_zone(zone, layout, 0) else {
         return Vec::new();
     };
+    let use_direct = canvas.width() == prepared.prepared_canvas_width
+        && canvas.height() == prepared.prepared_canvas_height
+        && prefers_direct_area_sampling(
+            std::slice::from_ref(&prepared),
+            canvas.width(),
+            canvas.height(),
+        );
+    if use_direct {
+        return sample_prepared_zone(canvas, &prepared, None);
+    }
     let Ok(pool) = prepare_area_workspace_pool(
         std::slice::from_ref(&prepared),
         canvas.width(),

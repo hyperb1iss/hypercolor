@@ -1,6 +1,6 @@
 use hypercolor_core::blend_math::apply_layer_adjust_rgba_pixels_in_place;
 use hypercolor_core::spatial::{FrameEdge, LayerPlacement};
-use hypercolor_types::canvas::{Canvas, Rgba};
+use hypercolor_types::canvas::{BYTES_PER_PIXEL, Canvas, Rgba, SurfaceDescriptor};
 use hypercolor_types::viewport::FitMode;
 
 use super::{CompositionAdjust, CompositionTransform};
@@ -9,6 +9,18 @@ use super::{CompositionAdjust, CompositionTransform};
 /// target. The compose shader holds the same number.
 const MINIMUM_SCALE: f32 = 0.01;
 
+#[cfg(test)]
+thread_local! {
+    static LAYER_DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many layers this thread has drawn through a transform or an
+/// adjustment.
+#[cfg(test)]
+pub(crate) fn layer_draws_for_test() -> usize {
+    LAYER_DRAWS.with(std::cell::Cell::get)
+}
+
 pub(super) fn process_layer_canvas(
     source: Canvas,
     target_width: u32,
@@ -16,6 +28,8 @@ pub(super) fn process_layer_canvas(
     transform: Option<CompositionTransform>,
     adjust: Option<CompositionAdjust>,
 ) -> Canvas {
+    #[cfg(test)]
+    LAYER_DRAWS.with(|draws| draws.set(draws.get().saturating_add(1)));
     let transform_required =
         transform.is_some() || source.width() != target_width || source.height() != target_height;
     let mut canvas = if transform_required {
@@ -39,34 +53,22 @@ pub(super) fn process_layer_canvas(
     canvas
 }
 
-/// Draw a placed layer's source onto a transparent canvas of the target's
-/// size: each target pixel the placement draws on takes the source texel
-/// it gives that pixel, and every other pixel stays transparent, so the
-/// blend that follows leaves the target alone there.
-///
-/// `opaque_frame` makes every pixel the placement draws on opaque, black
-/// where the placed source does not reach: how a placed replace covers its
-/// region.
-pub(super) fn process_placed_layer_canvas(
+/// Sample and blend one clipped row at a time. Untouched pixels outside
+/// the frame bounds need neither a transparent backing canvas nor a blend.
+pub(super) fn compose_placed_rows(
     source: &Canvas,
-    target_width: u32,
-    target_height: u32,
+    target: &mut Canvas,
     placement: &LayerPlacement,
     opaque_frame: bool,
     adjust: Option<CompositionAdjust>,
-) -> Canvas {
-    let mut target = Canvas::new(target_width, target_height);
-    if source.width() == 0 || source.height() == 0 {
-        return target;
-    }
-    target.fill(Rgba::TRANSPARENT);
-    // A clipped frame draws inside its own box; one whose edge runs on
-    // draws on every pixel.
+    mut blend: impl FnMut(&mut [u8], &[u8]),
+) {
+    let (target_width, target_height) = (target.width(), target.height());
     let (columns, rows) = match placement.edge {
         FrameEdge::Extend => (0..target_width, 0..target_height),
         FrameEdge::Clip => {
             let Some([left, top, right, bottom]) = placement.frame_bounds() else {
-                return target;
+                return;
             };
             (
                 pixel_span(left, right, target_width),
@@ -74,34 +76,40 @@ pub(super) fn process_placed_layer_canvas(
             )
         }
     };
+    if columns.is_empty() || rows.is_empty() {
+        return;
+    }
+
+    let adjust = adjust.map(CompositionAdjust::to_layer_adjust);
+    let mut row = vec![[0_u8; BYTES_PER_PIXEL]; columns.len()];
+    let target_stride = target_width as usize * BYTES_PER_PIXEL;
+    let pixels = target.as_rgba_bytes_mut();
     for y in rows {
-        for x in columns.clone() {
-            let zone_px = [x as f32 + 0.5, y as f32 + 0.5];
-            if !placement.covers(zone_px) {
-                continue;
-            }
-            let mut color = placement.source_texel(zone_px).map_or(
-                Rgba::TRANSPARENT,
-                |[source_x, source_y]| {
-                    source.get_pixel(
-                        source_x.min(source.width() - 1),
-                        source_y.min(source.height() - 1),
-                    )
-                },
-            );
-            if opaque_frame {
-                color.a = 255;
-            }
-            target.set_pixel(x, y, color);
+        for (pixel, x) in row.iter_mut().zip(columns.clone()) {
+            let point = [x as f32 + 0.5, y as f32 + 0.5];
+            *pixel = if let Some([sx, sy]) = placement.source_texel(point) {
+                let color =
+                    source.get_pixel(sx.min(source.width() - 1), sy.min(source.height() - 1));
+                [
+                    color.r,
+                    color.g,
+                    color.b,
+                    if opaque_frame { 255 } else { color.a },
+                ]
+            } else if opaque_frame && placement.covers(point) {
+                // Replace covers its frame with black where the source does not reach.
+                [0, 0, 0, 255]
+            } else {
+                [0; BYTES_PER_PIXEL]
+            };
         }
+        if let Some(adjust) = &adjust {
+            apply_layer_adjust_rgba_pixels_in_place(row.as_flattened_mut(), adjust);
+        }
+        let start = y as usize * target_stride + columns.start as usize * BYTES_PER_PIXEL;
+        let source_row = row.as_flattened();
+        blend(&mut pixels[start..start + source_row.len()], source_row);
     }
-    if let Some(adjust) = adjust {
-        apply_layer_adjust_rgba_pixels_in_place(
-            target.as_rgba_bytes_mut(),
-            &adjust.to_layer_adjust(),
-        );
-    }
-    target
 }
 
 /// The pixels of an axis `extent` long whose centres can fall between `low`
@@ -129,26 +137,18 @@ fn sample_transformed_layer(
         return Canvas::new(target_width, target_height);
     }
 
-    let mut target = Canvas::new(target_width, target_height);
+    let len = SurfaceDescriptor::rgba8888(target_width, target_height)
+        .try_non_empty_byte_len()
+        .expect("target canvas dimensions must fit available memory");
+    let mut pixels = vec![0; len];
     let sampler = LayerSampler::new(source.width(), source.height(), target_width, target_height);
     let prepared = sampler.prepare(transform);
-    for y in 0..target_height {
-        let (mut local_x, mut local_y) = prepared.row_origin(y);
-        for x in 0..target_width {
-            let color = match transform.fit {
-                FitMode::Tile | FitMode::Mirror => {
-                    prepared.sample_repeated(source, local_x, local_y)
-                }
-                FitMode::Contain | FitMode::Cover | FitMode::Stretch => prepared
-                    .source_normalized_for(local_x, local_y)
-                    .map_or(Rgba::TRANSPARENT, |(nx, ny)| source.sample_nearest(nx, ny)),
-            };
-            target.set_pixel(x, y, color);
-            local_x += prepared.step_x.0;
-            local_y += prepared.step_x.1;
-        }
+    if transform.rotation == 0.0 {
+        prepared.sample_axis_aligned(source, &mut pixels, target_width, target_height);
+    } else {
+        prepared.sample_general(source, &mut pixels, target_width, target_height);
     }
-    target
+    Canvas::from_vec(pixels, target_width, target_height)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -267,6 +267,77 @@ struct PreparedLayerSampler {
 }
 
 impl PreparedLayerSampler {
+    fn sample_axis_aligned(self, source: &Canvas, pixels: &mut [u8], width: u32, height: u32) {
+        let fit = self.transform.fit;
+        // The axes are independent. A zero on the unused axis samples the
+        // center of the drawn image and always passes the bounds check.
+        // Keep the same incremental x positions as the rotated scanline. Computing
+        // x * step instead changes which texel wins at half-pixel boundaries.
+        let mut local_x = self.row_origin(0).0;
+        let columns: Vec<u32> = (0..width)
+            .map(|_| {
+                let column = match fit {
+                    FitMode::Tile | FitMode::Mirror => {
+                        repeated_axis(self.repeat_anchor.0 + local_x, source.width(), fit)
+                    }
+                    FitMode::Contain | FitMode::Cover | FitMode::Stretch => self
+                        .source_normalized_for(local_x, 0.0)
+                        .map(|(nx, _)| nearest_axis(nx, source.width())),
+                };
+                local_x += self.step_x.0;
+                // An out-of-range column leaves the target transparent.
+                column.unwrap_or(source.width())
+            })
+            .collect();
+        let source_pixels = source.as_rgba_bytes().as_chunks::<BYTES_PER_PIXEL>().0;
+        let source_width = source.width() as usize;
+        let rows = pixels
+            .as_chunks_mut::<BYTES_PER_PIXEL>()
+            .0
+            .chunks_exact_mut(width as usize);
+        for (y, row) in (0..height).zip(rows) {
+            let local_y = self.row_origin(y).1;
+            let source_y = match fit {
+                FitMode::Tile | FitMode::Mirror => {
+                    repeated_axis(self.repeat_anchor.1 + local_y, source.height(), fit)
+                }
+                FitMode::Contain | FitMode::Cover | FitMode::Stretch => self
+                    .source_normalized_for(0.0, local_y)
+                    .map(|(_, ny)| nearest_axis(ny, source.height())),
+            };
+            let Some(source_y) = source_y else {
+                continue;
+            };
+            let start = source_y as usize * source_width;
+            let source_row = &source_pixels[start..start + source_width];
+            for (pixel, &x) in row.iter_mut().zip(&columns) {
+                if let Some(sample) = source_row.get(x as usize) {
+                    *pixel = *sample;
+                }
+            }
+        }
+    }
+
+    fn sample_general(self, source: &Canvas, pixels: &mut [u8], width: u32, height: u32) {
+        let stride = width as usize * BYTES_PER_PIXEL;
+        for (y, row) in (0..height).zip(pixels.chunks_exact_mut(stride)) {
+            let (mut local_x, mut local_y) = self.row_origin(y);
+            for pixel in row.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
+                let color = match self.transform.fit {
+                    FitMode::Tile | FitMode::Mirror => {
+                        self.sample_repeated(source, local_x, local_y)
+                    }
+                    FitMode::Contain | FitMode::Cover | FitMode::Stretch => self
+                        .source_normalized_for(local_x, local_y)
+                        .map_or(Rgba::TRANSPARENT, |(nx, ny)| source.sample_nearest(nx, ny)),
+                };
+                *pixel = [color.r, color.g, color.b, color.a];
+                local_x += self.step_x.0;
+                local_y += self.step_x.1;
+            }
+        }
+    }
+
     fn row_origin(self, y: u32) -> (f32, f32) {
         let y = y as f32;
         (
@@ -323,6 +394,17 @@ struct FitGeometry {
     crop_height: f32,
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "match Canvas::sample_nearest for a nonempty source axis"
+)]
+fn nearest_axis(normalized: f32, extent: u32) -> u32 {
+    let last = extent - 1;
+    ((normalized * last as f32).round() as u32).min(last)
+}
+
 fn normalize_source_axis(value: f32, extent: f32) -> f32 {
     if extent <= 1.0 {
         0.0
@@ -354,4 +436,71 @@ fn repeated_axis(value: f32, extent: u32, fit: FitMode) -> Option<u32> {
         period.saturating_sub(1).saturating_sub(phase)
     };
     u32::try_from(mirrored).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use hypercolor_types::spatial::NormalizedPosition;
+
+    use super::{
+        BYTES_PER_PIXEL, Canvas, CompositionTransform, FitMode, LayerSampler,
+        sample_transformed_layer,
+    };
+
+    #[test]
+    fn axis_aligned_sampling_matches_the_general_scanline_byte_for_byte() {
+        for (sw, sh, width, height) in [
+            (1, 1, 7, 5),
+            (1, 13, 12, 7),
+            (17, 1, 9, 16),
+            (5, 7, 1, 1),
+            (97, 53, 640, 41),
+            (641, 61, 33, 29),
+        ] {
+            let mut source = Canvas::new(sw, sh);
+            let pixels = source
+                .as_rgba_bytes_mut()
+                .as_chunks_mut::<BYTES_PER_PIXEL>()
+                .0;
+            for (i, pixel) in (0_u32..).zip(pixels) {
+                *pixel = i.wrapping_mul(0x9e37_79b1).to_le_bytes();
+            }
+            for fit in [
+                FitMode::Contain,
+                FitMode::Cover,
+                FitMode::Stretch,
+                FitMode::Tile,
+                FitMode::Mirror,
+            ] {
+                for (x, y, scale) in [
+                    (0.5, 0.5, [1.0, 1.0]),
+                    (0.35, 0.75, [1.3, 0.7]),
+                    (0.0, 1.0, [0.0, -0.5]),
+                    (-0.1, 1.2, [3.5, 2.75]),
+                    (f32::INFINITY, 0.0, [f32::NAN, f32::INFINITY]),
+                ] {
+                    let transform = CompositionTransform {
+                        anchor: NormalizedPosition::new(x, y),
+                        scale,
+                        rotation: -0.0,
+                        fit,
+                    };
+                    let actual = sample_transformed_layer(&source, width, height, transform);
+                    let mut expected = vec![0; actual.as_rgba_bytes().len()];
+                    LayerSampler::new(sw, sh, width, height)
+                        .prepare(transform)
+                        .sample_general(&source, &mut expected, width, height);
+                    let mismatch = actual
+                        .as_rgba_bytes()
+                        .iter()
+                        .zip(&expected)
+                        .position(|(a, b)| a != b);
+                    assert_eq!(
+                        mismatch, None,
+                        "{sw}x{sh} to {width}x{height} {transform:?}"
+                    );
+                }
+            }
+        }
+    }
 }

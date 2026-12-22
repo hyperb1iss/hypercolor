@@ -8,7 +8,7 @@ pub use upload::StagedAssetUpload;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -23,6 +23,7 @@ use tracing::warn;
 use super::index::{
     AssetEvent, AssetIndex, AssetScanStatus, AssetWarning, INDEX_VERSION, MediaAssetRecord,
 };
+use crate::effect::media::animation_info;
 use crate::persistence::{AtomicFileWriter, PersistenceError, serialize_json_pretty};
 
 const OBJECTS_DIR: &str = "objects";
@@ -31,6 +32,9 @@ const INDEX_FILE: &str = "index.json";
 const THUMBNAIL_SIZE: u32 = 256;
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 const BYTES_PER_GIB: u64 = 1024 * BYTES_PER_MIB;
+/// How much of an object a rebuild holds at once while it hashes or copies
+/// one, whatever the object's size.
+const OBJECT_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Default asset library policy limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,8 +347,46 @@ impl AssetLibrary {
         {
             library.rebuild_index_from_objects()?;
         }
+        library.read_missing_animation_metadata();
 
         Ok(library)
+    }
+
+    /// Read the frame count and duration of animated assets whose records
+    /// have none, which is every one stored before uploads recorded them.
+    fn read_missing_animation_metadata(&mut self) {
+        let mut candidate = self.index.clone();
+        let mut changed = false;
+        for record in self.index.records() {
+            if record.frame_count.is_some()
+                || !matches!(
+                    record.mime_type.as_str(),
+                    "image/gif" | "image/apng" | "image/webp"
+                )
+            {
+                continue;
+            }
+            let Some(animation) = self
+                .object_path_for_hash(&record.hash_sha256)
+                .ok()
+                .and_then(|path| File::open(path).ok())
+                .and_then(|file| animation_info(std::io::BufReader::new(file), &record.mime_type))
+            else {
+                continue;
+            };
+            if let Some(record) = candidate.get_mut(record.id) {
+                record.frame_count = Some(animation.frame_count);
+                record.duration_us = animation.duration_us;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        match self.persist_index_snapshot(&candidate) {
+            Ok(()) => self.index = candidate,
+            Err(error) => warn!(%error, "Could not record animation metadata for stored assets"),
+        }
     }
 
     #[must_use]
@@ -609,12 +651,7 @@ impl AssetLibrary {
 
     #[must_use]
     pub fn hash_bytes(bytes: &[u8]) -> String {
-        let digest = Sha256::digest(bytes);
-        let mut hash = String::with_capacity(64);
-        for byte in digest {
-            write!(&mut hash, "{byte:02x}").expect("writing to String cannot fail");
-        }
-        hash
+        hex_digest(Sha256::digest(bytes))
     }
 
     fn handle_duplicate(
@@ -648,6 +685,21 @@ impl AssetLibrary {
         &mut self,
         preserve_index_records: bool,
     ) -> Result<Vec<AssetEvent>, AssetLibraryError> {
+        self.reconcile_from_disk_with(preserve_index_records, &mut |path: &Path| File::open(path))
+    }
+
+    /// Rebuild the index from the objects on disk, reading each object
+    /// through `open`.
+    ///
+    /// Objects are hashed a chunk at a time, so a rebuild holds one chunk of
+    /// one object at a time however large the library is. An object stored
+    /// under the wrong name is copied, again a chunk at a time, to the name
+    /// its contents hash to.
+    fn reconcile_from_disk_with<R: Read>(
+        &mut self,
+        preserve_index_records: bool,
+        open: &mut impl FnMut(&Path) -> io::Result<R>,
+    ) -> Result<Vec<AssetEvent>, AssetLibraryError> {
         let previous_by_id: HashMap<AssetId, MediaAssetRecord> = self
             .index
             .records()
@@ -663,7 +715,7 @@ impl AssetLibrary {
                 .push(record.clone());
         }
 
-        let discovered = self.discover_objects()?;
+        let discovered = self.discover_objects(open)?;
         let mut seen_path_hashes = HashSet::new();
         let mut records = Vec::new();
         let mut events = Vec::new();
@@ -671,28 +723,15 @@ impl AssetLibrary {
         for discovered_object in discovered {
             seen_path_hashes.insert(discovered_object.path_hash.clone());
 
-            if discovered_object.actual_hash == discovered_object.path_hash {
-                if let Some(aliases) = previous_by_hash.get(&discovered_object.actual_hash) {
-                    records.extend(aliases.iter().cloned());
-                } else {
-                    let record = self.unscanned_record(
-                        discovered_object.actual_hash,
-                        discovered_object.byte_len,
-                    );
-                    events.push(AssetEvent::Added {
-                        record: record.clone(),
-                    });
-                    records.push(record);
-                }
-                continue;
-            }
-
-            self.write_object_once(&discovered_object.actual_hash, &discovered_object.bytes)?;
-            if let Some(aliases) = previous_by_hash.get(&discovered_object.actual_hash) {
+            let digest = if discovered_object.digest.hash == discovered_object.path_hash {
+                discovered_object.digest
+            } else {
+                self.restage_object(&discovered_object.path, discovered_object.digest, open)?
+            };
+            if let Some(aliases) = previous_by_hash.get(&digest.hash) {
                 records.extend(aliases.iter().cloned());
             } else {
-                let record = self
-                    .unscanned_record(discovered_object.actual_hash, discovered_object.byte_len);
+                let record = self.unscanned_record(digest.hash, digest.byte_len);
                 events.push(AssetEvent::Added {
                     record: record.clone(),
                 });
@@ -722,7 +761,10 @@ impl AssetLibrary {
         Ok(events)
     }
 
-    fn discover_objects(&self) -> Result<Vec<DiscoveredObject>, AssetLibraryError> {
+    fn discover_objects<R: Read>(
+        &self,
+        open: &mut impl FnMut(&Path) -> io::Result<R>,
+    ) -> Result<Vec<DiscoveredObject>, AssetLibraryError> {
         let mut objects = Vec::new();
         if !self.objects_dir.exists() {
             return Ok(objects);
@@ -762,16 +804,11 @@ impl AssetLibrary {
                 if !is_sha256_hex(&path_hash) {
                     continue;
                 }
-                let bytes = fs::read(&path).map_err(|source| AssetLibraryError::Read {
-                    path: path.clone(),
-                    source,
-                })?;
-                let actual_hash = Self::hash_bytes(&bytes);
+                let digest = digest_object(&path, open, |_| Ok(()))?;
                 objects.push(DiscoveredObject {
+                    path,
                     path_hash,
-                    actual_hash,
-                    byte_len: bytes_len(&bytes),
-                    bytes,
+                    digest,
                 });
             }
         }
@@ -798,6 +835,68 @@ impl AssetLibrary {
             scan_status: AssetScanStatus::Unscanned,
             warnings: self.warnings_for_new_asset(byte_len),
         }
+    }
+
+    /// Copy an object stored under the wrong name to the name its contents
+    /// hash to, unless an object already holds that name.
+    ///
+    /// The copy is hashed as it is written and lands under its own hash, so
+    /// an object that changes between discovery and the copy still lands
+    /// where its contents say, and the digest returned names it.
+    fn restage_object<R: Read>(
+        &self,
+        source: &Path,
+        discovered: ObjectDigest,
+        open: &mut impl FnMut(&Path) -> io::Result<R>,
+    ) -> Result<ObjectDigest, AssetLibraryError> {
+        let object_path = self.object_path_for_hash(&discovered.hash)?;
+        if object_path.exists() {
+            return Ok(discovered);
+        }
+        let Some(parent) = object_path.parent() else {
+            return Err(AssetLibraryError::InvalidHashPath { path: object_path });
+        };
+        create_dir(parent)?;
+
+        let tmp_path = parent.join(format!("{}.tmp", discovered.hash));
+        let mut tmp = File::create(&tmp_path).map_err(|source| AssetLibraryError::Write {
+            path: tmp_path.clone(),
+            source,
+        })?;
+        let copied = digest_object(source, open, |chunk| {
+            tmp.write_all(chunk)
+                .map_err(|source| AssetLibraryError::Write {
+                    path: tmp_path.clone(),
+                    source,
+                })
+        })?;
+        tmp.sync_all().map_err(|source| AssetLibraryError::Sync {
+            path: tmp_path.clone(),
+            source,
+        })?;
+        drop(tmp);
+
+        let copied_path = self.object_path_for_hash(&copied.hash)?;
+        if copied_path.exists() {
+            fs::remove_file(&tmp_path).map_err(|source| AssetLibraryError::Write {
+                path: tmp_path.clone(),
+                source,
+            })?;
+            return Ok(copied);
+        }
+        let Some(copied_parent) = copied_path.parent() else {
+            return Err(AssetLibraryError::InvalidHashPath { path: copied_path });
+        };
+        create_dir(copied_parent)?;
+        fs::rename(&tmp_path, &copied_path).map_err(|source| AssetLibraryError::Replace {
+            path: copied_path.clone(),
+            source,
+        })?;
+        sync_dir(copied_parent)?;
+        if copied_parent != parent {
+            sync_dir(parent)?;
+        }
+        Ok(copied)
     }
 
     fn write_object_once(
@@ -878,10 +977,57 @@ impl AssetLibrary {
 
 #[derive(Debug)]
 struct DiscoveredObject {
+    path: PathBuf,
     path_hash: String,
-    actual_hash: String,
+    digest: ObjectDigest,
+}
+
+/// The hash and length of an object's contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ObjectDigest {
+    hash: String,
     byte_len: u64,
-    bytes: Vec<u8>,
+}
+
+/// Hash the object at `path`, read through `open` one chunk at a time, and
+/// hand each chunk to `each_chunk` as it goes.
+fn digest_object<R: Read>(
+    path: &Path,
+    open: &mut impl FnMut(&Path) -> io::Result<R>,
+    mut each_chunk: impl FnMut(&[u8]) -> Result<(), AssetLibraryError>,
+) -> Result<ObjectDigest, AssetLibraryError> {
+    let read_error = |source| AssetLibraryError::Read {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut reader = open(path).map_err(read_error)?;
+    let mut chunk = vec![0_u8; OBJECT_CHUNK_BYTES];
+    let mut hasher = Sha256::new();
+    let mut byte_len = 0_u64;
+    loop {
+        let read = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(read_error(error)),
+        };
+        let bytes = &chunk[..read];
+        hasher.update(bytes);
+        each_chunk(bytes)?;
+        byte_len = byte_len.saturating_add(bytes_len(bytes));
+    }
+    Ok(ObjectDigest {
+        hash: hex_digest(hasher.finalize()),
+        byte_len,
+    })
+}
+
+fn hex_digest(digest: impl IntoIterator<Item = u8>) -> String {
+    let mut hash = String::with_capacity(64);
+    for byte in digest {
+        write!(&mut hash, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    hash
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -979,6 +1125,10 @@ fn scan_metadata(
         let (width, height) = image.dimensions();
         metadata.intrinsic_width = Some(width);
         metadata.intrinsic_height = Some(height);
+    }
+    if let Some(animation) = animation_info(std::io::Cursor::new(bytes), &metadata.mime_type) {
+        metadata.frame_count = Some(animation.frame_count);
+        metadata.duration_us = animation.duration_us;
     }
 
     Ok(metadata)
@@ -1335,3 +1485,6 @@ fn now_utc() -> DateTime<Utc> {
 fn bytes_len(bytes: &[u8]) -> u64 {
     u64::try_from(bytes.len()).expect("asset byte length fits in u64")
 }
+
+#[cfg(test)]
+mod rebuild_tests;

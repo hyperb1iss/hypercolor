@@ -11,12 +11,12 @@ use tokio::sync::{RwLock, watch};
 use tokio_util::sync::CancellationToken;
 
 use hypercolor_core::bus::{
-    CanvasFrame, EventTimestamp, HypercolorBus, PublicationClock, ZonePreviewFrame,
+    CanvasFrame, EventTimestamp, HypercolorBus, PreviewKind, PublicationClock, ZonePreviewFrame,
 };
 use hypercolor_core::effect::EffectRegistry;
 use hypercolor_core::input::screen::PixelExtent;
 use hypercolor_core::input::screen::planner::{
-    ScreenExtentRequest, ScreenHdrPolicy, ScreenNativeExecutionPolicy,
+    ScreenExtentRequest, ScreenHdrPolicy, ScreenNativeExecutionPolicy, ScreenPlanGeneration,
     ScreenPublicationExecutorRequest, ScreenPublicationKind,
 };
 use hypercolor_core::input::{
@@ -74,10 +74,7 @@ use super::cache::{
 use super::command::{
     command_response_from_http, dispatch_command, normalize_command_path, parse_command_method,
 };
-use super::preview_encode::{
-    PreviewJpegEncoder, PreviewRawEncoder, encode_canvas_jpeg_binary_stateless,
-    encode_canvas_jpeg_payload_scaled_stateless,
-};
+use super::preview_encode::{PreviewJpegEncoder, PreviewRawEncoder};
 use super::protocol::{
     ActiveFramesConfig, BrowserInputEdgeWire, ClientMessage, FrameZoneSelection,
     InputButtonStateWire, MAX_INPUT_INJECT_EVENTS, MAX_INPUT_NAME_BYTES, MAX_INPUT_SCROLL_Q16_16,
@@ -159,8 +156,9 @@ use super::relays::{
     build_device_metrics_message, build_metrics_message, preview_outbound_channel,
     preview_outbound_channel_with_limits, publish_preview_until_cancelled,
     publish_preview_while_subscribed, publish_subscriptions, relay_device_metrics,
-    relay_display_preview, relay_events, relay_frames, relay_metrics, relay_screen_zones,
-    relay_sensors, relay_spectrum, relay_zone_preview, sync_preview_receiver, try_enqueue_json,
+    relay_display_preview, relay_events, relay_frames, relay_metrics, relay_screen_canvas,
+    relay_screen_zones, relay_sensors, relay_spectrum, relay_zone_preview, sync_preview_receiver,
+    try_enqueue_json,
 };
 use super::session::{
     BrowserPreviewSession, WsInputDemandLeases, authorize_subscription_topics, build_hello_state,
@@ -413,7 +411,7 @@ fn websocket_input_demand_leases_follow_subscription_lifetime(policy: ScreenNati
     assert_eq!(demands.requested_hz(SourceKind::Audio), 0);
 }
 
-static WS_CACHE_TEST_LOCK: LazyLock<StdMutex<()>> = LazyLock::new(|| StdMutex::new(()));
+pub(super) static WS_CACHE_TEST_LOCK: LazyLock<StdMutex<()>> = LazyLock::new(|| StdMutex::new(()));
 
 #[cfg(feature = "servo")]
 type ServoEffectHealthForTests = hypercolor_core::effect::ServoTelemetrySnapshot;
@@ -2152,7 +2150,7 @@ fn display_preview_test_frame(frame_number: u32, payload_len: usize) -> Bytes {
     .expect("display preview test frame")
 }
 
-fn preview_test_frame(
+pub(super) fn preview_test_frame(
     channel: PreviewFrameChannel,
     frame_number: u32,
     payload_len: usize,
@@ -2199,7 +2197,7 @@ fn subscribe_wire_has_no_transport_negotiation() {
     assert!(matches!(message, ClientMessage::Subscribe { .. }));
 }
 
-async fn receive_direct_preview(receiver: &PreviewOutboundReceiver) -> Bytes {
+async fn direct_preview_cursor(receiver: &PreviewOutboundReceiver) -> PreviewSendCursor {
     let publication = tokio::time::timeout(Duration::from_millis(250), async {
         loop {
             if let PreviewOutboundItem::Publication(publication) = receiver.recv().await {
@@ -2209,13 +2207,420 @@ async fn receive_direct_preview(receiver: &PreviewOutboundReceiver) -> Bytes {
     })
     .await
     .expect("preview publication should arrive");
-    let mut cursor = PreviewSendCursor::new(publication, super::protocol::MAX_WS_MESSAGE_BYTES)
+    let cursor = PreviewSendCursor::new(publication, super::protocol::MAX_WS_MESSAGE_BYTES)
         .expect("direct preview cursor");
     assert!(!cursor.is_chunked());
     cursor
+}
+
+async fn receive_direct_preview(receiver: &PreviewOutboundReceiver) -> Bytes {
+    direct_preview_cursor(receiver)
+        .await
         .next_message()
         .expect("direct preview encoding")
         .expect("direct preview message")
+}
+
+async fn deliver_screen_preview(receiver: &PreviewOutboundReceiver) -> WirePreviewFrame {
+    let mut cursor = direct_preview_cursor(receiver).await;
+    let message = cursor
+        .next_message()
+        .expect("screen encoding")
+        .expect("screen frame");
+    receiver.complete(cursor.publication());
+    WirePreviewFrame::decode_bytes(&message).expect("screen preview")
+}
+
+#[tokio::test(start_paused = true)]
+async fn screen_canvas_resizes_and_detaches_without_subscribing_to_the_scene() {
+    let bus = Arc::new(HypercolorBus::new());
+    let runtime = Arc::new(PreviewRuntime::new(Arc::clone(&bus)));
+    let demands = InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Preferred);
+    let mut leases = WsInputDemandLeases::new(
+        demands.clone(),
+        60,
+        PixelExtent::new(640, 480).expect("canvas"),
+        8,
+        6,
+    );
+    let (subscriptions_tx, subscriptions_rx) = watch::channel(SubscriptionState::default());
+    let (preview_tx, _preview_rx) = preview_outbound_channel();
+    let task = tokio::spawn(relay_screen_canvas(
+        Arc::clone(&runtime),
+        demands,
+        preview_tx,
+        subscriptions_rx,
+    ));
+    for width in [640, 320] {
+        let state = SubscriptionState::default()
+            .subscribed_unkeyed(
+                &["screen_canvas"],
+                serde_json::json!({"screen_canvas":{"width": width, "height": 0, "fps": 60}}),
+            )
+            .expect("valid subscription");
+        leases.synchronize(&state).expect("register branch");
+        publish_subscriptions(&subscriptions_tx, &state);
+        tokio::task::yield_now().await;
+        let demand = runtime.screen_canvas_demand();
+        assert_eq!(demand.subscribers, 1);
+        assert_eq!(demand.max_width, width);
+        assert_eq!(bus.screen_canvas_receiver_count(), 0);
+        assert_eq!(bus.output_demand().hold_count(), 0);
+        assert_eq!(runtime.screen_canvas_receiver_count(), 1);
+        assert_eq!(runtime.shared_screen_canvas_demand().0, 0);
+        assert_eq!(
+            runtime
+                .snapshot()
+                .preview(PreviewKind::ScreenCanvas)
+                .receivers,
+            1
+        );
+    }
+    // The demand transaction runs ahead of the subscription watch. A fast
+    // resubscribe can coalesce both changes into the same configuration.
+    let previous = subscriptions_tx.borrow().clone();
+    let unsubscribed = SubscriptionState::default();
+    leases
+        .synchronize(&unsubscribed)
+        .expect("retire exact route");
+    tokio::task::yield_now().await;
+    assert_eq!(runtime.screen_canvas_receiver_count(), 0);
+    assert_eq!(bus.output_demand().hold_count(), 0);
+    leases.synchronize(&previous).expect("reopen route");
+    publish_subscriptions(&subscriptions_tx, &previous);
+    tokio::task::yield_now().await;
+    assert_eq!(runtime.screen_canvas_receiver_count(), 1);
+    leases.synchronize(&unsubscribed).expect("detach");
+    publish_subscriptions(&subscriptions_tx, &unsubscribed);
+    tokio::task::yield_now().await;
+    assert_eq!(runtime.screen_canvas_receiver_count(), 0);
+    assert_eq!(bus.output_demand().hold_count(), 0);
+    drop(subscriptions_tx);
+    task.await.expect("relay exits on disconnect");
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_screen_watch_never_replays_expired_pixels_to_a_late_subscriber() {
+    use crate::preview_runtime::ScreenPreviewFrame;
+    use std::time::Instant;
+
+    let runtime = PreviewRuntime::new(Arc::new(HypercolorBus::new()));
+    let (frames, first) = watch::channel(None);
+    let subscribe = |rx| runtime.screen_preview_receiver(Some(rx), PreviewStreamDemand::default());
+    let mut slow = subscribe(first);
+    let frame = |number, deadline| {
+        Some(ScreenPreviewFrame {
+            canvas: CanvasFrame::from_owned_canvas(Canvas::new(4, 3), number, number),
+            fresh_until: deadline,
+            plan: ScreenPlanGeneration::default(),
+        })
+    };
+    let expired = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .expect("test clock has at least one millisecond of history");
+    frames.send_replace(frame(1, expired));
+    let mut late = subscribe(frames.subscribe());
+    assert!(
+        late.latest(None).is_none(),
+        "late subscriber must wait for a fresh capture"
+    );
+    assert!(
+        slow.latest(None).is_none(),
+        "a paced viewer can also outlive the deadline"
+    );
+    frames.send_replace(frame(2, Instant::now() + Duration::from_secs(5)));
+    for receiver in [&mut slow, &mut late] {
+        receiver
+            .changed()
+            .await
+            .expect("fresh capture wakes viewer");
+        assert_eq!(
+            receiver.latest(None).expect("fresh frame").0.frame_number,
+            2
+        );
+    }
+    let mut reopened = subscribe(frames.subscribe());
+    assert!(
+        reopened
+            .latest(Some(ScreenPlanGeneration::default()))
+            .is_none(),
+        "even an unexpired frame belongs to the disabled source"
+    );
+}
+
+fn screen_test_picture(number: u32) -> CanvasFrame {
+    let mut canvas = Canvas::new(16, 9);
+    canvas.fill(Rgba::new(20, 80, 160, 255));
+    CanvasFrame::from_owned_canvas(canvas, number, number)
+}
+
+fn screen_viewer(format: &str, width: u32, height: u32) -> SubscriptionState {
+    SubscriptionState::default()
+        .subscribed_unkeyed(
+            &["screen_canvas"],
+            serde_json::json!({"screen_canvas":{"fps": 1, "format": format, "width": width, "height": height}}),
+        )
+        .expect("screen subscription")
+}
+
+#[tokio::test(start_paused = true)]
+async fn disabling_capture_clears_only_the_last_visible_picture_in_each_viewers_format() {
+    for (format, width, height) in [("rgb", 32, 0), ("rgba", 0, 18), ("jpeg", 32, 18)] {
+        let bus = Arc::new(HypercolorBus::new());
+        let runtime = Arc::new(PreviewRuntime::new(Arc::clone(&bus)));
+        let demands = InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Required);
+        let (tx, subscriptions) = watch::channel(screen_viewer(format, width, height));
+        let (sender, receiver) = preview_outbound_channel();
+        let relay = tokio::spawn(relay_screen_canvas(
+            Arc::clone(&runtime),
+            demands,
+            sender,
+            subscriptions,
+        ));
+        tokio::task::yield_now().await;
+        assert!(receiver.try_recv().is_none());
+        bus.screen_canvas_lane()
+            .send_replace(screen_test_picture(17));
+        let first = deliver_screen_preview(&receiver).await;
+        assert_eq!((first.width, first.height), (32, 18));
+        assert_eq!(first.frame_number, 17);
+
+        // A missing render or a replacement that has not produced a
+        // picture yet must leave the existing preview alone.
+        bus.screen_canvas_lane().send_replace(CanvasFrame::empty());
+        publish_subscriptions(&tx, &screen_viewer(format, 80, 0));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert!(receiver.try_recv().is_none());
+
+        runtime.retire_screen_previews(ScreenPlanGeneration::default());
+        let clear = deliver_screen_preview(&receiver).await;
+        assert_eq!(clear.channel, PreviewFrameChannel::ScreenCanvas);
+        assert_eq!(clear.format, first.format);
+        assert_eq!((clear.width, clear.height), (32, 18));
+        assert_ne!(clear.frame_number, first.frame_number);
+        match format {
+            "rgba" => assert_eq!(clear.payload.as_ref(), [0, 0, 0, 255].repeat(32 * 18)),
+            "jpeg" => {
+                let image = image::load_from_memory(&clear.payload)
+                    .expect("valid JPEG")
+                    .into_rgb8();
+                assert_eq!(image.dimensions(), (32, 18));
+                assert!(image.into_raw().iter().all(|v| *v == 0));
+            }
+            _ => assert_eq!(clear.payload.as_ref(), vec![0; 32 * 18 * 3]),
+        }
+        runtime.retire_screen_previews(ScreenPlanGeneration::default());
+        tokio::task::yield_now().await;
+        assert!(receiver.try_recv().is_none());
+        bus.screen_canvas_lane()
+            .send_replace(screen_test_picture(18));
+        let resumed = deliver_screen_preview(&receiver).await;
+        assert_ne!(resumed.frame_number, clear.frame_number);
+        assert_eq!((resumed.width, resumed.height), (80, 45));
+        drop(tx);
+        relay.await.expect("relay exits");
+    }
+}
+
+#[test]
+fn disabling_without_viewers_also_fences_a_shared_readback_that_lands_late() {
+    let bus = Arc::new(HypercolorBus::new());
+    let runtime = PreviewRuntime::new(Arc::clone(&bus));
+    runtime.publish_shared_screen(ScreenPlanGeneration::default(), screen_test_picture(1));
+    assert_eq!(bus.screen_canvas_lane().borrow().frame_number, 1);
+    runtime.retire_screen_previews(ScreenPlanGeneration::default());
+    runtime.publish_shared_screen(ScreenPlanGeneration::default(), screen_test_picture(2));
+    assert_eq!(bus.screen_canvas_receiver().borrow().width, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn screen_viewer_reopens_on_the_same_picture_or_a_clear_after_retirement() {
+    let bus = Arc::new(HypercolorBus::new());
+    let runtime = Arc::new(PreviewRuntime::new(Arc::clone(&bus)));
+    let mut viewer = screen_viewer("rgba", 16, 9);
+    let (tx, subscriptions) = watch::channel(viewer.clone());
+    let (sender, receiver) = preview_outbound_channel();
+    let relay = tokio::spawn(relay_screen_canvas(
+        Arc::clone(&runtime),
+        InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Required),
+        sender,
+        subscriptions,
+    ));
+    bus.screen_canvas_lane()
+        .send_replace(screen_test_picture(17));
+    let first = deliver_screen_preview(&receiver).await;
+    viewer = viewer.unsubscribed_unkeyed(&["events"]);
+    publish_subscriptions(&tx, &viewer);
+    tokio::task::yield_now().await;
+    assert!(
+        receiver.try_recv().is_none(),
+        "unrelated topics stay independent"
+    );
+    for (coalesced, disabled) in [(false, false), (true, false), (false, true)] {
+        let hidden = viewer.unsubscribed_unkeyed(&["screen_canvas"]);
+        publish_subscriptions(&tx, &hidden);
+        if !coalesced {
+            tokio::task::yield_now().await;
+        }
+        if disabled {
+            runtime.retire_screen_previews(ScreenPlanGeneration::default());
+            tokio::task::yield_now().await;
+        }
+        assert!(receiver.try_recv().is_none(), "hidden viewer stays idle");
+        viewer = hidden
+            .subscribed_unkeyed(&["screen_canvas"], serde_json::json!({}))
+            .expect("restore the screen subscription");
+        publish_subscriptions(&tx, &viewer);
+        let resumed = deliver_screen_preview(&receiver).await;
+        if disabled {
+            assert_eq!(resumed.payload.as_ref(), [0, 0, 0, 255].repeat(16 * 9));
+        } else {
+            assert_eq!(resumed.payload, first.payload);
+        }
+    }
+    drop(tx);
+    relay.await.expect("relay exits");
+}
+
+#[tokio::test(start_paused = true)]
+async fn resubscribing_after_cancelling_a_clear_still_erases_the_picture() {
+    let bus = Arc::new(HypercolorBus::new());
+    let runtime = Arc::new(PreviewRuntime::new(Arc::clone(&bus)));
+    let mut viewer = screen_viewer("rgba", 16, 9);
+    let (tx, subscriptions) = watch::channel(viewer.clone());
+    let (sender, receiver) = preview_outbound_channel();
+    let relay = tokio::spawn(relay_screen_canvas(
+        Arc::clone(&runtime),
+        InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Required),
+        sender.clone(),
+        subscriptions,
+    ));
+    bus.screen_canvas_lane()
+        .send_replace(screen_test_picture(17));
+    deliver_screen_preview(&receiver).await;
+    runtime.retire_screen_previews(ScreenPlanGeneration::default());
+    for coalesced in [false, true] {
+        let interrupted = direct_preview_cursor(&receiver).await;
+        let hidden = viewer.unsubscribed_unkeyed(&["screen_canvas"]);
+        publish_subscriptions(&tx, &hidden);
+        assert_eq!(
+            sender
+                .cancel_subscription(TopicId::ScreenCanvas, None)
+                .expect("unsubscribe"),
+            1
+        );
+        receiver.complete(interrupted.publication());
+        if !coalesced {
+            tokio::task::yield_now().await;
+        }
+        viewer = hidden
+            .subscribed_unkeyed(&["screen_canvas"], serde_json::json!({}))
+            .expect("restore the screen subscription");
+        publish_subscriptions(&tx, &viewer);
+    }
+    let resumed = deliver_screen_preview(&receiver).await;
+    assert_eq!(resumed.payload.as_ref(), [0, 0, 0, 255].repeat(16 * 9));
+    drop(tx);
+    relay.await.expect("relay exits");
+}
+
+#[tokio::test(start_paused = true)]
+async fn disable_interrupts_partial_screen_frames_even_when_the_clear_has_to_wait() {
+    for reopen in [false, true] {
+        let bus = Arc::new(HypercolorBus::new());
+        let runtime = Arc::new(PreviewRuntime::new(Arc::clone(&bus)));
+        let demands = InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Required);
+        let (tx, subscriptions) = watch::channel(screen_viewer("rgba", 32, 18));
+        // One picture fits, but two cannot be in flight together.
+        let (sender, receiver) = preview_outbound_channel_with_limits(PreviewOutboundLimits {
+            max_publication_bytes: 2500,
+            max_connection_bytes: 2500,
+        });
+        bus.screen_canvas_lane()
+            .send_replace(screen_test_picture(7));
+        let relay = tokio::spawn(relay_screen_canvas(
+            Arc::clone(&runtime),
+            demands,
+            sender,
+            subscriptions,
+        ));
+        let item = tokio::time::timeout(Duration::from_millis(250), receiver.recv())
+            .await
+            .expect("first publication");
+        let PreviewOutboundItem::Publication(publication) = item else {
+            panic!("unexpected cancellation")
+        };
+        let mut cursor =
+            PreviewSendCursor::new(publication, PREVIEW_MIN_MESSAGE_BYTES).expect("cursor");
+        assert!(cursor.is_chunked());
+        assert!(cursor.next_message().expect("first chunk").is_some());
+        assert!(receiver.is_current(cursor.publication()));
+        runtime.retire_screen_previews(ScreenPlanGeneration::default());
+        let item = tokio::time::timeout(Duration::from_millis(250), receiver.recv())
+            .await
+            .expect("cancellation before the next tick");
+        assert!(matches!(item, PreviewOutboundItem::Cancellation(_)));
+        assert!(!receiver.is_current(cursor.publication()));
+        assert!(receiver.try_recv().is_none());
+        if reopen {
+            bus.screen_canvas_lane()
+                .send_replace(screen_test_picture(8));
+            tokio::task::yield_now().await;
+        }
+        receiver.complete(cursor.publication());
+        let frame = deliver_screen_preview(&receiver).await;
+        assert_eq!(frame.payload.as_ref(), [0, 0, 0, 255].repeat(32 * 18));
+        if reopen {
+            assert_eq!(deliver_screen_preview(&receiver).await.frame_number, 8);
+        }
+        drop(tx);
+        relay.await.expect("relay exits");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_screen_canvas_retains_shared_reduction_and_sends_latest() {
+    let bus = Arc::new(HypercolorBus::new());
+    let runtime = Arc::new(PreviewRuntime::new(Arc::clone(&bus)));
+    let demands = InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Required);
+    let state = SubscriptionState::default()
+        .subscribed_unkeyed(
+            &["screen_canvas"],
+            serde_json::json!({"screen_canvas":{"fps": 10, "format": "rgb"}}),
+        )
+        .expect("valid subscription");
+    let (subscriptions_tx, subscriptions_rx) = watch::channel(state);
+    let (preview_tx, preview_rx) = preview_outbound_channel();
+    let send = |n| {
+        let frame = CanvasFrame::from_owned_canvas(Canvas::new(4, 3), n, n);
+        bus.screen_canvas_lane().send_replace(frame);
+    };
+    send(1);
+    let task = tokio::spawn(relay_screen_canvas(
+        runtime,
+        demands,
+        preview_tx,
+        subscriptions_rx,
+    ));
+    let bytes = receive_direct_preview(&preview_rx).await;
+    let first = WirePreviewFrame::decode_bytes(&bytes).expect("first preview");
+    assert_eq!(first.channel, PreviewFrameChannel::ScreenCanvas);
+    assert_eq!(first.frame_number, 1);
+    send(2);
+    send(3);
+    tokio::time::advance(Duration::from_millis(90)).await;
+    assert!(preview_rx.try_recv().is_none());
+    let bytes = receive_direct_preview(&preview_rx).await;
+    assert_eq!(
+        WirePreviewFrame::decode_bytes(&bytes)
+            .expect("latest preview")
+            .frame_number,
+        3
+    );
+    drop(subscriptions_tx);
+    task.await.expect("relay exits on disconnect");
 }
 
 #[tokio::test(start_paused = true)]
@@ -3083,6 +3488,36 @@ async fn relay_display_preview_attaches_when_an_unknown_device_connects() {
 
     relay_handle.abort();
     let _ = relay_handle.await;
+}
+
+#[tokio::test]
+async fn relay_display_preview_only_listens_for_devices_while_subscribed() {
+    let state = Arc::new(AppState::new());
+    let (tx, rx) = watch::channel(SubscriptionState::default());
+    let (preview_tx, _preview_rx) = preview_outbound_channel();
+    let relay = relay_display_preview(
+        Arc::clone(&state),
+        Arc::new(RwLock::new(DisplayFrameRuntime::new())),
+        preview_tx,
+        rx,
+    );
+    tokio::pin!(relay);
+
+    // Drive the relay to its wait point after each change, without sleeping.
+    assert!(futures_util::poll!(&mut relay).is_pending());
+    assert_eq!(state.event_bus.subscriber_count(), 0);
+    let subscribed = SubscriptionState::default()
+        .subscribed(vec![TopicSubscription::keyed(
+            "display_preview",
+            DeviceId::new().to_string(),
+        )])
+        .expect("display preview subscription");
+    publish_subscriptions(&tx, &subscribed);
+    assert!(futures_util::poll!(&mut relay).is_pending());
+    assert_eq!(state.event_bus.subscriber_count(), 1);
+    publish_subscriptions(&tx, &SubscriptionState::default());
+    assert!(futures_util::poll!(&mut relay).is_pending());
+    assert_eq!(state.event_bus.subscriber_count(), 0);
 }
 
 #[test]
@@ -6623,14 +7058,14 @@ fn cached_frame_payload_reuses_binary_bytes_for_matching_requests() {
         .unwrap_or_else(PoisonError::into_inner);
     reset_ws_payload_caches();
 
-    let frame = sample_frame();
+    let (_tx, mut frame) = watch::channel(sample_frame());
     let config = ActiveFramesConfig::new(FramesConfig {
         fps: 30,
         zones: vec!["right".to_owned()],
     });
 
-    let first = cached_frame_payload(&frame, &config);
-    let second = cached_frame_payload(&frame, &config);
+    let first = cached_frame_payload(&mut frame, &config);
+    let second = cached_frame_payload(&mut frame, &config);
 
     assert_eq!(first, second);
     assert_eq!(first.as_ptr(), second.as_ptr());
@@ -6652,23 +7087,23 @@ fn cached_frame_payload_keys_each_zone_selection_separately() {
         .unwrap_or_else(PoisonError::into_inner);
     reset_ws_payload_caches();
 
-    let frame = sample_frame();
+    let (_tx, mut frame) = watch::channel(sample_frame());
     let left = cached_frame_payload(
-        &frame,
+        &mut frame,
         &ActiveFramesConfig::new(FramesConfig {
             fps: 30,
             zones: vec!["left".to_owned()],
         }),
     );
     let right = cached_frame_payload(
-        &frame,
+        &mut frame,
         &ActiveFramesConfig::new(FramesConfig {
             fps: 30,
             zones: vec!["right".to_owned()],
         }),
     );
     let both = cached_frame_payload(
-        &frame,
+        &mut frame,
         &ActiveFramesConfig::new(FramesConfig {
             fps: 30,
             zones: vec!["all".to_owned()],
@@ -6828,13 +7263,22 @@ fn canvas_binary_encoder_writes_rgba_payload_without_repacking() {
 
 #[test]
 fn canvas_binary_encoder_writes_jpeg_payload() {
+    let _guard = WS_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut canvas = Canvas::new(2, 1);
     canvas.set_pixel(0, 0, Rgba::new(10, 20, 30, 255));
     canvas.set_pixel(1, 0, Rgba::new(40, 50, 60, 200));
     let frame = CanvasFrame::from_canvas(&canvas, 7, 99);
 
-    let encoded = encode_canvas_jpeg_binary_stateless(&frame, WS_CANVAS_HEADER, 1.0)
-        .expect("JPEG preview encoding should succeed");
+    let encoded = super::cache::try_encode_cached_canvas_preview_binary(
+        &frame,
+        CanvasFormat::Jpeg,
+        1.0,
+        0,
+        0,
+    )
+    .expect("JPEG preview encoding should succeed");
     assert_eq!(encoded[0], WS_CANVAS_HEADER);
     assert_eq!(encoded[13], 2);
     assert!(encoded.len() > 14);
@@ -6911,20 +7355,38 @@ fn canvas_preview_binary_zero_brightness_preserves_alpha() {
 
 #[test]
 fn canvas_preview_jpeg_binary_keys_brightness_separately() {
+    let _guard = WS_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut canvas = Canvas::new(1, 1);
     canvas.set_pixel(0, 0, Rgba::new(255, 255, 255, 255));
     let frame = CanvasFrame::from_canvas(&canvas, 7003, 9903);
 
-    let full = encode_canvas_jpeg_binary_stateless(&frame, WS_CANVAS_HEADER, 1.0)
-        .expect("full-brightness JPEG preview encoding should succeed");
-    let dimmed = encode_canvas_jpeg_binary_stateless(&frame, WS_CANVAS_HEADER, 0.0)
-        .expect("dimmed JPEG preview encoding should succeed");
+    let full = super::cache::try_encode_cached_canvas_preview_binary(
+        &frame,
+        CanvasFormat::Jpeg,
+        1.0,
+        0,
+        0,
+    )
+    .expect("full-brightness JPEG preview encoding should succeed");
+    let dimmed = super::cache::try_encode_cached_canvas_preview_binary(
+        &frame,
+        CanvasFormat::Jpeg,
+        0.0,
+        0,
+        0,
+    )
+    .expect("dimmed JPEG preview encoding should succeed");
 
     assert_ne!(full, dimmed);
 }
 
 #[test]
 fn canvas_preview_jpeg_binary_scales_header_dimensions() {
+    let _guard = WS_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut canvas = Canvas::new(2, 2);
     canvas.set_pixel(0, 0, Rgba::new(10, 20, 30, 255));
     canvas.set_pixel(1, 0, Rgba::new(40, 50, 60, 255));
@@ -6932,8 +7394,14 @@ fn canvas_preview_jpeg_binary_scales_header_dimensions() {
     canvas.set_pixel(1, 1, Rgba::new(100, 110, 120, 255));
     let frame = CanvasFrame::from_canvas(&canvas, 7, 99);
 
-    let encoded = encode_canvas_jpeg_payload_scaled_stateless(&frame, WS_CANVAS_HEADER, 1.0, 1, 0)
-        .expect("scaled JPEG preview encoding should succeed");
+    let encoded = super::cache::try_encode_cached_canvas_preview_binary(
+        &frame,
+        CanvasFormat::Jpeg,
+        1.0,
+        1,
+        0,
+    )
+    .expect("scaled JPEG preview encoding should succeed");
 
     assert_eq!(u16::from_le_bytes([encoded[9], encoded[10]]), 1);
     assert_eq!(u16::from_le_bytes([encoded[11], encoded[12]]), 1);
@@ -6942,6 +7410,9 @@ fn canvas_preview_jpeg_binary_scales_header_dimensions() {
 
 #[test]
 fn cached_canvas_preview_binary_reuses_bytes_for_matching_requests() {
+    let _guard = WS_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut canvas = Canvas::new(1, 1);
     canvas.set_pixel(0, 0, Rgba::new(90, 80, 70, 123));
     let frame = CanvasFrame::from_canvas(&canvas, 7001, 9901);
@@ -7119,10 +7590,10 @@ fn preview_jpeg_encoder_reuses_state_across_frames() {
     let mut encoder = PreviewJpegEncoder::new().expect("JPEG preview encoder should initialize");
 
     let first = encoder
-        .encode(&frame, WS_CANVAS_HEADER, 1.0)
+        .encode_scaled_body(&frame, 1.0, 0, 0)
         .expect("first JPEG preview encode should succeed");
     let second = encoder
-        .encode(&frame, WS_CANVAS_HEADER, 0.5)
+        .encode_scaled_body(&frame, 0.5, 0, 0)
         .expect("second JPEG preview encode should succeed");
 
     assert_ne!(first, second);
@@ -7150,6 +7621,28 @@ fn preview_raw_encoder_reuses_state_across_formats_and_sizes() {
     assert_eq!(dimmed_rgba[3], 255);
     assert_eq!(dimmed_rgba[15], 200);
     assert_ne!(dimmed_rgba[..3], frame.rgba_bytes()[..3]);
+}
+
+#[test]
+fn preview_jpeg_encoder_reuses_scratch_and_returns_tight_bodies() {
+    let canvas = Canvas::new(640, 480);
+    let frame = CanvasFrame::from_canvas(&canvas, 11, 222);
+    let mut encoder = PreviewJpegEncoder::new().expect("JPEG encoder");
+    let scratch = encoder
+        .compress_scaled_jpeg(&frame, 1.0, 640, 480)
+        .expect("first JPEG")
+        .as_ptr();
+    let body = encoder
+        .encode_scaled_body(&frame, 0.5, 0, 0)
+        .expect("second JPEG");
+    assert_eq!(body.len(), body.capacity());
+    assert_eq!(
+        encoder
+            .compress_scaled_jpeg(&frame, 1.0, 640, 480)
+            .expect("third JPEG")
+            .as_ptr(),
+        scratch
+    );
 }
 
 #[test]

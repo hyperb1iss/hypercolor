@@ -531,8 +531,7 @@ impl GpuSparkleFlinger {
             .cached_sample_result
             .take()
             .map_or_else(Vec::new, |cached| cached.zones);
-        cached_zones.clear();
-        cached_zones.extend_from_slice(zones);
+        zones.clone_into(&mut cached_zones);
         self.cached_sample_result = Some(CachedSampleResult {
             key: CachedSampleResultKey {
                 content,

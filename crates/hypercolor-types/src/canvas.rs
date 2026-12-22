@@ -161,6 +161,15 @@ impl Canvas {
     }
 
     pub fn try_new(width: u32, height: u32) -> Result<Self, SurfaceResourceError> {
+        Self::try_black(width, height, 255)
+    }
+
+    /// Create a transparent black canvas with every RGBA byte set to zero.
+    pub fn try_new_transparent(width: u32, height: u32) -> Result<Self, SurfaceResourceError> {
+        Self::try_black(width, height, 0)
+    }
+
+    fn try_black(width: u32, height: u32, alpha: u8) -> Result<Self, SurfaceResourceError> {
         let descriptor = SurfaceDescriptor::rgba8888(width, height);
         let len = descriptor.try_non_empty_byte_len()?;
         let mut pixels = Vec::new();
@@ -172,8 +181,10 @@ impl Canvas {
                 byte_len: len,
             })?;
         pixels.resize(len, 0);
-        for chunk in pixels.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
-            chunk[3] = 255;
+        if alpha != 0 {
+            for chunk in pixels.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
+                chunk[3] = alpha;
+            }
         }
         Ok(Self {
             width,
@@ -754,9 +765,9 @@ impl PublishedSurface {
             frame_number,
             timestamp_ms,
             storage: PublishedSurfaceStorage::new_cpu_rgba(
-                next_published_surface_storage_id(),
-                Arc::new(canvas.as_rgba_bytes().to_vec()),
-                None,
+                canvas.storage_id,
+                Arc::clone(&canvas.pixels),
+                canvas.resource_owner.clone(),
             ),
         }
     }

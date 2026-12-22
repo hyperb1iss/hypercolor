@@ -1,36 +1,37 @@
 +++
 title = "Setup & workspace"
-description = "Bun, the scaffold, and the SDK dependency. One bun create command gives you a ready-to-author workspace."
+description = "Install Bun, scaffold an effect workspace with one command, and see what each file in it is for."
 weight = 10
 template = "page.html"
 +++
 
-Every Hypercolor effect lives in a Bun workspace that depends on [`hypercolor`](https://www.npmjs.com/package/hypercolor). This page gets that workspace running: install Bun, scaffold a project, and let `bun install` pull the SDK from npm. Once it finishes, you're ready to author.
-
-{{< img path="img/ui/effects.webp" alt="The Hypercolor effects browser, the surface your built effects land in" />}}
-<!-- No setup-specific UI shot exists; the effects browser shows what authored effects become once shipped. -->
-
-The endpoint of this page is a workspace where `bun install` has succeeded and `hypercolor` resolves. If that is true, you can author. The next page, [Creating effects](@/effects/creating-effects.md), writes the first one.
+You write Hypercolor effects in a small project folder called a workspace. It depends on one npm package, [`hypercolor`](https://www.npmjs.com/package/hypercolor), which holds both the effect SDK and the command-line tool that builds your effects. This page gets a workspace running. You do not need a copy of the Hypercolor source.
 
 {% <callout type="info" title="Versioning"> %}
-The SDK API tracks the engine and may change between minor versions (currently the 0.3 line). If you are hacking on the engine itself, you can point a workspace at a local checkout instead of npm; see [Developing against a local engine checkout](#developing-against-a-local-engine-checkout).
+The SDK carries the same version number as the engine. The effect API is [covered by semver from 1.0](@/api/stability.md); before that, a minor release can change it. The scaffolder writes a caret range into your workspace, so `bun update` stays inside the minor release you started on.
 {% </callout> %}
 
 ## Install Bun
 
-The SDK, the authoring CLI, and the build tooling all run on Bun. Install it once:
+The SDK, its command-line tool, and the scaffolder all run on [Bun](https://bun.sh). On Linux and macOS:
 
 ```bash
 curl -fsSL https://bun.sh/install | bash
 ```
 
-Confirm you have Bun 1.4 or newer (the workspace `engines` field requires it):
+On Windows, in PowerShell:
+
+```powershell
+powershell -c "irm bun.sh/install.ps1 | iex"
+```
+
+You need Bun 1.4 or newer:
 
 ```bash
 bun --version
 ```
 
-Node is not required to author effects. The scaffolder, the build, and the CLI all run on Bun directly. The workspace declares `node >=24.0.0` only so the same `package.json` stays valid if you ever run the published bin through a Node shim.
+You do not need Node. The workspace `package.json` mentions a Node version in `engines`, but everything runs on Bun.
 
 ## Scaffold a workspace
 
@@ -40,9 +41,20 @@ One command, anywhere you like:
 bun create hypercolor my-effects --template canvas --first aurora
 ```
 
-That creates `my-effects/`, wires `hypercolor` from npm, drops in one starter effect named `aurora`, runs `git init`, and runs `bun install`. The CLI prints the next command to run when it finishes.
+That creates `my-effects/` with one starter effect named `aurora`, runs `git init`, installs the dependencies, and prints the next command to run. Check that it works:
 
-Omit the workspace name or `--template` and the scaffolder switches to interactive prompts for the workspace name, the template, the first effect name, and an "Audio reactive?" toggle.
+```bash
+cd my-effects
+bun run build
+```
+
+You should see one line for the effect, ending in the path of the file it wrote:
+
+```text
+✓ aurora → /home/you/my-effects/dist/aurora.html (39.2 KB)
+```
+
+If you leave out the workspace name or `--template`, the scaffolder asks you for the name, the template, the first effect, and whether it should react to audio.
 
 ### Flags
 
@@ -50,88 +62,98 @@ Omit the workspace name or `--template` and the scaffolder switches to interacti
 | --- | --- |
 | `--template <type>` | Starter template: `canvas`, `shader`, `face`, or `html`. |
 | `--first <name>` | Name of the first effect. Defaults to `my-effect`. |
-| `--audio` | Include audio-reactive starter boilerplate. |
-| `--sdk-spec <spec>` | Override the `hypercolor` dependency spec. Defaults to the published caret range; use a `file:` path to develop against a local engine checkout. |
+| `--audio` | Start from a version of the template that reacts to sound. The `html` template ignores it. With `face`, also add `audio: true` to the options in the generated `main.ts`, or the face gets no sound. |
+| `--sdk-spec <spec>` | Where to get the `hypercolor` package. Defaults to the published version. See [local engine checkout](#developing-against-a-local-engine-checkout). |
 | `--no-git` | Skip `git init`. |
 | `--no-install` | Skip `bun install`. |
 
-`--sdk-spec` falls back to the `HYPERCOLOR_SDK_PACKAGE_SPEC` environment variable, so you can export an override once instead of repeating the flag:
+The target folder has to be empty or not exist yet.
 
-```bash
-export HYPERCOLOR_SDK_PACKAGE_SPEC="file:../hypercolor/sdk/packages/core"
-bun create hypercolor my-effects --template canvas
-```
-
-## The four templates
-
-The scaffolder ships four starter shapes. The first three are TypeScript projects bundled to HTML at build time; `html` is raw markup with no TypeScript step.
+## The templates
 
 | Template | What you get | Authoring guide |
 | --- | --- | --- |
-| `canvas` | A TypeScript effect with a Canvas2D draw function. The default starting point for most effects. | [TypeScript effects](@/effects/typescript-effects.md) |
-| `shader` | A TypeScript effect backed by a GLSL fragment shader, rendered as WebGL2 in the runtime. | [GLSL effects](@/effects/glsl-effects.md) |
-| `face` | A device-face layout for sensor and status dashboards. | [Display faces](@/effects/display-faces.md) |
-| `html` | A raw LightScript HTML effect with no TypeScript or bundle step. | [Raw HTML](@/effects/raw-html.md) |
+| `canvas` | A TypeScript effect that draws on a Canvas2D context. Start here if you are not sure. | [TypeScript effects](@/effects/typescript-effects.md) |
+| `shader` | A GLSL fragment shader plus a short TypeScript file that declares its controls. | [GLSL effects](@/effects/glsl-effects.md) |
+| `face` | A full-screen page for an LCD: a pump cap, a strip, a panel. | [Display faces](@/effects/display-faces.md) |
+| `html` | A single HTML file with no TypeScript and no build step. | [Raw HTML](@/effects/raw-html.md) |
 
-Add `--audio` to any of them to seed the audio-reactive boilerplate from the start. You can always grow into audio later; see [Audio](@/effects/audio.md).
+The template only picks the first effect. Canvas effects, shaders, and faces can live side by side in one workspace.
 
 ## Workspace layout
 
-A freshly scaffolded TypeScript workspace (`canvas`, `shader`, or `face`) looks like this:
+A `canvas`, `shader`, or `face` workspace looks like this:
 
 ```text
 my-effects/
   effects/
     aurora/
-      main.ts          # one folder per effect, main.ts is the entry
-  package.json         # hypercolor from npm (or your --sdk-spec override)
-  bunfig.toml          # loads .glsl as text, hardlinks installs
-  biome.jsonc          # formatter + linter config
+      main.ts          # one folder per effect; the folder name is its id
+  package.json         # dependencies and the scripts below
+  bun.lock
+  bunfig.toml          # lets TypeScript import .glsl files as text
+  biome.jsonc          # formatter and linter config
   tsconfig.json
   README.md
   .gitignore           # node_modules, dist, .DS_Store
 ```
 
-The `dist/` directory appears the first time you build. It holds the self-contained HTML artifacts the daemon loads. It is gitignored, it is build output, and you should never hand-edit or commit it. Regenerate it from source with `bun run build`.
+A shader effect has a `fragment.glsl` next to its `main.ts`.
 
-The `html` template is flatter because there's nothing to bundle. Effects are authored directly as the shipped artifact:
+`dist/` appears the first time you build. It holds one HTML file per effect, and those files are what Hypercolor loads. Never edit them by hand; change the source and build again.
+
+An `html` workspace has nothing to build, so the effect is the file you ship:
 
 ```text
 my-effects/
   effects/
     aurora.html
   package.json
+  bun.lock
   README.md
+  .gitignore
 ```
 
 ## The package scripts
 
-The scaffolded `package.json` wraps the authoring CLI in named scripts so you rarely call the binary directly. For a TypeScript workspace:
+The scripts in `package.json` wrap the SDK's command-line tool:
 
-```json
-{
-  "scripts": {
-    "build": "hypercolor build --all",
-    "build:one": "hypercolor build",
-    "validate": "hypercolor validate dist/*.html",
-    "ship": "hypercolor install dist/*.html",
-    "ship:daemon": "hypercolor install dist/*.html --daemon",
-    "add": "hypercolor add",
-    "check": "biome check .",
-    "check:fix": "biome check --write ."
-  }
+| Script | What it does |
+| --- | --- |
+| `bun run build` | Build every effect into `dist/`. |
+| `bun run build:one effects/aurora/main.ts` | Build one effect. |
+| `bun run validate` | Check the built files. |
+| `bun run ship` | Copy the built files into your user effects folder. |
+| `bun run ship:daemon` | Upload the built files to a running Hypercolor. |
+| `bun run add` | Scaffold another effect. Needs [one extra package](@/effects/dev-workflow.md#adding-more-effects-to-a-workspace). |
+| `bun run check`, `bun run check:fix` | Lint and format with Biome. |
+
+An `html` workspace has only `validate`, `ship`, and `ship:daemon`, and they work on `effects/*.html` directly. [Dev workflow](@/effects/dev-workflow.md) covers the loop these scripts belong to, and the [SDK CLI reference](@/effects/sdk-cli-reference.md) lists every flag.
+
+### Type-checking
+
+The build bundles your TypeScript without type-checking it. Your editor reports type errors as you work, and you can run the same check from the terminal:
+
+```bash
+bunx tsc --noEmit
+```
+
+If the workspace contains a shader effect, TypeScript also needs to be told what a `.glsl` import is. Create `effects/glsl.d.ts`:
+
+```typescript
+declare module "*.glsl" {
+  const shader: string;
+  export default shader;
 }
 ```
 
-The `html` workspace skips `build` and points `validate` and `ship` straight at `effects/*.html`. The full meaning of each command, both install paths, and the difference between this authoring CLI and the system `hypercolor` CLI all live in [Dev workflow](@/effects/dev-workflow.md).
+The build works without this file. Only the type check complains.
 
 ## Developing against a local engine checkout
 
-By default the scaffolder writes the published caret range into the workspace `package.json` and npm serves the SDK. If you are working on the SDK or engine itself, point the workspace at your checkout instead. Clone Hypercolor next to where your workspace will live and install its dependencies once:
+Skip this section unless you are changing the SDK or the engine itself. By default your workspace uses the published package. To use a checkout instead, clone Hypercolor next to where the workspace will live and install its SDK dependencies once:
 
 ```bash
-mkdir -p ~/dev
-cd ~/dev
 git clone https://github.com/hyperb1iss/hypercolor.git
 cd hypercolor/sdk
 bun install
@@ -140,7 +162,7 @@ bun create hypercolor my-effects --template canvas \
     --sdk-spec "file:../hypercolor/sdk/packages/core"
 ```
 
-The scaffolder substitutes whatever you pass to `--sdk-spec` into the workspace `package.json`:
+The scaffolder writes whatever you pass into `package.json`:
 
 ```json
 {
@@ -150,33 +172,18 @@ The scaffolder substitutes whatever you pass to `--sdk-spec` into the workspace 
 }
 ```
 
-That relative path is resolved from the workspace root, so it assumes your workspace is a sibling of the `hypercolor/` clone (for example `~/dev/my-effects` next to `~/dev/hypercolor`). If your layout differs, adjust the relative path or use an absolute one.
+The path is relative to the workspace, so this example expects `my-effects/` and `hypercolor/` side by side. You can also set `HYPERCOLOR_SDK_PACKAGE_SPEC` once instead of passing the flag every time.
 
 {% <callout type="warning" title="Use file:, not link:"> %}
-Bun's `link:` spec is not a drop-in relative path the way yarn's is. It requires a prior `bun link` registration of the package and resolves through Bun's global link store, so a copied `link:` spec breaks `bun install` with no obvious cause. Stick with `file:` for local checkouts.
+Bun's `link:` does not take a relative path. It looks the package up in a global registry that `bun link` fills, so a copied `link:` spec breaks `bun install` without saying why. Use `file:`.
 {% </callout> %}
 
-### Inside the Hypercolor monorepo
+### Inside the Hypercolor repository
 
-Effects that ship with Hypercolor live under `sdk/src/effects/` in the main repo. Those resolve the SDK through Bun's workspace protocol automatically, so there's nothing to configure. Drive them with the top-level `just` recipes instead of the standalone scaffolder:
-
-```bash
-just sdk-dev          # watch-rebuild the SDK packages on change
-just effects-build    # build every bundled effect
-just effect-build NAME
-```
-
-All of these run the same Bun authoring core a standalone workspace uses.
-
-### Migrating a pre-publish workspace
-
-Workspaces scaffolded before the SDK shipped to npm point at a local checkout. Move them to the registry with a one-line edit, then re-run `bun install`:
-
-```diff
-- "hypercolor": "file:../hypercolor/sdk/packages/core"
-+ "hypercolor": "^0.3.0"
-```
+The effects that ship with Hypercolor live in `sdk/src/effects/` and `sdk/src/faces/` in the main repository, and they are built with `just` recipes instead of a scaffolded workspace. See [inside the Hypercolor repository](@/effects/dev-workflow.md#inside-the-hypercolor-repository).
 
 ## What next
 
-Your workspace is ready. Head to [Creating effects](@/effects/creating-effects.md) to write your first effect, or jump straight to [Dev workflow](@/effects/dev-workflow.md) to build an artifact and ship it to the daemon. The SDK already ships roughly four dozen HTML effects under `sdk/src/effects/`, alongside the engine's native built-in renderers, so there is plenty of reference material to mine for idioms once you start authoring.
+- [Creating effects](@/effects/creating-effects.md) walks through your first effect, from the source to your lights.
+- [Dev workflow](@/effects/dev-workflow.md) covers the build, install, and debug loop in detail.
+- For worked examples, read the source of [the effects Hypercolor ships](https://github.com/hyperb1iss/hypercolor/tree/main/sdk/src/effects).

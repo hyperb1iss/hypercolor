@@ -1,119 +1,80 @@
 # hypercolor-core
 
-*The engine library — render loop, device backends, effects, and the event bus.*
+*The engine: effects, spatial sampling, scenes, input, device output, and the event bus.*
 
-This is the largest and most central crate in the workspace. It owns the
-five-stage render pipeline, device backend abstraction, effect system,
-`HypercolorBus` event bus, spatial sampler, input pipeline (audio, screen,
-keyboard, sensors), scene and session management, and the optional Servo
-HTML/Canvas effect renderer. The daemon, the CLI, the TUI, the driver bundle,
-and the desktop app shell all build on top of this crate.
+Everything Hypercolor does that is not serving an API lives here. The daemon runs this
+engine; the CLI, TUI, desktop app, and driver bundle use parts of it. The frame loop itself
+and the compositor are in `hypercolor-daemon`, which drives the pieces below.
 
-`hypercolor-core` re-exports `hypercolor-persistence` under the alias
-`persistence`. Shared vocabulary is imported directly from `hypercolor-types`
-and `hypercolor-color`.
+## Position in the Workspace
 
-## Workspace position
+- Depends on: `hypercolor-color`, `hypercolor-types`, and `hypercolor-gpu-frame` for
+  vocabulary; `hypercolor-driver-api`, `hypercolor-driver-support`, and `hypercolor-hal` for
+  devices; `hypercolor-persistence`, `hypercolor-platform-fs`, and
+  `hypercolor-worker-retention` for infrastructure; `hypercolor-video-decode`; and the
+  platform crates for input, screen capture, media, telemetry, and GPU texture sharing
+- Consumed by: `hypercolor-daemon`, `hypercolor-cli`, `hypercolor-tui`, `hypercolor-app`,
+  `hypercolor-driver-builtin`, and the session crates, which feed the `SessionMonitor`
+  defined here
+- Never a dependency of: `hypercolor-hal` or a network driver. Those sit on
+  `hypercolor-driver-api`
 
-**Depends on:** the shared vocabulary crates (`hypercolor-color`,
-`hypercolor-types`, `hypercolor-gpu-frame`), the driver boundary
-(`hypercolor-driver-api`, `hypercolor-hal`), infrastructure
-(`hypercolor-platform-fs`, `hypercolor-persistence`,
-`hypercolor-worker-retention`), and one platform crate per capability seam:
-host input (`linux-input`, `macos-input`, `windows-input`), screen capture
-(`pipewire-interop`, `macos-capture`, `windows-capture`), GPU import
-(`linux-gpu-interop`, `macos-gpu-interop`, `windows-gpu-interop`, all optional
-behind `servo-gpu-import`), telemetry (`windows-telemetry`), and media
-(`macos-media`, macOS target only). Every platform crate compiles on every
-target via stubs.
+The platform crates compile on every target through stubs, so code here calls them without
+`cfg`.
 
-**Depended on by:** `hypercolor-daemon`, `hypercolor-cli`, `hypercolor-tui`,
-`hypercolor-driver-builtin`, `hypercolor-app`, and the three session crates
-(`linux-session`, `windows-session`, `macos-session`), which decode native
-events into the `SessionMonitor` seam defined here. The network driver crates
-(`hue`, `nanoleaf`, `wled`, `govee`) deliberately do **not** depend on core;
-they sit on `hypercolor-driver-api`.
+## Modules
 
-## Key types and traits
-
-**Render pipeline**
-
-- `engine::RenderLoop` — drives the five-stage pipeline at adaptive FPS.
-- `engine::FpsController`, `FpsTier` — auto-shifts between 10/20/30/45/60 fps
-  tiers; downshifts fast on budget misses, upshifts slowly on sustained headroom.
-
-**Device layer**
-
-- `hypercolor_driver_api::DeviceBackend` is the hardware communication trait
-  for discovery, connection, frame delivery, and disconnection.
-- `device::manager::BackendManager` — device registry and frame dispatch.
-- `device` — per-device lifecycle state machine types, re-exported from a
-  private `state_machine` module.
-
-**Effect system**
-
-Everything below is re-exported at `effect::`; the submodules holding them are
-private, so `effect::traits::…` and friends are not reachable paths.
-
-- `effect::EffectRenderer` — polymorphic renderer interface, implemented by
-  `ServoRenderer` and the CPU builtins in `effect::builtin`. **Send but not
-  Sync** — must be wrapped in `Mutex`, not `RwLock`.
-- `effect::FrameInput` — per-frame data struct passed to every render tick.
-- `effect::EffectRenderOutput` — bridges CPU `Canvas` and GPU
-  `ImportedEffectFrame` outputs.
-- `effect::EffectRegistry` — catalog of all known effects.
-- `effect::EffectPool` — manages active renderer instances per render zone.
-- `effect::ServoRenderer` — HTML/Canvas renderer via Servo (feature-gated, see
-  below).
-
-**Event bus**
-
-- `bus::HypercolorBus` — lock-free bus mixing broadcast (256-capacity) and
-  watch channels. Carries `HypercolorEvent`, `FrameData`, `SpectrumData`,
-  `CanvasFrame`. Use broadcast for discrete events; use watch for high-frequency
-  data streams.
-- `bus::FilteredEventReceiver`, `EventFilter` — typed event subscription.
-
-**Spatial and input**
-
-- `spatial::SpatialEngine` — maps canvas pixels to LED positions via a
-  precomputed lookup table. Call `update_layout()` after topology changes.
-- `input::ManagedSource` — polymorphic input: audio (CPAL, PipeWire,
-  PulseAudio), screen capture (xdg-portal/PipeWire on Linux, ScreenCaptureKit on
-  macOS, Desktop Duplication on Windows), host keyboard and pointer (evdev,
-  CGEventTap, Raw Input), and sensors.
-
-**Scene, session, config**
-
-- `scene::SceneManager` — scene activation, priority, and transition management.
-- `session::SessionMonitor` — session and power policy gating, fed by the
-  platform session crates (logind and screensaver on Linux,
-  `WM_POWERBROADCAST` plus WTS on Windows, NSWorkspace plus IOKit on macOS).
-- `attachment::ComponentRegistry` — device-to-zone wiring profile management.
-- `config::ConfigManager` — TOML config loader with file-watcher hot-reload.
-- `blend_math` — public RGBA blending helpers used by the compositor.
-
-## Feature flags
-
-| Feature | What it gates |
+| Module | What it owns |
 |---|---|
-| `servo` | Servo HTML/Canvas renderer. Pulls in the top-level `servo` API, the unreexported `base` memory-report callback, `dpi`, `gleam`, `hypercolor-gpu-frame/servo-context`, and `hypercolor-windows-gpu-interop/servo-context` for windowless ANGLE readback. On Windows, uses the `no-wgl` Servo variant. |
-| `servo-gpu-import` | Extends `servo` with zero-copy GPU texture import on all three platforms: `hypercolor-linux-gpu-interop` (GL/Vulkan external memory), `hypercolor-macos-gpu-interop` (IOSurface/Metal), `hypercolor-windows-gpu-interop` (D3D11/Vulkan). Also pulls in `wgpu`. |
-| `media-lottie` | Lottie playback in the media-player renderer, via `rlottie`. |
-| `media-video` | GStreamer video playback in the media-player renderer. |
-| `default` | Empty — all features are opt-in. |
+| `effect` | The `EffectRenderer` trait, the factory, the renderer pool, the catalog, the built-in effects, Servo, and media playback |
+| `spatial` | `SpatialEngine`: where each LED falls on the canvas, and sampling it |
+| `scene` | `SceneManager`: the rig's zones, scenes, layers and their scope, priorities, transitions |
+| `input` | Audio, screen, keyboard, pointer, media, network, and sensor sources behind `ManagedSource`, and the graph that publishes their latest values |
+| `device` | `BackendManager`, per-device output queues, discovery, and the connection state machine |
+| `bus` | `HypercolorBus`: broadcast events and latest-value streams |
+| `engine` | `RenderLoop` and `FpsController`: frame timing and adaptive FPS |
+| `config` | `ConfigManager`: the TOML config, its migrations, and where files live |
+| `session` | `SessionMonitor` and the policy for lock, sleep, and shutdown |
+| `attachment` | Components wired to generic controller channels |
+| `asset` | The user media library |
+| `portable_setup` | Content-addressed storage for backup archives |
 
-The remaining features (`macos-capture-fixtures`, `macos-native-fixtures`,
-`windows-capture-fixtures`, `spatial-workspace-test-hooks`,
-`persistence-test-hooks`, `allocation-contract-tests`) exist only for the test
-suites.
+`hypercolor-persistence` is re-exported as `persistence`. The public items of `effect` are
+re-exported at `effect::`, and most of its submodules are private.
 
-NVML GPU telemetry via `nvml-wrapper` is always-on (no feature flag); it
-gracefully degrades to no readings when an NVIDIA driver is not present. On
-Windows, `wmi` is a required transitive dep for ACPI thermal zone queries.
+Two contracts catch people out:
+
+- **`EffectRenderer` is `Send` but not `Sync`.** Give a renderer one owner, or a `Mutex`.
+  An `RwLock` will not compile.
+- **`SceneManager` is the only writer of a zone.** `Scene.zones` carries a joined copy of
+  each zone record; edits to the copy are overwritten.
+
+## Cargo Features
+
+Nothing is on by default. The daemon enables what it needs.
+
+| Feature | Description |
+|---|---|
+| `servo` | HTML effects, through an embedded Servo |
+| `servo-gpu-import` | Keeps finished HTML frames on the GPU, through the `*-gpu-interop` crates and `wgpu` |
+| `media-lottie` | Lottie animations in media layers |
+
+`allocation-contract-tests`, `persistence-test-hooks`, `spatial-workspace-test-hooks`,
+`windows-capture-fixtures`, `macos-native-fixtures`, and `macos-capture-fixtures` exist for
+tests.
+
+## Working on it
+
+```bash
+just test-crate hypercolor-core
+just alloc-contracts            # the paths that must not allocate per frame
+```
+
+[Renderer internals](../../docs/content/architecture/renderer-internals.md) covers `effect`,
+and [Event bus](../../docs/content/architecture/event-bus.md) covers `bus`.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source
-RGB lighting orchestration for Linux, Windows, and macOS. Licensed under
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source RGB
+lighting orchestration for Linux, Windows, and macOS. Licensed under
 Apache-2.0.

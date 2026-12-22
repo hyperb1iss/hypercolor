@@ -1,4 +1,5 @@
 use super::*;
+use crate::render_thread::sparkleflinger::DisplayFinalizeRequest;
 use crate::render_thread::sparkleflinger::gpu::display_finalize::DisplayFinalizeRoute;
 
 #[test]
@@ -105,6 +106,42 @@ fn gpu_display_finalize_yuv420_reads_back_luma_and_chroma_planes() {
     assert_eq!(frame.y_plane(), &[76, 76, 76, 76]);
     assert_eq!(frame.u_plane(), &[85]);
     assert_eq!(frame.v_plane(), &[255]);
+}
+
+#[test]
+fn gpu_yuv420_packs_partial_rows_and_overwrites_reused_planes() {
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    for width in [8, 9, 10, 11, 13, 16, 17] {
+        let height = 11;
+        let params = display_finalize_params(width, height, BlendMode::Replace);
+        let scene = ProducerFrame::Canvas(solid_canvas_with_size(
+            width,
+            height,
+            Rgba::new(0, 0, 0, 255),
+        ));
+        for (color, [y, u, v]) in [
+            (Rgba::new(255, 0, 0, 255), [76, 85, 255]),
+            (Rgba::new(0, 0, 255, 255), [29, 255, 107]),
+        ] {
+            let face = ProducerFrame::Canvas(solid_canvas_with_size(width, height, color));
+            let frame =
+                finalize_display_face_yuv420_blocking(&mut compositor, &scene, &face, params);
+            assert!(
+                frame.y_plane().iter().all(|&value| value == y),
+                "Y width {width}"
+            );
+            assert!(
+                frame.u_plane().iter().all(|&value| value == u),
+                "U width {width}"
+            );
+            assert!(
+                frame.v_plane().iter().all(|&value| value == v),
+                "V width {width}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -220,6 +257,59 @@ fn gpu_display_finalize_copies_imported_face_into_owned_source_texture() {
         }),
     );
     assert!(face_source.cached_upload.is_none());
+}
+
+#[test]
+fn display_formats_share_the_readback_ring_and_rebind_on_source_resize() {
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let scene = ProducerFrame::Canvas(solid_canvas_with_size(9, 7, Rgba::new(0, 0, 0, 255)));
+    let face = ProducerFrame::Canvas(solid_canvas_with_size(9, 7, Rgba::new(255, 0, 0, 255)));
+    let params = display_finalize_params(9, 7, BlendMode::Replace);
+    let bindings = |compositor: &GpuSparkleFlinger| {
+        compositor.display_finalize_surfaces[&params.cache_key]
+            .surfaces()
+            .expect("admitted")
+            .bindings
+            .as_ref()
+            .expect("cached bindings")
+            .clone()
+    };
+    let GpuDisplayFinalizeDispatch::Pending(first) = compositor
+        .begin_finalize_display_face(&scene, &face, params)
+        .expect("RGBA dispatch")
+    else {
+        panic!("expected RGBA readback");
+    };
+    let first_buffer = first.buffer.clone();
+    let first_group = bindings(&compositor);
+    compositor.discard_pending_display_finalization(first);
+    for _ in 1..DISPLAY_FINALIZE_READBACK_SLOT_COUNT {
+        let _ = finalize_display_face_blocking(&mut compositor, &scene, &face, params);
+    }
+    let GpuDisplayFinalizeDispatch::Pending(next) = compositor
+        .begin_finalize_display_face_yuv420(&scene, &face, params)
+        .expect("YUV dispatch")
+    else {
+        panic!("expected YUV readback");
+    };
+    assert_eq!(first_buffer, next.buffer);
+    assert_eq!(first_group, bindings(&compositor));
+    let GpuDisplayFinalizeFrame::Yuv420(frame) = compositor
+        .finish_pending_display_finalization_blocking(next)
+        .expect("YUV readback")
+        .expect("completed frame")
+    else {
+        panic!("expected YUV planes");
+    };
+    assert_eq!(frame.y_plane(), &[76; 63]);
+    assert_eq!(frame.u_plane(), &[85; 20]);
+    assert_eq!(frame.v_plane(), &[255; 20]);
+    let blue = ProducerFrame::Canvas(solid_canvas_with_size(4, 4, Rgba::new(0, 0, 255, 255)));
+    let frame = finalize_display_face_blocking(&mut compositor, &scene, &blue, params);
+    assert_ne!(first_group, bindings(&compositor));
+    assert_eq!(&frame.rgba_bytes()[..4], &[0, 0, 255, 255]);
 }
 
 #[test]
@@ -414,6 +504,7 @@ fn display_source_textures_that_fail_to_allocate_are_rebuilt_on_retry() {
         .get(&params.cache_key)
         .and_then(DisplayFinalizeRoute::surfaces)
         .expect("the route's surfaces were allocated by the first finalization");
+    assert!(surfaces.bindings.is_none());
     assert!(
         surfaces.face_source.is_none(),
         "the failed source texture must not be kept"
@@ -871,4 +962,147 @@ fn a_faced_screen_reads_the_backdrop_a_faceless_screen_uploaded() {
     assert_eq!(shown.rgba_bytes(), expected.rgba_bytes());
     assert_eq!(backdrop_uploads_of(&compositor, faceless), 1);
     assert_eq!(backdrop_uploads_of(&compositor, faced), 0);
+}
+
+fn finish_panel(
+    compositor: &mut GpuSparkleFlinger,
+    dispatch: anyhow::Result<GpuDisplayFinalizeDispatch>,
+) -> Vec<u8> {
+    let GpuDisplayFinalizeDispatch::Pending(pending) = dispatch.expect("panel should dispatch")
+    else {
+        panic!("the panel should have a readback");
+    };
+    match compositor
+        .finish_pending_display_finalization_blocking(pending)
+        .expect("panel should resolve")
+        .expect("the submission should be complete")
+    {
+        GpuDisplayFinalizeFrame::Rgba(surface) => surface.rgba_bytes().to_vec(),
+        GpuDisplayFinalizeFrame::Yuv420(frame) => {
+            [frame.y_plane(), frame.u_plane(), frame.v_plane()].concat()
+        }
+    }
+}
+
+#[test]
+fn display_batch_matches_individual_rgb_and_yuv_routes_when_a_shared_upload_changes() {
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let routes = zone_screen_routes();
+    let first = zone_frame_pixels(7);
+    let second = zone_frame_pixels(103);
+    let Some([left, _, _]) = separately_uploaded_backdrops(&first, &routes) else {
+        return;
+    };
+    let Some([_, middle, right]) = separately_uploaded_backdrops(&second, &routes) else {
+        return;
+    };
+    let first = ProducerFrame::Surface(PublishedSurface::from_owned_canvas(first, 1, 0));
+    let second = ProducerFrame::Surface(PublishedSurface::from_owned_canvas(second, 2, 0));
+    // The first route could borrow the second route's previous upload, but
+    // the queue will overwrite that texture before either command runs.
+    finalized_backdrop_bytes(&mut compositor, &first, routes[1]);
+    let requests = routes
+        .iter()
+        .zip([&first, &second, &second])
+        .map(|(&params, scene)| DisplayFinalizeRequest {
+            scene,
+            face: None,
+            params,
+        });
+    let before = super::super::thread_submissions();
+    let results = compositor.begin_display_finalizations(requests);
+    assert_eq!(super::super::thread_submissions() - before, 1);
+    assert_eq!(backdrop_uploads(&compositor, &routes), [1, 2, 0]);
+    compositor.wait_for_gpu_idle();
+    let panels: Vec<_> = results
+        .into_iter()
+        .map(|result| finish_panel(&mut compositor, result))
+        .collect();
+    assert_eq!(panels, [left, middle, right]);
+    assert_eq!(compositor.display_finalize_readback_slots_in_use(), 0);
+}
+
+#[test]
+fn display_batch_keeps_uniforms_until_submit_including_overflow() {
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let scene = ProducerFrame::Surface(PublishedSurface::from_owned_canvas(
+        solid_canvas_with_size(2, 2, Rgba::new(255, 0, 0, 255)),
+        1,
+        0,
+    ));
+    let routes: Vec<_> = (1..=34_u8)
+        .map(|brightness| {
+            let mut params = display_finalize_params(2, 2, BlendMode::Replace);
+            params.brightness = f32::from(brightness) / 255.0;
+            params.opacity = 0.0;
+            DisplayFinalizeRequest {
+                scene: &scene,
+                face: None,
+                params,
+            }
+        })
+        .collect();
+    let before = super::super::thread_submissions();
+    let results = compositor.begin_display_finalizations(routes.iter().copied());
+    assert_eq!(super::super::thread_submissions() - before, 1);
+    assert!(
+        compositor
+            .pipeline
+            .display_finalize_params
+            .fallback_write_count
+            >= 2
+    );
+    compositor.wait_for_gpu_idle();
+    assert_eq!(results.len(), routes.len());
+    for (result, brightness) in results.into_iter().zip(1..=34_u8) {
+        assert_eq!(
+            &finish_panel(&mut compositor, result)[..4],
+            &[brightness, 0, 0, 255]
+        );
+    }
+    assert_eq!(compositor.display_finalize_readback_slots_in_use(), 0);
+}
+
+#[test]
+fn display_batch_abandons_only_the_route_that_failed_admission() {
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let scene = ProducerFrame::Canvas(solid_canvas_with_size(2, 2, Rgba::new(0, 0, 0, 255)));
+    let red = ProducerFrame::Canvas(solid_canvas_with_size(2, 2, Rgba::new(255, 0, 0, 255)));
+    let blue = ProducerFrame::Canvas(solid_canvas_with_size(2, 2, Rgba::new(0, 0, 255, 255)));
+    let large = ProducerFrame::Canvas(solid_canvas_with_size(4, 4, Rgba::new(0, 255, 0, 255)));
+    let routes = [(); 3].map(|()| display_finalize_params(2, 2, BlendMode::Replace));
+    for route in routes {
+        finalize_display_face_blocking(&mut compositor, &scene, &red, route);
+    }
+
+    super::super::fail_next_scoped_gpu_allocation_for_test();
+    let before = super::super::thread_submissions();
+    let mut results = compositor
+        .begin_display_finalizations(routes.iter().zip([&blue, &large, &red]).map(
+            |(&params, face)| DisplayFinalizeRequest {
+                scene: &scene,
+                face: Some(face),
+                params,
+            },
+        ))
+        .into_iter();
+    assert_eq!(super::super::thread_submissions() - before, 1);
+    assert_eq!(compositor.display_finalize_readback_slots_in_use(), 2);
+    compositor.wait_for_gpu_idle();
+    assert_eq!(
+        &finish_panel(&mut compositor, results.next().expect("first route"))[..4],
+        &[0, 0, 255, 255]
+    );
+    assert!(results.next().expect("second route").is_err());
+    assert_eq!(
+        &finish_panel(&mut compositor, results.next().expect("third route"))[..4],
+        &[255, 0, 0, 255]
+    );
+    assert_eq!(compositor.display_finalize_readback_slots_in_use(), 0);
 }

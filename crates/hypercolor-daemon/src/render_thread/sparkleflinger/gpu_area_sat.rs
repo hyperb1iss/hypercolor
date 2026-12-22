@@ -6,6 +6,9 @@ use super::gpu_sampling::{GpuSampleSource, GpuSamplingPreparationFailure};
 use crate::startup::StartupProgress;
 
 const SAT_WORKGROUP_SIZE: u32 = 256;
+// Each vertical workgroup scans 16 adjacent columns, four rows per lane.
+const VERTICAL_COLUMNS: u32 = 16;
+const VERTICAL_ROWS: u32 = SAT_WORKGROUP_SIZE / VERTICAL_COLUMNS * 4;
 pub(super) const SAT_VALUE_BYTES: u64 = 24;
 const SAT_PARAM_BYTES: u64 = 16;
 const HIERARCHY_PARAM_BYTES: u64 = 16;
@@ -266,22 +269,24 @@ impl GpuAreaPipeline {
             &self.hierarchy_add,
             &resources.horizontal_sums,
         );
-        encode_pass(
-            encoder,
-            &self.timings,
-            "SparkleFlinger GPU area horizontal block add",
-            &self.horizontal_add,
-            &bind_group,
-            resources.horizontal_block_count,
-            resources.height,
-        );
+        if resources.horizontal_block_count > 1 {
+            encode_pass(
+                encoder,
+                &self.timings,
+                "SparkleFlinger GPU area horizontal block add",
+                &self.horizontal_add,
+                &bind_group,
+                resources.horizontal_block_count - 1,
+                resources.height,
+            );
+        }
         encode_pass(
             encoder,
             &self.timings,
             "SparkleFlinger GPU area vertical tile scan",
             &self.vertical_tiles,
             &bind_group,
-            resources.width,
+            resources.width.div_ceil(VERTICAL_COLUMNS),
             resources.vertical_block_count,
         );
         encode_hierarchy(
@@ -291,15 +296,17 @@ impl GpuAreaPipeline {
             &self.hierarchy_add,
             &resources.vertical_sums,
         );
-        encode_pass(
-            encoder,
-            &self.timings,
-            "SparkleFlinger GPU area vertical block add",
-            &self.vertical_add,
-            &bind_group,
-            resources.width,
-            resources.vertical_block_count,
-        );
+        if resources.vertical_block_count > 1 {
+            encode_pass(
+                encoder,
+                &self.timings,
+                "SparkleFlinger GPU area vertical block add",
+                &self.vertical_add,
+                &bind_group,
+                resources.width.div_ceil(VERTICAL_COLUMNS),
+                resources.vertical_block_count - 1,
+            );
+        }
     }
 }
 
@@ -484,7 +491,7 @@ impl GpuAreaGeometry {
             "GPU area scan requires {SAT_WORKGROUP_SIZE} compute invocations per workgroup"
         );
         let horizontal_block_count = width.div_ceil(SAT_WORKGROUP_SIZE);
-        let vertical_block_count = height.div_ceil(SAT_WORKGROUP_SIZE);
+        let vertical_block_count = height.div_ceil(VERTICAL_ROWS);
         let max_dispatch = limits.max_compute_workgroups_per_dimension;
         anyhow::ensure!(
             width <= max_dispatch
@@ -572,16 +579,20 @@ impl GpuAreaHierarchyGeometry {
                 u32::try_from(next_entry_count).is_ok(),
                 "GPU area {name} hierarchy exceeds u32 shader indexing"
             );
-            let next_length = (length > 1).then(|| length.div_ceil(SAT_WORKGROUP_SIZE));
-            levels.push(GpuAreaHierarchyLevelGeometry {
-                offset: u32::try_from(entry_count).context("hierarchy offset exceeds u32")?,
-                next_offset: next_length.map_or(0, |_| {
-                    u32::try_from(next_entry_count).expect("checked hierarchy offset fits u32")
-                }),
-                length,
-                next_length: next_length.unwrap_or(0),
-                block_count,
-            });
+            // A single workgroup already produces the complete prefix.
+            // Only multi-block levels need a parent to propagate offsets.
+            let next_length = (block_count > 1).then_some(block_count);
+            if length > 1 {
+                levels.push(GpuAreaHierarchyLevelGeometry {
+                    offset: u32::try_from(entry_count).context("hierarchy offset exceeds u32")?,
+                    next_offset: next_length.map_or(0, |_| {
+                        u32::try_from(next_entry_count).expect("checked hierarchy offset fits u32")
+                    }),
+                    length,
+                    next_length: next_length.unwrap_or(0),
+                    block_count,
+                });
+            }
             entry_count = next_entry_count;
             let Some(next_length) = next_length else {
                 break;
@@ -740,7 +751,7 @@ fn encode_hierarchy(
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuAreaGeometry, SAT_VALUE_BYTES, SAT_WORKGROUP_SIZE};
+    use super::{GpuAreaGeometry, SAT_VALUE_BYTES, SAT_WORKGROUP_SIZE, VERTICAL_COLUMNS};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct GpuAreaWorkload {
@@ -768,22 +779,24 @@ mod tests {
                 scans + adds
             };
             let horizontal_main =
-                u64::from(geometry.horizontal_block_count) * u64::from(geometry.height);
-            let vertical_main =
-                u64::from(geometry.width) * u64::from(geometry.vertical_block_count);
-            let scheduled_workgroups = horizontal_main * 2
-                + vertical_main * 2
+                u64::from(geometry.horizontal_block_count * 2 - 1) * u64::from(geometry.height);
+            let vertical_main = u64::from(geometry.width.div_ceil(VERTICAL_COLUMNS))
+                * u64::from(geometry.vertical_block_count * 2 - 1);
+            let scheduled_workgroups = horizontal_main
+                + vertical_main
                 + hierarchy_workgroups(&geometry.horizontal_hierarchy)
                 + hierarchy_workgroups(&geometry.vertical_hierarchy);
             let hierarchy_passes = |hierarchy: &super::GpuAreaHierarchyGeometry| {
-                u64::try_from(hierarchy.levels.len() * 2 - 1)
+                u64::try_from((hierarchy.levels.len() * 2).saturating_sub(1))
                     .expect("hierarchy pass count fits u64")
             };
             Self {
                 resident_bytes: geometry.value_bytes
                     + geometry.horizontal_hierarchy.byte_len
                     + geometry.vertical_hierarchy.byte_len,
-                compute_passes: 4
+                compute_passes: 2
+                    + u64::from(geometry.horizontal_block_count > 1)
+                    + u64::from(geometry.vertical_block_count > 1)
                     + hierarchy_passes(&geometry.horizontal_hierarchy)
                     + hierarchy_passes(&geometry.vertical_hierarchy),
                 scheduled_workgroups,
@@ -837,7 +850,7 @@ mod tests {
             .expect("admitted geometry should not depend on an Area radius");
 
         assert_eq!(geometry.horizontal_block_count, 20);
-        assert_eq!(geometry.vertical_block_count, 9);
+        assert_eq!(geometry.vertical_block_count, 34);
         assert_eq!(geometry.value_bytes, 5120 * 2160 * SAT_VALUE_BYTES);
     }
 
@@ -848,13 +861,13 @@ mod tests {
 
         assert_eq!(geometry.horizontal_block_count, 257);
         let levels = &geometry.horizontal_hierarchy.levels;
-        assert_eq!(levels.len(), 3);
+        assert_eq!(levels.len(), 2);
         assert_eq!((levels[0].offset, levels[0].length), (0, 257));
         assert_eq!((levels[1].offset, levels[1].length), (257, 2));
-        assert_eq!((levels[2].offset, levels[2].length), (259, 1));
+        assert_eq!(levels[1].next_length, 0);
         assert_eq!(
             geometry.horizontal_hierarchy.byte_len,
-            260 * SAT_VALUE_BYTES
+            259 * SAT_VALUE_BYTES
         );
     }
 
@@ -867,11 +880,24 @@ mod tests {
     }
 
     #[test]
+    fn single_tile_axes_need_no_hierarchy_or_offset_pass() {
+        for (width, height, passes) in [(256, 64, 2), (257, 64, 4), (256, 65, 4), (257, 65, 6)] {
+            let geometry = GpuAreaGeometry::try_new(synthetic_limits(), width, height)
+                .expect("valid geometry");
+            assert_eq!(
+                GpuAreaWorkload::from_geometry(&geometry).compute_passes,
+                passes
+            );
+        }
+    }
+
+    #[test]
     fn exact_sat_workload_is_quantified_at_1080p_4k_and_8k() {
         let cases = [
-            (1920, 1080, 50_276_160, 45_480, 11_642_880),
-            (3840, 2160, 200_816_640, 151_920, 38_891_520),
-            (7680, 4320, 802_794_240, 556_320, 142_417_920),
+            (640, 480, 7_530_240, 4_120, 1_054_720),
+            (1_920, 1_080, 50_757_120, 23_160, 5_928_960),
+            (3_840, 2_160, 202_976_640, 84_720, 21_688_320),
+            (7_680, 4_320, 811_906_560, 331_680, 84_910_080),
         ];
         let mut previous = None;
         for (width, height, resident_bytes, workgroups, invocations) in cases {
@@ -880,7 +906,7 @@ mod tests {
             let workload = GpuAreaWorkload::from_geometry(&geometry);
             eprintln!("exact SAT {width}x{height}: {workload:?}");
             assert_eq!(workload.resident_bytes, resident_bytes);
-            assert_eq!(workload.compute_passes, 10);
+            assert_eq!(workload.compute_passes, 6);
             assert_eq!(workload.scheduled_workgroups, workgroups);
             assert_eq!(workload.scheduled_invocations, invocations);
             if let Some(previous) = previous {

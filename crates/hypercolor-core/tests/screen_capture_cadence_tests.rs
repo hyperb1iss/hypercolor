@@ -64,6 +64,19 @@ fn rational_pacer_supports_the_clock_resolution_boundary() {
 }
 
 #[test]
+fn subframe_wake_delays_do_not_move_the_capture_clock() {
+    let mut pacer = CaptureCadence::new(60).expect("valid cadence").pacer();
+    let initial = Instant::now();
+    let mut deadline = initial;
+    for _ in 0..60 {
+        deadline = pacer
+            .advance_deadline(deadline, deadline + Duration::from_micros(100))
+            .expect("next capture deadline");
+    }
+    assert_eq!(deadline.duration_since(initial), Duration::from_secs(1));
+}
+
+#[test]
 fn deadline_advancement_drops_lateness_without_drift() {
     let cadence = CaptureCadence::new(30).expect("30 FPS must be representable");
     let mut pacer = cadence.pacer();

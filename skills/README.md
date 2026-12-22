@@ -1,17 +1,42 @@
-# Hypercolor user skills
+# Hypercolor skills
 
-Skills in this directory are for people running Hypercolor, not for people developing
-it. They drive a live daemon through the REST API, the MCP tools, or the `hypercolor`
-CLI and never assume a source checkout. Codebase skills for contributors live in
-`.agents/skills/`, which also symlinks these so agents working in a checkout discover them.
-The release bundle carries this directory as `share/hypercolor/skills`.
+These skills teach an AI agent to run Hypercolor for someone who uses it. They work against a
+running daemon through the `hypercolor` CLI, the MCP tools, or the REST API, and never need the
+source code. Skills for people who work on Hypercolor itself live in `.agents/skills/`, which
+also links to these.
 
-| Skill | What it does |
+| Skill | Use it for |
 |---|---|
-| `hypercolor-control` | Inspects and drives a running daemon: effects, live controls, brightness, scenes and snapshots, installing built HTML effects. |
-| `effect-livecoding` | Writes and tunes an HTML effect against a live daemon: install, read script errors mapped to your own lines, capture the rendered canvas, patch controls, and hot swap new versions. Ships a starter page under `effect-livecoding/references/starter.html`. |
-| `rig-setup` | Turns a physical PC build into a spatial layout and scene: case research, device inventory, a coverage pass that settles who drives each device (native driver first, the OpenRGB bridge for the gap, a device-support form for lighting or displays neither supports), owner interview, generated bindings and layout, then a guided dial-in on the lit hardware. Ships reusable case specs under `rig-setup/references/cases/`, two example rigs (native and bridged) under `rig-setup/references/rigs/`, and three scripts: `gen_layout.py` (specs to layout and scene), `coverage.py` (who drives what, with a host-USB fallback for older daemons), and `request_support.py` (GitHub form URL with detected facts and existing-request lookup). |
+| [`hypercolor-control`](hypercolor-control/SKILL.md) | Everyday control: effects, colors, brightness, zones, scenes, screens, schedules, and finding out why something is dark, slow, or wrong. |
+| [`effect-livecoding`](effect-livecoding/SKILL.md) | Writing and fixing HTML effects on the live rig: install, read script errors, look at the rendered picture, tune, repeat. |
+| [`rig-setup`](rig-setup/SKILL.md) | Turning a PC build into a layout and a scene: the case, what is plugged in where, and a dial-in on the lit hardware. |
 
-Install into an agent host by pointing it at the skill directory, for example with the
-skills CLI (`npx skills add hyperb1iss/hypercolor --skill rig-setup`) or by copying the
-folder into the host's skills location.
+## Install
+
+The [skills CLI](https://github.com/vercel-labs/skills) puts them where your agent looks. Name
+the agents you use after `-a`:
+
+```bash
+npx skills add hyperb1iss/hypercolor \
+  --skill hypercolor-control effect-livecoding rig-setup \
+  -a claude-code -a codex -y
+```
+
+Add `-g` to install for every project instead of only this one. `npx skills update` fetches
+newer versions later. Name the skills as shown, because the repository also holds the
+contributor skills.
+
+You can also copy the folders yourself, whole, since each skill reads files next to its
+`SKILL.md`:
+
+| Agent | For every project | For one project |
+|---|---|---|
+| Claude Code | `~/.claude/skills/` | `.claude/skills/` |
+| Codex, Cursor, Gemini CLI, GitHub Copilot, OpenCode | `~/.agents/skills/` | `.agents/skills/` |
+
+The Linux release archive, the `.deb`, the Homebrew formula, and the Nix package carry this
+folder as `share/hypercolor/skills`, matching the version you run. The Windows installer, the
+macOS app, and the AUR package do not; use the skills CLI there.
+
+The [agent guide](https://hyperb1iss.github.io/hypercolor/agents/) covers the rest: connecting
+over MCP, permissions, and worked examples.

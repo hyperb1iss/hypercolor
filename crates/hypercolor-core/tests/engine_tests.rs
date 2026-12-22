@@ -2,7 +2,7 @@
 //! frame timing, and render loop state machine.
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hypercolor_core::engine::{
     FpsController, FpsTier, RenderLoop, RenderLoopState, TierTransitionConfig,
@@ -253,6 +253,29 @@ fn downshift_moves_one_tier_down() {
     // Transition resets counters
     assert_eq!(ctrl.consecutive_misses(), 0);
     assert_eq!(ctrl.frames_since_tier_change(), 0);
+}
+
+#[test]
+fn upshift_requires_the_next_deadline_to_fit_without_lowering_the_ceiling() {
+    let config = TierTransitionConfig {
+        upshift_sustain_secs: 0.0,
+        ewma_alpha: 1.0,
+        ..TierTransitionConfig::default()
+    };
+    for (tier, too_slow_ms, sustainable_ms) in [
+        (FpsTier::Minimal, 55, 49),
+        (FpsTier::Low, 34, 32),
+        (FpsTier::Medium, 23, 21),
+        (FpsTier::High, 16, 14),
+    ] {
+        let mut controller = FpsController::with_config(tier, config.clone());
+        controller.record_frame(Duration::from_millis(too_slow_ms));
+        assert!(!controller.should_upshift());
+        assert!(!controller.should_upshift());
+        controller.record_frame(Duration::from_millis(sustainable_ms));
+        assert!(!controller.should_upshift());
+        assert!(controller.should_upshift());
+    }
 }
 
 #[test]
@@ -705,6 +728,29 @@ fn render_loop_stats_snapshot() {
 fn render_loop_elapsed_is_zero_before_start() {
     let rl = RenderLoop::new(60);
     assert_eq!(rl.elapsed(), Duration::ZERO);
+}
+
+#[test]
+fn scheduled_playback_time_keeps_submillisecond_deadlines_and_freezes_on_hold() {
+    let mut rl = RenderLoop::new(60);
+    let before = Instant::now();
+    assert_eq!(rl.elapsed_at(before), Duration::ZERO);
+    rl.start();
+    assert_eq!(rl.elapsed_at(before), Duration::ZERO);
+    let tick = rl.target_interval();
+    let first = Instant::now();
+    assert_eq!(rl.elapsed_at(first + tick), rl.elapsed_at(first) + tick);
+
+    rl.park();
+    let held = rl.elapsed();
+    let after = Instant::now() + tick;
+    assert_eq!(rl.elapsed_at(after), held);
+    rl.pause();
+    rl.unpark();
+    assert_eq!(rl.elapsed_at(after), held);
+    rl.resume();
+    let resumed = Instant::now();
+    assert_eq!(rl.elapsed_at(resumed + tick), rl.elapsed_at(resumed) + tick);
 }
 
 #[test]

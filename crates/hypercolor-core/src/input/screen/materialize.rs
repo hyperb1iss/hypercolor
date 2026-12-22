@@ -202,72 +202,62 @@ fn materialize_surface_pixels(
     pixel_format: CapturePixelFormat,
     output: &mut [u8],
 ) -> Result<(), CpuSurfaceMaterializationError> {
-    match fill {
-        ScreenLetterboxFill::Transparent => {
-            for pixel in output.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
-                pixel.copy_from_slice(&[0, 0, 0, 0]);
-            }
-        }
-        ScreenLetterboxFill::Solid(color) => {
-            for pixel in output.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
-                pixel.copy_from_slice(&color);
-            }
-        }
-        ScreenLetterboxFill::EdgeExtend => {}
-    }
     let output_extent = geometry.output_extent();
-    for output_y in 0..output_extent.height() {
-        for output_x in 0..output_extent.width() {
-            let in_content = output_x >= layout.output_x
-                && output_y >= layout.output_y
-                && output_x < layout.output_x + layout.output_width
-                && output_y < layout.output_y + layout.output_height;
-            if !in_content && fill != ScreenLetterboxFill::EdgeExtend {
-                continue;
-            }
-            let content_x = output_x
-                .saturating_sub(layout.output_x)
-                .min(layout.output_width - 1);
-            let content_y = output_y
-                .saturating_sub(layout.output_y)
-                .min(layout.output_height - 1);
-            let source_x = layout.source_x
-                + u32::try_from(
-                    (u64::from(content_x) * u64::from(layout.source_width))
-                        / u64::from(layout.output_width),
-                )
-                .expect("scaled source x remains within u32");
-            let source_y = layout.source_y
-                + u32::try_from(
-                    (u64::from(content_y) * u64::from(layout.source_height))
-                        / u64::from(layout.output_height),
-                )
-                .expect("scaled source y remains within u32");
-            let source_offset = pixel_offset(physical_extent.width(), source_x, source_y)?;
-            let output_offset = pixel_offset(output_extent.width(), output_x, output_y)?;
-            let source = &physical_pixels[source_offset..source_offset + BYTES_PER_PIXEL];
-            output[output_offset..output_offset + BYTES_PER_PIXEL].copy_from_slice(source);
-        }
-    }
-    if pixel_format == CapturePixelFormat::Bgra8
-        && let ScreenLetterboxFill::Solid([red, green, blue, alpha]) = fill
+    // A padded or smoothed branch still often consumes the physical plane
+    // at its native size. Read that plane sequentially, especially when mapped.
+    if layout.covers_output(output_extent)
+        && physical_extent == output_extent
+        && layout.source_x == 0
+        && layout.source_y == 0
+        && layout.source_width == physical_extent.width()
+        && layout.source_height == physical_extent.height()
     {
-        for output_y in 0..output_extent.height() {
-            for output_x in 0..output_extent.width() {
-                if output_x >= layout.output_x
-                    && output_y >= layout.output_y
-                    && output_x < layout.output_x + layout.output_width
-                    && output_y < layout.output_y + layout.output_height
-                {
-                    continue;
-                }
-                let offset = pixel_offset(output_extent.width(), output_x, output_y)?;
-                output[offset..offset + BYTES_PER_PIXEL]
-                    .copy_from_slice(&[blue, green, red, alpha]);
+        output.copy_from_slice(physical_pixels);
+        return Ok(());
+    }
+
+    let input = physical_pixels.as_chunks::<BYTES_PER_PIXEL>().0;
+    let pixels = output.as_chunks_mut::<BYTES_PER_PIXEL>().0;
+    let source_width = surface_index(layout.source_width)?;
+    let content_width = surface_index(layout.output_width)?;
+    let source_stride = surface_index(physical_extent.width())?;
+    let output_stride = surface_index(output_extent.width())?;
+    let source_x = surface_index(layout.source_x)?;
+    let output_x = surface_index(layout.output_x)?;
+    for y in 0..layout.output_height {
+        let source_y = layout.source_y + scale_axis(y, layout.source_height, layout.output_height);
+        let start = surface_index(source_y)? * source_stride + source_x;
+        let row = &input[start..start + source_width];
+        let dst = surface_index(layout.output_y + y)? * output_stride + output_x;
+        let content = &mut pixels[dst..dst + content_width];
+        if source_width == content_width {
+            content.copy_from_slice(row);
+        } else {
+            for (x, pixel) in (0..layout.output_width).zip(content) {
+                *pixel =
+                    row[surface_index(scale_axis(x, layout.source_width, layout.output_width))?];
             }
         }
     }
-    Ok(())
+    restore_surface_fill(output_extent, layout, fill, pixel_format, output)
+}
+
+fn scale_axis(position: u32, source: u32, target: u32) -> u32 {
+    u32::try_from(u64::from(position) * u64::from(source) / u64::from(target))
+        .expect("scaled source coordinate remains within u32")
+}
+
+fn surface_index(value: u32) -> Result<usize, CpuSurfaceMaterializationError> {
+    usize::try_from(value).map_err(|_| CpuSurfaceMaterializationError::GeometryOverflow)
+}
+
+impl DynamicSurfaceLayout {
+    fn covers_output(self, extent: super::PixelExtent) -> bool {
+        self.output_x == 0
+            && self.output_y == 0
+            && self.output_width == extent.width()
+            && self.output_height == extent.height()
+    }
 }
 
 fn restore_surface_fill(
@@ -277,51 +267,45 @@ fn restore_surface_fill(
     pixel_format: CapturePixelFormat,
     output: &mut [u8],
 ) -> Result<(), CpuSurfaceMaterializationError> {
-    for output_y in 0..output_extent.height() {
-        for output_x in 0..output_extent.width() {
-            let in_content = output_x >= layout.output_x
-                && output_y >= layout.output_y
-                && output_x < layout.output_x + layout.output_width
-                && output_y < layout.output_y + layout.output_height;
-            if in_content {
-                continue;
-            }
-            let output_offset = pixel_offset(output_extent.width(), output_x, output_y)?;
-            let replacement = match fill {
-                ScreenLetterboxFill::Transparent => [0, 0, 0, 0],
-                ScreenLetterboxFill::Solid([red, green, blue, alpha]) => match pixel_format {
-                    CapturePixelFormat::Rgba8 => [red, green, blue, alpha],
-                    CapturePixelFormat::Bgra8 => [blue, green, red, alpha],
-                    CapturePixelFormat::Argb2101010
-                    | CapturePixelFormat::Rgba16Float
-                    | CapturePixelFormat::Yuv420VideoRange
-                    | CapturePixelFormat::Yuv420FullRange
-                    | CapturePixelFormat::Yuv44410BiPlanar => {
-                        unreachable!("native source formats cannot back reduced CPU surfaces")
-                    }
-                },
-                ScreenLetterboxFill::EdgeExtend => {
-                    let edge_x =
-                        output_x.clamp(layout.output_x, layout.output_x + layout.output_width - 1);
-                    let edge_y =
-                        output_y.clamp(layout.output_y, layout.output_y + layout.output_height - 1);
-                    let edge_offset = pixel_offset(output_extent.width(), edge_x, edge_y)?;
-                    output[edge_offset..edge_offset + BYTES_PER_PIXEL]
-                        .try_into()
-                        .expect("one encoded Surface pixel has four bytes")
-                }
-            };
-            output[output_offset..output_offset + BYTES_PER_PIXEL].copy_from_slice(&replacement);
+    if layout.covers_output(output_extent) {
+        return Ok(());
+    }
+    let solid = match fill {
+        ScreenLetterboxFill::Transparent => Some([0; 4]),
+        ScreenLetterboxFill::Solid([red, green, blue, alpha]) => {
+            let mut pixel = [0, 0, 0, alpha];
+            write_surface_rgb(&mut pixel, pixel_format, [red, green, blue]);
+            Some(pixel)
+        }
+        ScreenLetterboxFill::EdgeExtend => None,
+    };
+    let width = surface_index(output_extent.width())?;
+    let left = surface_index(layout.output_x)?;
+    let right = left + surface_index(layout.output_width)?;
+    let pixels = output.as_chunks_mut::<BYTES_PER_PIXEL>().0;
+    let (top, rows) = pixels.split_at_mut(surface_index(layout.output_y)? * width);
+    let (rows, bottom) = rows.split_at_mut(surface_index(layout.output_height)? * width);
+    // Extend the sides first so top and bottom rows include the correct corners.
+    if left > 0 || right < width {
+        for row in rows.chunks_exact_mut(width) {
+            let first = solid.unwrap_or(row[left]);
+            let last = solid.unwrap_or(row[right - 1]);
+            row[..left].fill(first);
+            row[right..].fill(last);
+        }
+    }
+    if let Some(color) = solid {
+        top.fill(color);
+        bottom.fill(color);
+    } else {
+        for row in top.chunks_exact_mut(width) {
+            row.copy_from_slice(&rows[..width]);
+        }
+        for row in bottom.chunks_exact_mut(width) {
+            row.copy_from_slice(&rows[rows.len() - width..]);
         }
     }
     Ok(())
-}
-
-fn pixel_offset(width: u32, x: u32, y: u32) -> Result<usize, CpuSurfaceMaterializationError> {
-    usize::try_from(u64::from(y) * u64::from(width) + u64::from(x))
-        .ok()
-        .and_then(|pixel| pixel.checked_mul(BYTES_PER_PIXEL))
-        .ok_or(CpuSurfaceMaterializationError::GeometryOverflow)
 }
 
 fn apply_surface_tuning(
@@ -358,7 +342,8 @@ fn apply_surface_tuning(
     }
 }
 
-fn read_surface_rgb(pixel: &[u8], pixel_format: CapturePixelFormat) -> [u8; 3] {
+#[inline]
+fn read_surface_rgb(pixel: &[u8; BYTES_PER_PIXEL], pixel_format: CapturePixelFormat) -> [u8; 3] {
     match pixel_format {
         CapturePixelFormat::Rgba8 => [pixel[0], pixel[1], pixel[2]],
         CapturePixelFormat::Bgra8 => [pixel[2], pixel[1], pixel[0]],
@@ -372,7 +357,12 @@ fn read_surface_rgb(pixel: &[u8], pixel_format: CapturePixelFormat) -> [u8; 3] {
     }
 }
 
-fn write_surface_rgb(pixel: &mut [u8], pixel_format: CapturePixelFormat, color: [u8; 3]) {
+#[inline]
+fn write_surface_rgb(
+    pixel: &mut [u8; BYTES_PER_PIXEL],
+    pixel_format: CapturePixelFormat,
+    color: [u8; 3],
+) {
     match pixel_format {
         CapturePixelFormat::Rgba8 => pixel[..3].copy_from_slice(&color),
         CapturePixelFormat::Bgra8 => {
@@ -639,13 +629,15 @@ impl PreparedCpuSurfaceMaterializer {
             }
         }
         apply_surface_tuning(self.tuning, self.transfer, self.pixel_format, output);
-        restore_surface_fill(
-            geometry.output_extent(),
-            dynamic_layout,
-            self.descriptor.processing_profile().letterbox_fill(),
-            self.pixel_format,
-            output,
-        )?;
+        if self.smoother.is_some() || !self.tuning.is_neutral() {
+            restore_surface_fill(
+                geometry.output_extent(),
+                dynamic_layout,
+                self.descriptor.processing_profile().letterbox_fill(),
+                self.pixel_format,
+                output,
+            )?;
+        }
         self.staged_capture_at = Some(captured_at);
         self.staged_bars = Some(bars);
         Ok(())

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hypercolor_types::asset::AssetId;
 use hypercolor_types::canvas::{BYTES_PER_PIXEL, Canvas, LinearRgba, Oklch, Rgba};
@@ -15,7 +16,7 @@ use super::common::{
     asset_control, builtin_effect_id, color_control, dropdown_control, slider_control,
 };
 use crate::asset::AssetLibrary;
-use crate::effect::media::MediaProducer;
+use crate::effect::media::{FrameTime, MediaProducer};
 use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
 
 pub struct MediaPlayerRenderer {
@@ -23,6 +24,11 @@ pub struct MediaPlayerRenderer {
     asset_library: Option<Arc<RwLock<AssetLibrary>>>,
     asset_dirty: bool,
     producer: Option<MediaProducer>,
+    /// Render deadline and effect-local elapsed time at the first tick.
+    deadline_anchor: Option<(Duration, Duration)>,
+    /// Whether the last frame drawn was the asset's and not the black that
+    /// stands in for it.
+    drew_asset: bool,
     playback: MediaPlayback,
     fit_mode: FitMode,
     brightness: f32,
@@ -42,6 +48,8 @@ impl MediaPlayerRenderer {
             asset_library: None,
             asset_dirty: false,
             producer: None,
+            deadline_anchor: None,
+            drew_asset: false,
             playback: MediaPlayback::default(),
             fit_mode: FitMode::Cover,
             brightness: 1.0,
@@ -57,7 +65,26 @@ impl MediaPlayerRenderer {
         }
         value.clone_into(&mut self.asset);
         self.producer = None;
+        self.drew_asset = false;
         self.asset_dirty = true;
+    }
+
+    /// A new effect owns only its first tick, even if the render loop has
+    /// been running for hours. Keep that origin through warm-up and skips.
+    fn playback_time(&mut self, input: &FrameInput<'_>) -> FrameTime {
+        let Some(now) = input.sources.media_time else {
+            self.deadline_anchor = None;
+            return FrameTime::Position(Duration::from_millis(time_secs_to_elapsed_ms(
+                input.time_secs,
+            )));
+        };
+        let (first, elapsed) = *self.deadline_anchor.get_or_insert_with(|| {
+            (
+                now,
+                Duration::try_from_secs_f64(input.time_secs).unwrap_or_default(),
+            )
+        });
+        FrameTime::Deadline(elapsed.saturating_add(now.saturating_sub(first)))
     }
 
     /// Resolve the untrusted `asset` control value as a content-addressed
@@ -83,14 +110,12 @@ impl MediaPlayerRenderer {
             return Ok(None);
         };
         let stream_url_policy = library.stream_url_policy().clone();
-        // Release the library lock before the potentially slow decode.
         drop(library);
-        Ok(MediaProducer::from_path_with_stream_policy(
+        Ok(Some(MediaProducer::open(
             &object_path,
             &record.mime_type,
             &stream_url_policy,
-        )
-        .ok())
+        )))
     }
 }
 
@@ -106,26 +131,33 @@ impl EffectRenderer for MediaPlayerRenderer {
     }
 
     fn render_into(&mut self, input: &FrameInput<'_>, canvas: &mut Canvas) -> anyhow::Result<()> {
+        let time = self.playback_time(input);
         prepare_target_canvas(canvas, input.canvas_width, input.canvas_height);
         if self.asset_dirty
             && let Ok(producer) = self.resolve_producer()
         {
             self.producer = producer;
+            self.drew_asset = false;
             self.asset_dirty = false;
         }
-        let Some(producer) = &self.producer else {
+        let Some(producer) = self
+            .producer
+            .as_ref()
+            .filter(|producer| producer.has_renderable_frame())
+        else {
             canvas.clear();
+            self.drew_asset = false;
             return Ok(());
         };
 
-        let rendered = producer.render_frame_with_fit(
+        *canvas = producer.render_at(
             &self.playback,
-            time_secs_to_elapsed_ms(input.time_secs),
+            time,
             input.canvas_width,
             input.canvas_height,
             self.fit_mode,
         );
-        *canvas = rendered;
+        self.drew_asset = true;
         apply_output_adjustments(
             canvas,
             self.brightness,
@@ -133,6 +165,11 @@ impl EffectRenderer for MediaPlayerRenderer {
             self.tint_strength,
             self.hue_shift,
         );
+        Ok(())
+    }
+
+    fn advance_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<()> {
+        self.playback_time(input);
         Ok(())
     }
 
@@ -187,11 +224,14 @@ impl EffectRenderer for MediaPlayerRenderer {
     }
 
     fn is_warming(&self) -> bool {
-        // Any other outcome of resolving the asset is final.
+        // Warming is about the frame that was drawn. An asset that finished
+        // decoding after a black frame went out has still shown nothing.
+        // One that cannot decode is final.
         self.asset_dirty
-            || self.producer.as_ref().is_some_and(|producer| {
-                !producer.has_renderable_frame() && producer.live_stream_error().is_none()
-            })
+            || self
+                .producer
+                .as_ref()
+                .is_some_and(|producer| !self.drew_asset && producer.error().is_none())
     }
 
     fn bind_asset_library(&mut self, library: Arc<RwLock<AssetLibrary>>) {
@@ -232,6 +272,10 @@ fn apply_output_adjustments(
     // Hue rotation runs in Oklch (two Oklab conversions per pixel), so the
     // common hue_shift == 0 path skips it entirely.
     let apply_hue = hue_shift.abs() > 1e-3;
+    // Avoid detaching a shared media frame when no adjustment applies.
+    if !apply_hue && brightness.to_bits() == 1.0_f32.to_bits() && tint_strength <= 0.0 {
+        return;
+    }
     let hue_degrees = hue_shift.to_degrees();
     for pixel in canvas
         .as_rgba_bytes_mut()

@@ -97,6 +97,26 @@ impl GpuSparkleFlinger {
                 projected_bind_groups: self.prepare_empty_projected_bind_groups(canvas_preparation),
             };
         }
+        // Direct faces are appended after all scene requirements. They
+        // can still use CPU output if the extra GPU resources do not fit.
+        let scene_len = requirements.partition_point(|item| !item.direct_face);
+        let prepare = |items: &[ProjectedZoneTextureRequirement]| {
+            self.prepare_projection(items, scene_width, scene_height, canvas_preparation)
+        };
+        let prepared = prepare(requirements);
+        if !prepared.is_admitted() && scene_len > 0 && scene_len < requirements.len() {
+            return prepare(&requirements[..scene_len]);
+        }
+        prepared
+    }
+
+    fn prepare_projection(
+        &self,
+        requirements: &[ProjectedZoneTextureRequirement],
+        scene_width: u32,
+        scene_height: u32,
+        canvas_preparation: Option<&GpuCanvasPreparation>,
+    ) -> GpuProjectedScenePreparation {
         #[cfg(test)]
         if self.fail_next_projected_scene_preparation.replace(false) {
             return self.projected_scene_resource_fallback(
@@ -226,7 +246,9 @@ impl GpuSparkleFlinger {
                 canvas_preparation,
             );
         };
-        let sources = requirements.iter().map(|requirement| {
+        let scene_sources = requirements.iter().take_while(|item| !item.direct_face);
+        let source_count = scene_sources.clone().count();
+        let sources = scene_sources.map(|requirement| {
             let snapshot = snapshots
                 .get(&requirement.key)
                 .and_then(Option::as_ref)
@@ -249,7 +271,7 @@ impl GpuSparkleFlinger {
                 scene_surface.generation,
                 &scene_surface.front.view,
                 &scene_surface.back.view,
-                requirements.len(),
+                source_count,
                 sources,
             ) {
                 Ok(prepared) => prepared,
@@ -324,8 +346,7 @@ impl GpuSparkleFlinger {
         };
         self.discard_pending_preview_map();
         self.clear_sampling_readback_latch();
-        drop(self.supersede_frame_in_flight("projected scene resources committed"));
-        self.discard_pending_uploads();
+        self.drop_frame_in_flight("projected scene resources committed");
         let mut installed_surfaces = std::mem::take(&mut self.compositor_surface_cache);
         let mut active_surface = self.surfaces.take();
         for (&extent, surface) in &mut compositor_surfaces {

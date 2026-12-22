@@ -110,14 +110,18 @@ impl GpuSparkleFlinger {
         let max_buffer_size = device.limits().max_buffer_size;
         let max_storage_buffer_binding_size = device.limits().max_storage_buffer_binding_size;
 
-        let timings = super::timing::GpuTimings::new(&device, &queue);
-        let pipeline = GpuCompositorPipeline::new(&device, progress, timings.clone());
+        let timings = render_device
+            .compositor_timings(std::env::var("HYPERCOLOR_GPU_TIMING").as_deref() == Ok("1"));
+        let pipeline = GpuCompositorPipeline::new(
+            &device,
+            progress,
+            timings.clone(),
+            render_device.supports_view_formats(),
+        );
         let spatial_sampler = GpuSpatialSampler::new(&device, progress, timings);
         let native_screen = startup_step(progress, "native screen bridge", || {
             super::native_screen::install(&device, &queue, probe.max_texture_dimension_2d)
         })?;
-
-        pipeline.timings.publish();
 
         Ok(Self {
             render_device,
@@ -165,8 +169,12 @@ impl GpuSparkleFlinger {
             preview_surface_allocation_count: 0,
             #[cfg(test)]
             defer_preview_resolve_once: false,
+            superseded_preview_lanes: super::super::ScenePreviewLanes::default(),
+            landed_scene_previews: super::super::ScenePreviewLanes::default(),
             #[cfg(test)]
             defer_preview_map_resolve_once: false,
+            #[cfg(test)]
+            withheld_preview_map_polls: (0, 0),
             #[cfg(test)]
             defer_display_finalize_resolve_once: false,
             #[cfg(test)]
