@@ -2300,6 +2300,7 @@ impl ScreenPublicationRequest {
         Ok(ResolvedScreenPublicationDescriptor {
             physical: ScreenPhysicalReductionDescriptor {
                 source_epoch: source.epoch.clone(),
+                source_slot: None,
                 source: source.config.clone(),
                 executor: execution.executor,
                 source_region: geometry.source_region,
@@ -2549,6 +2550,9 @@ impl ResolvedScreenGeometry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenPhysicalReductionDescriptor {
     source_epoch: CaptureEpoch,
+    // A replacement adapter can restart its local epoch at the same value.
+    // Only a plan resolved by the input manager has an owning source slot.
+    source_slot: Option<NonZeroU64>,
     source: ResolvedScreenSourceConfig,
     executor: ScreenPublicationExecutor,
     source_region: ScreenSubpixelRect,
@@ -2625,6 +2629,7 @@ impl ScreenPhysicalReductionDescriptor {
 impl Ord for ScreenPhysicalReductionDescriptor {
     fn cmp(&self, other: &Self) -> Ordering {
         capture_epoch_cmp(&self.source_epoch, &other.source_epoch)
+            .then_with(|| self.source_slot.cmp(&other.source_slot))
             .then_with(|| self.source.cmp(&other.source))
             .then_with(|| self.executor.cmp(&other.executor))
             .then_with(|| self.source_region.cmp(&other.source_region))
@@ -2889,6 +2894,11 @@ pub struct ResolvedScreenBranchDemand {
 }
 
 impl ResolvedScreenBranchDemand {
+    pub(in crate::input) fn with_source_slot(mut self, slot_id: u64) -> Self {
+        self.descriptor.physical.source_slot = NonZeroU64::new(slot_id);
+        self
+    }
+
     /// Stable consumer registration identity.
     #[must_use]
     pub const fn consumer_branch_id(&self) -> ScreenConsumerBranchId {
