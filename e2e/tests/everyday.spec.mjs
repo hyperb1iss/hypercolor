@@ -187,14 +187,17 @@ test("Favorites and phone Browse agree about paused assignments and the target",
     description: "A test effect", author: "Tests", category: "ambient",
     source: "native", runnable: true, tags: [], version: "1", audio_reactive: true,
   };
-  const zone = (id, name, role, enabled) => ({
-    id, name, role, enabled, brightness: 0.7, members: [], layout: { placements: [] },
+  const zone = (id, name, role, enabled, color) => ({
+    id, name, role, enabled, color, brightness: 0.7, members: [], layout: { placements: [] },
     layers: [{ ...layer(BASE, effect.name), source: { type: "effect", effect_id: effect.id } }],
   });
   const scene = {
     id: "33333333-3333-4333-8333-333333333333", name: "Room", kind: "named",
     is_default: false, revision: 8, run_epoch: "0b6f2b57-6e0c-4d7c-9a51-7c1d1f0e2a10",
-    zones: [zone(FIRST, "Desk", "primary", true), zone(SECOND, "Theater", "custom", false)],
+    zones: [
+      zone(FIRST, "Desk", "primary", true, "#80ffea"),
+      zone(SECOND, "Theater", "custom", false, "#ff6ac1"),
+    ],
   };
   let socket;
   await page.routeWebSocket(/\/api\/v1\/ws(?:\?|$)/, (route) => { socket = route; });
@@ -248,6 +251,12 @@ test("Favorites and phone Browse agree about paused assignments and the target",
     await expect(assignment).toBeVisible();
     // The active favorite pulses continuously. Hit its visible center as a finger would.
     const card = page.getByRole("button", { name: /Assigned to Desk, Theater/ });
+    if (path === "/effects") {
+      const dots = assignment.locator("xpath=preceding-sibling::*[1]/*");
+      await expect(dots).toHaveCount(2);
+      await expect(dots.nth(0)).toHaveCSS("background-color", "rgb(128, 255, 234)");
+      await expect(dots.nth(1)).toHaveCSS("background-color", "rgb(255, 106, 193)");
+    }
     const { x, y, width, height } = await card.boundingBox();
     await page.touchscreen.tap(x + width / 2, y + height / 2);
     await expect.poll(() => applies[index]).toBe(SECOND);

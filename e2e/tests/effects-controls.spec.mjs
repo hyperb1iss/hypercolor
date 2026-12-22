@@ -104,3 +104,17 @@ test("Effects zone snapshots preserve in-flight and queued edits", async ({ page
   expect(fixture.writes[1].body.values.lower.value).toBeCloseTo(0.42, 6);
   expect(fixture.unexpectedWrites).toEqual([]);
 });
+
+test("a slider's thumb stays clear of the label above it", async ({ page }) => {
+  const fixture = await openControls(page, { surface: "effects" });
+  const lower = fixture.control("lower");
+  await lower.scrollIntoViewIfNeeded();
+  const clearance = await lower.evaluate((track) => {
+    const words = document.createRange();
+    words.selectNodeContents(track.parentElement.querySelector("label"));
+    const { top, height } = track.getBoundingClientRect();
+    // The thumb is 14px, and grows by a fifth under the pointer.
+    return top + height / 2 - (14 * 1.2) / 2 - words.getBoundingClientRect().bottom;
+  });
+  expect(clearance).toBeGreaterThan(2);
+});

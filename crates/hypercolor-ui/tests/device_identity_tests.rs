@@ -170,6 +170,28 @@ fn the_summary_says_what_the_device_is() {
     );
     assert_eq!(kind_summary(&bulbs), "2 lights");
 
+    // A screen with lights of its own says "Screen" once, and a device of
+    // another kind that carries one says so.
+    let lit_screen = |name: &str| {
+        let panel = json!({ "type": "display", "width": 400, "height": 400, "circular": true });
+        device(
+            "e",
+            name,
+            json!({
+                "total_leds": 26,
+                "segments": [segment("ring", 26, Value::Null), segment("panel", 0, panel)],
+            }),
+        )
+    };
+    assert_eq!(
+        kind_summary(&lit_screen("TL LCD Fan")),
+        "Screen \u{b7} 26 LEDs"
+    );
+    assert_eq!(
+        kind_summary(&lit_screen("Fan Hub")),
+        "Hub \u{b7} 26 LEDs \u{b7} screen"
+    );
+
     let empty = device("e", "New", json!({ "total_leds": 0, "segments": [] }));
     assert_eq!(kind_summary(&empty), "No lights found yet");
 }

@@ -17,6 +17,9 @@ use leptos_icons::Icon;
 
 use crate::api::EffectSummary;
 use crate::color;
+use crate::components::scene_picker::model::MAX_DOTS;
+use crate::components::zone_now_playing::{AssignedZone, assigned_to};
+use crate::components::zone_tabs::ZoneDot;
 use crate::icons::*;
 use crate::media::{MediaUse, use_media_source};
 use crate::pages::effects::filters::Reaction;
@@ -36,7 +39,7 @@ pub fn EffectCard(
     #[prop(into)] is_favorite: Signal<bool>,
     /// Assigned zones and their pause states, in scene order.
     #[prop(optional, into)]
-    active_zone_names: Signal<Vec<String>>,
+    active_zones: Signal<Vec<AssignedZone>>,
     #[prop(into)] on_apply: Callback<String>,
     #[prop(into)] on_toggle_favorite: Callback<String>,
     /// Index for stagger animation (clamped to 12).
@@ -237,16 +240,26 @@ pub fn EffectCard(
 
                     // Assignment says nothing about connected devices.
                     {move || {
-                        let names = active_zone_names.get();
-                        (!names.is_empty()).then(|| {
-                            let label = format!("Assigned to {}", names.join(", "));
+                        let zones = active_zones.get();
+                        (!zones.is_empty()).then(|| {
+                            let label = assigned_to(&zones);
                             let title = label.clone();
                             view! {
                                 <div
                                     class="mt-1 flex min-w-0 items-baseline gap-1.5 text-caption text-white/90"
                                     title=title
                                 >
-                                    <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                                    // The scrim is dark in both themes, and
+                                    // so is the scope the dots resolve in.
+                                    <span class="flex shrink-0 gap-1" data-theme="dark">
+                                        {zones
+                                            .into_iter()
+                                            .take(MAX_DOTS)
+                                            .map(|zone| view! {
+                                                <ZoneDot color=Signal::stored(zone.color) />
+                                            })
+                                            .collect_view()}
+                                    </span>
                                     <span class="line-clamp-2 leading-tight">{label}</span>
                                 </div>
                             }

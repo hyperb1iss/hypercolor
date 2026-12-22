@@ -307,7 +307,7 @@ pub fn kind_summary(device: &DeviceSummary) -> String {
             facts.push(count(device.total_leds, "LED", "LEDs"));
         }
     }
-    if screen.is_some() {
+    if screen.is_some() && class != DeviceClass::Display {
         facts.push("screen".to_owned());
     }
     if facts.is_empty() {
