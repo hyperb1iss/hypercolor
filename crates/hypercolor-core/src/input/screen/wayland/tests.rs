@@ -180,8 +180,6 @@ fn pending_adoption_with_done(
             id,
             request,
             offer: format_offer(request),
-            callback_buffers: DoubleBuffer::try_with_capacity(4)
-                .expect("test callback storage allocates"),
             analysis,
             done,
             authority: Arc::new(AdoptionAuthority::default()),
@@ -230,7 +228,7 @@ fn capture_raw_with_transform(
         .and_then(|pixels| pixels.checked_mul(4))
         .expect("test plane length fits usize");
     let mut plane = state
-        .plane_pool
+        .plane_pool()
         .try_acquire(plane_len)
         .expect("test plane allocation succeeds");
     plane.resize(plane_len, fill);
@@ -241,7 +239,7 @@ fn capture_raw_with_transform(
             height,
             None,
             transform,
-            plane.freeze(),
+            super::rgba_storage(width, plane.freeze()),
             CaptureColorimetry::SRGB,
         )
         .expect("test frame is valid")
@@ -858,7 +856,7 @@ fn stale_frame_cannot_replace_the_resolved_exact_source() {
     settings.clear_expected_epoch();
 
     let mut plane = worker
-        .plane_pool
+        .plane_pool()
         .try_acquire(4)
         .expect("test plane allocation succeeds");
     plane.resize(4, 2);
@@ -869,7 +867,7 @@ fn stale_frame_cannot_replace_the_resolved_exact_source() {
             1,
             None,
             CaptureRotation::Identity,
-            plane.freeze(),
+            super::rgba_storage(1, plane.freeze()),
             CaptureColorimetry::SRGB,
         )
         .expect_err("capture without an active epoch is stale");
@@ -1498,7 +1496,7 @@ fn analysis_envelope_reports_pending_crop_and_transform() {
     .expect("test analysis extent allocates");
     let crop = PixelRect::new(1, 0, 2, 2).expect("test crop is valid");
     let mut plane = analysis
-        .plane_pool
+        .plane_pool()
         .try_acquire(64)
         .expect("test plane allocation succeeds");
     plane.resize(64, 0);
@@ -1509,7 +1507,7 @@ fn analysis_envelope_reports_pending_crop_and_transform() {
             4,
             Some(crop),
             CaptureRotation::Clockwise270,
-            plane.freeze(),
+            super::rgba_storage(4, plane.freeze()),
             CaptureColorimetry::unknown(),
         )
         .expect("raw frame accepts pending geometry metadata");
@@ -1522,12 +1520,42 @@ fn analysis_envelope_reports_pending_crop_and_transform() {
 }
 
 #[test]
+fn cadence_only_negotiation_reuses_the_admitted_callback_pool() {
+    let mut callback = WaylandCaptureUserData::new(
+        Arc::new(AnalysisExchange::default()),
+        Arc::new(CaptureCallbackMetrics::default()),
+    );
+    callback.admission_coordinator =
+        ScreenByteAdmissionCoordinator::new(ScreenAdmissionCapacity::new(32, 32));
+    let format = NegotiatedFormat {
+        width: 2,
+        height: 2,
+        format: PackedVideoFormat::Bgrx,
+    };
+    callback
+        .activate_negotiated_format(format)
+        .expect("admitted pool");
+    let original = Arc::clone(&callback.buffers.inner);
+    callback.fence_decoding();
+    let prepared = callback.prepare_planes(format).expect("pool still fits");
+    assert!(prepared.is_none());
+    assert!(!callback.decoding_enabled.load(Ordering::Acquire));
+    callback.install_prepared_format(format, prepared);
+    assert!(Arc::ptr_eq(&original, &callback.buffers.inner));
+    assert!(callback.decoding_enabled.load(Ordering::Acquire));
+    assert_eq!(
+        callback.admission_coordinator.snapshot().reserved_bytes(),
+        32
+    );
+}
+
+#[test]
 fn negotiated_format_change_rebuilds_callback_planes_outside_decode() {
     let exchange = Arc::new(AnalysisExchange::default());
     let metrics = Arc::new(CaptureCallbackMetrics::default());
     let mut callback = WaylandCaptureUserData::new(exchange, Arc::clone(&metrics));
     callback
-        .set_negotiated_format(NegotiatedFormat {
+        .activate_negotiated_format(NegotiatedFormat {
             width: 2,
             height: 2,
             format: PackedVideoFormat::Rgb,
@@ -1550,7 +1578,7 @@ fn negotiated_format_change_rebuilds_callback_planes_outside_decode() {
     assert_eq!(first.drop_reason(), None);
 
     callback
-        .set_negotiated_format(NegotiatedFormat {
+        .activate_negotiated_format(NegotiatedFormat {
             width: 4,
             height: 2,
             format: PackedVideoFormat::Rgba,
@@ -2046,7 +2074,7 @@ fn failed_format_negotiation_retains_last_good_metadata_and_planes() {
     let metrics = Arc::new(CaptureCallbackMetrics::default());
     let mut callback = WaylandCaptureUserData::new(exchange, metrics);
     callback
-        .set_negotiated_format(NegotiatedFormat {
+        .activate_negotiated_format(NegotiatedFormat {
             width: 2,
             height: 2,
             format: PackedVideoFormat::Rgba,
@@ -2069,7 +2097,7 @@ fn failed_format_negotiation_retains_last_good_metadata_and_planes() {
         .to_vec();
 
     assert!(matches!(
-        callback.set_negotiated_format(NegotiatedFormat {
+        callback.activate_negotiated_format(NegotiatedFormat {
             width: u32::MAX,
             height: u32::MAX,
             format: PackedVideoFormat::Rgba,
@@ -2131,6 +2159,30 @@ fn stopped_analysis_wait_wakes_and_discards_queued_pixels() {
 }
 
 #[test]
+fn delayed_analysis_resumes_on_the_capture_clock() {
+    let mut worker = WaylandAnalysisState::new(
+        settings(7),
+        source(7, PhysicalOrigin { x: 0, y: 0 }, extent(1, 1)),
+        CaptureConfig {
+            target_fps: 50,
+            ..CaptureConfig::default()
+        },
+        active_demand(),
+    )
+    .expect("analysis state");
+    let start = worker.next_analysis_at;
+    for (wake, expected) in [(14, 20), (54, 54), (60, 74), (80, 94)] {
+        worker
+            .advance_deadline(start + Duration::from_millis(wake))
+            .expect("advance worker clock");
+        assert_eq!(
+            worker.next_analysis_at,
+            start + Duration::from_millis(expected)
+        );
+    }
+}
+
+#[test]
 fn analysis_exchange_keeps_the_newest_eligible_frame() {
     let exchange = AnalysisExchange::default();
     let mut buffers = DoubleBuffer::try_with_capacity(4).expect("test callback planes allocate");
@@ -2148,7 +2200,7 @@ fn analysis_exchange_keeps_the_newest_eligible_frame() {
         );
     }
 
-    let Some(AnalysisEvent::Frame(latest)) = exchange.wait_for_event(
+    let Some(AnalysisEvent::Frame(super::CallbackFrame::Shared(latest))) = exchange.wait_for_event(
         Instant::now(),
         Instant::now() + Duration::from_secs(30),
         &AtomicBool::new(false),
@@ -2195,6 +2247,25 @@ fn analysis_exchange_prioritizes_exact_control_over_ready_pixels() {
             Instant::now() + Duration::from_secs(30),
             &AtomicBool::new(false)
         ),
+        Some(AnalysisEvent::Frame(_))
+    ));
+}
+
+#[test]
+fn full_rate_capture_cannot_starve_diagnostics_or_lose_pending_pixels() {
+    let exchange = AnalysisExchange::default();
+    let mut buffers = DoubleBuffer::try_with_capacity(4).expect("test callback planes");
+    let pixels = [5_u8; 4];
+    decode_chunk(&rgba_view(&pixels, 0, 4, 4, 1, 1), &mut buffers);
+    exchange.publish(buffers.take_completed().expect("decoded pixels"));
+    let now = Instant::now();
+    let cancel = AtomicBool::new(false);
+    assert!(matches!(
+        exchange.wait_for_event(now, now, &cancel),
+        Some(AnalysisEvent::Diagnostics)
+    ));
+    assert!(matches!(
+        exchange.wait_for_event(now, now + Duration::from_secs(1), &cancel),
         Some(AnalysisEvent::Frame(_))
     ));
 }
@@ -2334,6 +2405,76 @@ fn terminal_session_invalidation_clears_only_its_epoch() {
 }
 
 #[test]
+#[cfg(feature = "screen-gpu-import")]
+fn dma_buf_diagnostics_and_capture_preserve_the_frame_without_a_cpu_plane() {
+    use crate::input::screen::{
+        CapturePixelFormat, CaptureStorage, PlatformGpuApi, PlatformGpuSurface,
+    };
+
+    let settings = settings(1);
+    let mut analysis = WaylandAnalysisState::new(
+        Arc::clone(&settings),
+        source(1, PhysicalOrigin { x: 0, y: 0 }, extent(8, 4)),
+        CaptureConfig::default(),
+        active_demand(),
+    )
+    .expect("analysis worker");
+    drop(
+        analysis
+            .plane_pool()
+            .try_acquire(128)
+            .expect("old shared plane"),
+    );
+    assert_eq!(
+        settings.admission_coordinator.snapshot().reserved_bytes(),
+        128
+    );
+    let surface = PlatformGpuSurface::new(
+        PlatformGpuApi::Vulkan,
+        1,
+        extent(8, 4),
+        CapturePixelFormat::Bgra8,
+        Arc::new(()),
+    )
+    .expect("opaque test storage");
+    let captured_at = Instant::now();
+    let crop = PixelRect::new(2, 0, 4, 4).expect("valid crop");
+    let frame = super::CallbackFrame::Texture(super::gpu::CopiedFrame {
+        storage: CaptureStorage::Gpu(surface),
+        format: NegotiatedFormat {
+            width: 8,
+            height: 4,
+            format: PackedVideoFormat::Bgrx,
+        },
+        crop: Some(crop),
+        transform: CaptureRotation::Clockwise90,
+        captured_at,
+    });
+    let metrics = CaptureCallbackMetrics::default();
+    metrics.record_frame(&frame);
+    metrics.record(CopyStats::dropped(ChunkDropReason::ProducerTimeout));
+    let diagnostics = metrics.snapshot().diagnostics();
+    let payload = diagnostics.payload();
+    assert_eq!(payload["copied_frames"], 0);
+    assert_eq!(payload["copied_bytes"], 0);
+    assert_eq!(payload["dma_buf_frames"], 1);
+    assert_eq!(payload["drop_reasons"]["producer_timeout"], 1);
+    assert_eq!(payload["drop_reasons"]["buffer_unavailable"], 0);
+    let frame = analysis.analyze(frame).expect("captured texture");
+    assert_eq!(frame.metadata().captured_at, captured_at);
+    assert_eq!(frame.metadata().geometry.crop(), Some(crop));
+    assert_eq!(
+        frame.metadata().geometry.rotation(),
+        CaptureRotation::Clockwise90
+    );
+    assert!(matches!(frame.storage(), CaptureStorage::Gpu(_)));
+    assert_eq!(
+        settings.admission_coordinator.snapshot().reserved_bytes(),
+        0
+    );
+}
+
+#[test]
 fn callback_metrics_count_copy_and_drop_outcomes() {
     let metrics = CaptureCallbackMetrics::default();
     metrics.record(CopyStats {
@@ -2352,6 +2493,7 @@ fn callback_metrics_count_copy_and_drop_outcomes() {
             drop_reasons: std::array::from_fn(|index| {
                 u64::from(index == ChunkDropReason::TruncatedChunk.index())
             }),
+            ..super::CaptureCallbackMetricsSnapshot::default()
         }
     );
 }

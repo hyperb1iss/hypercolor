@@ -276,6 +276,11 @@ impl PreparedCpuReductionBatch {
             .map(|reduction| &reduction.descriptor)
     }
 
+    #[cfg(feature = "screen-gpu-import")]
+    pub(super) fn sampling(&self, index: usize) -> &PreparedCpuSamplingPlan {
+        &self.reductions[index].sampling
+    }
+
     pub(super) fn prepared_tone_map(&self, index: usize) -> Option<PreparedLedToneMap> {
         match self.reductions.get(index)?.color {
             ReductionColor::Managed(prepared) => Some(prepared),
