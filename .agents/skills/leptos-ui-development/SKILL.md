@@ -73,8 +73,8 @@ own subtree: `LayoutEditorContext`, `LayoutZoneDisplayContext`, and
 (`NavExtensionItems`, `SettingsExtensionSections`, `SidebarExtensionWidgets`,
 `UiChromeFlags`), which are empty in the standalone OSS app.
 
-There is no `ThemeContext` and no `PaletteContext`. Theme has no runtime
-toggle at all (see Design System below), and the command palette is local
+There is no `ThemeContext` and no `PaletteContext`. `src/theme.rs` owns the
+theme choice (see Design System below), and the command palette is local
 state inside `components/shell.rs`.
 
 ## Capability Gating
@@ -381,8 +381,9 @@ with a 4° deadband, and `.preview-glow` drifts between published values on
 the non-inherited `--ambient-hue-drift` property.
 
 **Theme**: stored in localStorage as `hc-theme` and applied by an inline
-`index.html` script _before first paint_ to prevent flash. There is no runtime
-toggle in Rust.
+`index.html` script _before first paint_ to prevent flash. Settings → Appearance
+changes it through `src/theme.rs`, which also follows the system while the
+choice is `system`.
 
 ## API Client Pattern
 

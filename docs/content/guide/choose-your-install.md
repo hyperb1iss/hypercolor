@@ -105,7 +105,7 @@ WLED, Nanoleaf, Govee) work out of the box. Native ASUS Aura motherboard and
 DRAM lighting uses the PawnIO hardware support installed above. MSI, Gigabyte,
 and other hardware without a native Hypercolor driver can use the separately
 installed [OpenRGB bridge](@/hardware/openrgb-fallback.md). If Hypercolor's
-PawnIO setup was skipped or failed, re-run it from Settings → Device Discovery
+PawnIO setup was skipped or failed, re-run it from Settings → Finding devices
 → Hardware Support.
 
 ---
@@ -201,7 +201,7 @@ when its cached check is older than a day, then checks daily while running.
 Failed checks retry after 15 minutes. An available release appears in a banner;
 release notes are available in Settings or on GitHub.
 
-Open **Settings → System → About → Updates** to check manually, turn automatic
+Open **Settings → About** to check manually, turn automatic
 checks off, or skip a release. Downloading opens the published asset for the
 machine running the daemon. Run the Windows installer or open the macOS DMG
 to complete a desktop upgrade. If you

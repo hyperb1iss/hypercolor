@@ -33,7 +33,7 @@ The UI has a one-click version of the same switch. When an interactive effect is
 
 ### Choose where interaction comes from
 
-Host capture and browser preview input are separate sources. Configure their routing in Settings under **Input Access**, or set it directly:
+Host capture and browser preview input are separate sources. Configure their routing in Settings under **Keyboard and mouse**, or set it directly:
 
 ```toml
 [input]

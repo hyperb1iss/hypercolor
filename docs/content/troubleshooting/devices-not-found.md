@@ -309,8 +309,8 @@ Windows, check two things:
   sets up. `hypercolor diagnose` reports the broker as `devices.smbus_broker`:
   it fails when the broker is installed but not running, says why it last
   stopped, and names the remedy. Start it with `Start-Service HypercolorSmBus`
-  in an elevated PowerShell, or re-run the setup from Settings → Device
-  Discovery → Windows SMBus Support → Install support. The broker logs every
+  in an elevated PowerShell, or re-run the setup from Settings → Finding
+  devices → Motherboard and memory lighting → Install. The broker logs every
   start and stop to `%ProgramData%\Hypercolor\logs\smbus-broker.log`, next to
   `hardware-support.log` from the last setup run, and the tray's Export
   Diagnostics bundle includes both.

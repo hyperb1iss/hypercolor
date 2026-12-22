@@ -140,7 +140,7 @@ installer. Choose "More info" and then "Run anyway" to continue.
 
 If hardware setup did not complete during install (the installer notes this in
 its details log), USB and network lighting still work. Re-run the SMBus setup
-later from Settings → Device Discovery → Hardware Support.
+later from Settings → Finding devices → Motherboard and memory lighting.
 
 ---
 
@@ -198,7 +198,7 @@ On all platforms, Hypercolor ships a unified desktop app (`hypercolor-app`) buil
 4. The tray icon appears, and the main window opens (or the app starts minimized if launched with `--minimized`).
 
 {% <callout type="warning"> %}
-**Upgrading with LAN access selected.** Earlier releases kept the app's own daemon on loopback even when **Settings → Network → Access Mode** said **LAN**, so that choice did nothing for it. Current releases honor it. If you picked **LAN** (`lan_trusted`) before upgrading, the first launch after the upgrade opens the daemon to your local network: any device the client scope admits can control it without an API key, and the daemon advertises itself over mDNS. The daemon log warns when this happens. To stay loopback-only, switch to **Local** before you upgrade, or switch afterward and restart the app. To keep LAN access behind a key, choose **Protected** and set `HYPERCOLOR_API_KEY`.
+**Upgrading with LAN access selected.** Earlier releases kept the app's own daemon on loopback even when **Settings → Network → Who can connect** said **Anyone on my network**, so that choice did nothing for it. Current releases honor it. If you picked it (`lan_trusted`) before upgrading, the first launch after the upgrade opens the daemon to your local network: any device the client scope admits can control it without an API key, and the daemon advertises itself over mDNS. The daemon log warns when this happens. To stay loopback-only, switch to **This computer only** before you upgrade, or switch afterward and restart the app. To keep LAN access behind a key, choose **My network, with an API key** and set `HYPERCOLOR_API_KEY`.
 {% </callout> %}
 
 Autostart is managed by the app's autostart plugin. On Linux it creates a `~/.config/autostart/` entry; on macOS it registers a LaunchAgent; on Windows it writes a Run key in the current user's registry. Toggle it from the tray menu or from within the app's Settings page.

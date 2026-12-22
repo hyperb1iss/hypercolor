@@ -89,31 +89,33 @@ file exists, and shows the **Welcome to Hypercolor** overlay before you reach th
 dashboard when it does not. The check is a Tauri command, so the wizard appears only
 inside the desktop app, never in a plain browser pointed at `:9420`.
 
-The wizard is a single centered card. It covers three orientation topics and one
-preference toggle.
+The wizard is a single centered card. It names the devices found so far, points at three
+things worth doing first, and holds one preference toggle. Two offers appear only when
+your hardware needs them.
 
-### Devices
+### What to do first
 
-> "Add network lights from the Devices page. mDNS picks most up automatically."
+- **Pick an effect.** The main button closes the wizard and opens the effects library.
+  Audio-reactive effects need a monitor source. See [Audio setup](@/guide/audio-setup.md).
+- **Match your desk.** Studio is where you place devices so colors move across them the way
+  they really sit.
+- **Make it react.** Effects can follow your music, your screen, or your typing. Turn each
+  one on in Settings.
 
 USB devices are discovered automatically once udev rules are installed. Network devices
 (WLED, Nanoleaf, Hue, Govee) are picked up via mDNS without configuration on most
 networks. If a device does not appear, see [Finding devices](@/guide/finding-devices.md).
 
-### Effects
+### Set up OpenRGB
 
-> "Pick a built-in look from Effects or wire one to an audio or capture source."
+This offer appears when Hypercolor sees hardware it cannot drive by itself but
+[OpenRGB](@/hardware/openrgb-fallback.md) can. Its button opens Settings → Finding devices.
 
-The effects library is waiting for you right after the wizard. Audio-reactive effects need
-a monitor source configured. See [Audio setup](@/guide/audio-setup.md).
-
-### Hardware support (Windows only)
-
-> "On Windows, Settings → Device Discovery can install motherboard SMBus access."
+### Light up your motherboard and memory (Windows only)
 
 USB-HID and network devices work on Windows without any extra step. Motherboard and DRAM
 RGB zones use the SMBus bus, which requires an additional kernel-level driver called
-**PawnIO**. The wizard surfaces a "Set up RGB hardware support" button when:
+**PawnIO**. The wizard offers to set it up when:
 
 - The host is Windows.
 - WMI reports a motherboard vendor whose lighting may need SMBus access.
@@ -123,11 +125,11 @@ RGB zones use the SMBus bus, which requires an additional kernel-level driver ca
 - The SMBus broker service (`HypercolorSmBus`) is not already running.
 
 If those conditions are not met (you are on Linux or macOS, your board is not
-RGB-capable, or PawnIO is already installed), the hardware support row does not appear.
+RGB-capable, or PawnIO is already installed), the offer does not appear.
 
-Clicking "Set up RGB hardware support" dismisses the wizard and navigates you to
-Settings → Device Discovery where an elevated installer flow handles PawnIO, the SMBus
-broker service (`HypercolorSmBus`), and five kernel modules
+**Set it up** closes the wizard and opens Settings → Finding devices. **Install**, under
+Motherboard and memory lighting, handles PawnIO, the SMBus broker service
+(`HypercolorSmBus`), and five kernel modules
 (`SmbusI801.bin`, `SmbusPIIX4.bin`, `SmbusNCT6793.bin`, `IntelMSR.bin`, `AMDFamily17.bin`).
 Installation requires a UAC elevation prompt (PowerShell running
 `install-windows-hardware-support.ps1`).
@@ -136,8 +138,8 @@ Installation requires a UAC elevation prompt (PowerShell running
 If another RGB tool is running (SignalRGB, Corsair iCUE, ASUS Armoury Crate, MSI Center,
 Gigabyte RGB Fusion, Razer Synapse, and others), it may already hold the SMBus or the HID
 device open.
-The wizard detects and lists conflicting services so you can close them before clicking
-"Install support." Two RGB managers fighting for the same bus produces unpredictable
+Settings → Finding devices warns about conflicting tools so you can close them before
+clicking **Install**. Two RGB managers fighting for the same bus produces unpredictable
 behavior.
 {% </callout> %}
 
@@ -149,12 +151,12 @@ registers or removes a system-level autostart entry (LaunchAgent on macOS, the T
 autostart plugin mechanism on Windows and Linux). When autostart fires, the app starts
 with `--minimized`, so it goes directly to the tray without opening the window.
 
-You can change this preference at any time in Settings → Session.
+You can change this preference at any time in Settings → Startup, sleep, and lock.
 
-### "Let's go"
+### Closing the wizard
 
-Clicking "Let's go" (or pressing Escape) applies the autostart choice and writes a marker
-file to disk. The overlay will not appear again on subsequent launches.
+**Pick an effect**, **Look around first**, and Escape all apply the autostart choice and
+write a marker file to disk. The overlay will not appear again on subsequent launches.
 
 The marker file lives at:
 
@@ -165,7 +167,7 @@ The marker file lives at:
 | macOS | `~/Library/Application Support/hypercolor/first-run-complete` |
 
 The file is empty; its presence is the entire state machine. Deleting it (or using
-"Show welcome again" in Developer settings) resets the wizard so it appears on the next
+the **Welcome screen** row in Settings → Developer) resets the wizard so it appears on the next
 launch.
 
 ---

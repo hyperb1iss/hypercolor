@@ -206,10 +206,11 @@ Glows and ambient tokens are covered in §4 and §9.
 
 Theme is a `data-theme` attribute on `<html>` (`dark` is the default and the
 unattributed fallback). The preference persists to `localStorage` under
-`hc-theme` and is restored by an inline script in `index.html` **before first
-paint**, so there is no flash. There is no runtime theme context and no toggle
-control: nothing in the Rust UI writes `hc-theme` or sets `data-theme`, so
-today light mode is reached only by setting that localStorage key by hand.
+`hc-theme` (`dark`, `light`, or `system`) and is restored by an inline script in
+`index.html` **before first paint**, so there is no flash. Settings → Appearance
+changes it live: `src/theme.rs` writes the key, sets `data-theme`, and follows
+the operating system while the choice is Match system. The choice belongs to
+the browser, not the daemon, so each device keeps its own.
 
 Dark is the primary, fully-featured mode. Light is a real, supported complement
 for daytime use, not an afterthought, but it is derived from the same system
@@ -405,8 +406,8 @@ treatment: a faint border-tinted ring plus a 1px inner highlight.
 `.edge-glow-accent` adds a colored bloom driven by `--glow-rgb` (§4.2).
 An empty `.preview-glow` decoration surrounds the live canvas with an
 ambient-reactive halo (§9).
-`.modal-glow`, `.dropdown-glow`, and `.swatch-glow` are the floating-element
-variants. These glows read as *energy*, not depth.
+`.modal-glow` and `.dropdown-glow` are the floating-element variants. These
+glows read as *energy*, not depth.
 
 ### 6.3 The One Shadow Exception
 
@@ -475,8 +476,9 @@ Reusable interaction classes, all tuned to feel like physical light:
 - `.btn-press`: brightens on hover, presses down to `scale(0.92)`.
 - `.chip-interactive`: scales up with a glow halo.
 - `.nav-item-hover`: inner glow, no translation.
-- `.player-btn`, `.toggle-track` with `.toggle-thumb`, and `.toolbar-action`:
-  scale plus glow.
+- `.player-btn`: scale plus glow.
+- `.toolbar-action`: a surface wash and brighter text, with no glow and no
+  growth, so a row of them stays quiet.
 
 ### 8.3 Continuous and Ambient
 
@@ -598,19 +600,32 @@ effect cards.
 
 ### 12.2 Sidebar
 
-Surface `--surface-raised`. Brand mark on top, nav items (icon plus label), a
-spacer, the ambient-tinted "Now Playing" block with transport controls, and a
-collapse toggle. Active nav item: a 3px left bar in `--accent` carrying its own
-accent glow, and the label lifts to `--text-primary`. There is no background
-wash on the active item. Inactive items sit at `--text-tertiary` and take a
-`--surface-hover` wash plus a 24px inner glow on hover, with no translation.
+Surface `--surface-raised`. Brand mark on top, a Search button that opens the
+command palette, nav items (icon plus label), a spacer, the ambient-tinted "Now
+Playing" block, and a collapse toggle. Active nav item: a 3px left bar in
+`--accent` carrying its own accent glow, and the label lifts to
+`--text-primary`. There is no background wash on the active item. Inactive items
+sit at `--text-tertiary` and take a `--surface-hover` wash plus a 24px inner glow
+on hover, with no translation.
+
+The sidebar is a 224px column or a 56px icon rail. A window narrower than 1120px
+starts on the rail and a wider one on the full column; a choice made in either
+band is remembered for that band only. The rail has no room for extension footer
+widgets, so it links to the `mobile_only` pages those widgets lead to.
+
+The player carries two levels, and each says what it moves: the selected zone's
+brightness beside its name, and "All zones" for the whole rig. Previous, next,
+and random live on the preview, where their result shows.
+
+In light mode the logo sits on `--gradient-brand-stage`, because the wordmark is
+drawn for dark.
 
 ### 12.3 Controls
 
 - **Slider.** The base `input[type="range"]` is a 5px `--border-subtle` track
   with a 14px `--accent` thumb and a `--glow-accent` bloom that brightens and
-  scales 1.15x on hover. `.slider-silk` is the refined variant: a 4px
-  translucent white track with a 14px white thumb whose glow reads
+  scales 1.15x on hover. `.slider-silk` is the refined variant: a 4px track
+  filled up to a 14px white thumb whose glow reads
   `--glow-rgb`, scaling 1.2x on hover and 0.95x on press. `.color-channel`
   overrides the base with a 10px transparent track and a white thumb.
 - **Value slider.** `ValueSlider` (`src/components/value_slider.rs`) is the one
@@ -623,8 +638,8 @@ wash on the active item. Inactive items sit at `--text-tertiary` and take a
   Values that come to rest are written once, after a short settle, so a held
   key costs one write. Build a new numeric control on it, not a bare range
   input.
-- **Toggle.** The track glows when on (`.toggle-track-on`); the thumb springs
-  across with a halo.
+- **Toggle.** The track fills with the accent when on (`.toggle-track-on`) and
+  the thumb springs across. Neither glows.
 - **Color picker.** A glowing swatch button expands into a floating
   `.color-picker-popover` (hex input, preview, quick-pick grid, RGB channels).
 - **Select.** `SilkSelect` (`src/components/silk_select.rs`) is the canonical

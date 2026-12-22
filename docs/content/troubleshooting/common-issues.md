@@ -198,7 +198,7 @@ detail in [Input capture](@/guide/input-capture.md).
 hardware-access step (PawnIO SMBus modules plus the `HypercolorSmBus` broker
 service) can fail without failing the install. USB and network lighting still
 work, but motherboard and DRAM SMBus lighting stays dark. Re-run the setup from
-Settings → Device Discovery → Hardware Support in the app, or run
+Settings → Finding devices → Motherboard and memory lighting in the app, or run
 `install-windows-hardware-support.ps1` (shipped in the `tools` folder of the
 install directory, and as `scripts/install-windows-hardware-support.ps1` in the
 repo) from an elevated PowerShell.
