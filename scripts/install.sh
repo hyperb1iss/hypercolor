@@ -252,11 +252,14 @@ install_user_files() {
   install -d "${UI_DIR}"
   cp -R "${ROOT_DIR}/crates/hypercolor-ui/dist/." "${UI_DIR}/"
 
-  # Bundled effects stay where they are installed; the daemon resolves them
-  # from the install tree rather than from a copy in the data directory.
+  # The daemon looks for bundled effects in share/hypercolor/effects/bundled
+  # beside its own bin directory. Effects you installed yourself live elsewhere.
   if [[ ! -d "${ROOT_DIR}/effects/hypercolor" ]]; then
-    warn "no built effects found at effects/hypercolor/; run 'just effects-build' first"
+    die "no built effects found at effects/hypercolor/; run 'just effects-build' first"
   fi
+  rm -rf "${EFFECTS_DIR}"
+  install -d "${EFFECTS_DIR}"
+  cp -R "${ROOT_DIR}/effects/hypercolor/." "${EFFECTS_DIR}/"
 
   render_desktop_entry "${APP_DIR}/hypercolor.desktop"
   install_icons
