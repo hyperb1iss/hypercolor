@@ -813,6 +813,14 @@ async fn abort_and_join_relays(handles: Vec<JoinHandle<()>>) {
     }
 }
 
+pub(super) fn screen_canvas_extent(config: CanvasConfig) -> ScreenExtentRequest {
+    ScreenExtentRequest::bounded(
+        NonZeroU32::new(config.width),
+        NonZeroU32::new(config.height),
+        ScreenUpscalePolicy::Never,
+    )
+}
+
 pub(super) struct WsInputDemandLeases {
     demands: InputPublicationDemandHandle,
     interaction_hz: u32,
@@ -914,14 +922,9 @@ impl WsInputDemandLeases {
                             error.to_string(),
                         )
                     })?;
-                let extent_request = ScreenExtentRequest::bounded(
-                    NonZeroU32::new(screen_canvas.width),
-                    NonZeroU32::new(screen_canvas.height),
-                    ScreenUpscalePolicy::Never,
-                );
                 branches.push(InputScreenBranchRequest::processed(
                     ScreenPublicationKind::Surface,
-                    extent_request,
+                    screen_canvas_extent(screen_canvas),
                     canvas_hz,
                 ));
                 requested_extent = Some(canvas_extent);

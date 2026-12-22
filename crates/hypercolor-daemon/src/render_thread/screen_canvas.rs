@@ -1,15 +1,195 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use hypercolor_core::bus::ScreenZonesFrame;
+use hypercolor_core::bus::{CanvasFrame, ScreenZonesFrame};
 use hypercolor_core::input::ScreenBranchPublication;
+use hypercolor_core::input::screen::ScreenBranchObserver;
 use hypercolor_core::input::screen::consumer::{
-    PixelExtent, PixelRect, ScreenBranchPayload, SectorGrid,
+    PixelExtent, PixelRect, ScreenBranchLease, ScreenBranchPayload, SectorGrid,
 };
+use hypercolor_core::input::screen::planner::{
+    InputPublicationDemandRevision, RegisteredScreenBranchDemand, ScreenExtentRequest,
+    ScreenPublicationHub,
+};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use super::RenderThreadState;
 use super::input_publication::InputPublicationDemandHandle;
 use super::pipeline_runtime::FrameInputs;
+use crate::preview_runtime::{PreviewRuntime, ScreenPreviewFrame, ScreenPreviewWatch};
+
+/// Matching viewers share one conversion and one latest frame. Keep the watch
+/// across demand revisions even when the planner assigns a new consumer ID.
+#[derive(Debug)]
+pub(super) struct ScreenCanvasRoute {
+    branch: RegisteredScreenBranchDemand,
+    frames: watch::Sender<Option<ScreenPreviewFrame>>,
+}
+
+impl ScreenCanvasRoute {
+    pub(super) fn register(
+        routes: &mut Vec<Self>,
+        previous: &[Self],
+        branch: &RegisteredScreenBranchDemand,
+    ) {
+        if let Some(route) = routes
+            .iter_mut()
+            .find(|r| r.branch.request() == branch.request())
+        {
+            if branch.requested_hz() > route.branch.requested_hz() {
+                route.branch = branch.clone();
+            }
+            return;
+        }
+        let frames = previous
+            .iter()
+            .find(|r| r.branch.request() == branch.request())
+            .map_or_else(|| watch::channel(None).0, |r| r.frames.clone());
+        routes.push(Self {
+            branch: branch.clone(),
+            frames,
+        });
+    }
+
+    pub(super) fn extent(&self) -> ScreenExtentRequest {
+        self.branch.request().extent()
+    }
+
+    pub(super) fn subscribe(&self) -> ScreenPreviewWatch {
+        self.frames.subscribe()
+    }
+
+    fn clear(&self) {
+        self.frames.send_if_modified(|frame| frame.take().is_some());
+    }
+}
+
+struct ScreenCanvasObserver {
+    observer: ScreenBranchObserver,
+    stamp: Option<(NonZeroU64, NonZeroU64)>,
+}
+
+/// Capture and rendering have independent clocks. Sampling a 60 Hz capture
+/// on 60 Hz render ticks can skip a surface whenever their phases cross.
+#[derive(Default)]
+struct ScreenCanvasPublisher {
+    revision: InputPublicationDemandRevision,
+    routes: Arc<[ScreenCanvasRoute]>,
+    observers: Vec<ScreenCanvasObserver>,
+}
+
+impl Drop for ScreenCanvasPublisher {
+    fn drop(&mut self) {
+        // The demand registry and its watches survive pump restarts.
+        for route in &*self.routes {
+            route.clear();
+        }
+    }
+}
+
+pub(super) async fn run_screen_previews(
+    hub: Arc<ScreenPublicationHub>,
+    demands: InputPublicationDemandHandle,
+    previews: Arc<PreviewRuntime>,
+    cancel: CancellationToken,
+) {
+    let mut publisher = ScreenCanvasPublisher::default();
+    let mut revisions = demands.subscribe_revision();
+    while !cancel.is_cancelled() {
+        // Arm before reading so a frame completed during conversion wakes
+        // us immediately. The hub retains only the latest surface.
+        let changed = hub.publication_changed();
+        let (revision, routes) = demands.screen_previews();
+        let subscribed = !routes.is_empty();
+        publisher.publish(&hub, revision, routes, &previews);
+        tokio::select! {
+            () = cancel.cancelled() => break,
+            result = revisions.changed() => if result.is_err() { break },
+            () = changed, if subscribed => {}
+        }
+    }
+}
+
+impl ScreenCanvasPublisher {
+    fn publish(
+        &mut self,
+        hub: &ScreenPublicationHub,
+        revision: InputPublicationDemandRevision,
+        routes: Arc<[ScreenCanvasRoute]>,
+        previews: &PreviewRuntime,
+    ) {
+        // Keep reading the committed plan while the pump prepares a resize.
+        // An unrelated registration must not clear a viewer's current frame.
+        if !Arc::ptr_eq(&self.routes, &routes)
+            && (routes.is_empty() || hub.demand_revision() == revision)
+        {
+            self.observers = routes
+                .iter()
+                .map(|route| {
+                    let previous = self
+                        .routes
+                        .iter()
+                        .zip(&self.observers)
+                        .find(|(old, _)| old.frames.same_channel(&route.frames))
+                        .map(|(_, observer)| observer);
+                    ScreenCanvasObserver {
+                        observer: route.branch.observer(hub),
+                        stamp: previous.and_then(|o| o.stamp),
+                    }
+                })
+                .collect();
+            self.routes = routes;
+            self.revision = revision;
+        }
+        let mut batch = None;
+        for (route, active) in self.routes.iter().zip(&mut self.observers) {
+            let snapshot = active.observer.snapshot();
+            let Some(publication) = snapshot.lease().and_then(ScreenBranchLease::read) else {
+                // A replacement may be waiting for the next revision. An
+                // empty recovery plan already invalidates every old route.
+                let committed = hub.committed_state();
+                if committed.branch_count() == 0
+                    || committed.plan().demand_revision() == self.revision
+                {
+                    active.stamp = None;
+                    route.clear();
+                }
+                continue;
+            };
+            let stamp = (
+                publication.descriptor_identity(),
+                publication.branch_sequence(),
+            );
+            if active.stamp == Some(stamp) {
+                continue;
+            }
+            let fresh_until = publication.freshness_deadline();
+            if std::time::Instant::now() > fresh_until {
+                route.clear();
+                continue;
+            }
+            let Some(canvas) = publication.surface_canvas() else {
+                continue;
+            };
+            drop(publication);
+            if hub.generation() != snapshot.plan_generation()
+                || std::time::Instant::now() > fresh_until
+            {
+                continue;
+            }
+            // The worker enforces the descriptor's requested rate. Slower
+            // viewers sharing that descriptor are paced by their relay.
+            let (number, timestamp) = *batch.get_or_insert_with(|| previews.screen_branch_stamp());
+            previews.record_screen_preview();
+            route.frames.send_replace(Some(ScreenPreviewFrame {
+                canvas: CanvasFrame::from_owned_canvas(canvas, number, timestamp),
+                fresh_until: Some(fresh_until),
+            }));
+            active.stamp = Some(stamp);
+        }
+    }
+}
 
 /// Latest exact zones publication with the source geometry of its branch.
 #[derive(Clone, Debug)]

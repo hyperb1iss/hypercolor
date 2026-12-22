@@ -535,10 +535,11 @@ pub(crate) async fn execute_frame(
         state.preview_runtime.tracked_canvas_receiver_count(),
         state.preview_runtime.tracked_canvas_demand().max_fps,
     );
+    let (screen_receivers, screen_demand) = state.preview_runtime.shared_screen_canvas_demand();
     let screen_canvas_preview_due = frame_loop.publication_cadence.screen_canvas_preview_due(
         state.event_bus.screen_canvas_receiver_count(),
-        state.preview_runtime.screen_canvas_receiver_count(),
-        state.preview_runtime.screen_canvas_demand().max_fps,
+        screen_receivers,
+        screen_demand.max_fps,
     );
     if registry_changed {
         refresh_effect_scene_snapshot(

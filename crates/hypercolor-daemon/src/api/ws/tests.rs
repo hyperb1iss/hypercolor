@@ -11,7 +11,7 @@ use tokio::sync::{RwLock, watch};
 use tokio_util::sync::CancellationToken;
 
 use hypercolor_core::bus::{
-    CanvasFrame, EventTimestamp, HypercolorBus, PublicationClock, ZonePreviewFrame,
+    CanvasFrame, EventTimestamp, HypercolorBus, PreviewKind, PublicationClock, ZonePreviewFrame,
 };
 use hypercolor_core::effect::EffectRegistry;
 use hypercolor_core::input::screen::PixelExtent;
@@ -156,8 +156,9 @@ use super::relays::{
     build_device_metrics_message, build_metrics_message, preview_outbound_channel,
     preview_outbound_channel_with_limits, publish_preview_until_cancelled,
     publish_preview_while_subscribed, publish_subscriptions, relay_device_metrics,
-    relay_display_preview, relay_events, relay_frames, relay_metrics, relay_screen_zones,
-    relay_sensors, relay_spectrum, relay_zone_preview, sync_preview_receiver, try_enqueue_json,
+    relay_display_preview, relay_events, relay_frames, relay_metrics, relay_screen_canvas,
+    relay_screen_zones, relay_sensors, relay_spectrum, relay_zone_preview, sync_preview_receiver,
+    try_enqueue_json,
 };
 use super::session::{
     BrowserPreviewSession, WsInputDemandLeases, authorize_subscription_topics, build_hello_state,
@@ -2213,6 +2214,158 @@ async fn receive_direct_preview(receiver: &PreviewOutboundReceiver) -> Bytes {
         .next_message()
         .expect("direct preview encoding")
         .expect("direct preview message")
+}
+
+#[tokio::test(start_paused = true)]
+async fn screen_canvas_resizes_and_detaches_without_subscribing_to_the_scene() {
+    let bus = Arc::new(HypercolorBus::new());
+    let runtime = Arc::new(PreviewRuntime::new(Arc::clone(&bus)));
+    let demands = InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Preferred);
+    let mut leases = WsInputDemandLeases::new(
+        demands.clone(),
+        60,
+        PixelExtent::new(640, 480).expect("canvas"),
+        8,
+        6,
+    );
+    let (subscriptions_tx, subscriptions_rx) = watch::channel(SubscriptionState::default());
+    let (preview_tx, _preview_rx) = preview_outbound_channel();
+    let task = tokio::spawn(relay_screen_canvas(
+        Arc::clone(&runtime),
+        demands,
+        preview_tx,
+        subscriptions_rx,
+    ));
+    for width in [640, 320] {
+        let state = SubscriptionState::default()
+            .subscribed_unkeyed(
+                &["screen_canvas"],
+                serde_json::json!({"screen_canvas":{"width": width, "height": 0, "fps": 60}}),
+            )
+            .expect("valid subscription");
+        leases.synchronize(&state).expect("register branch");
+        publish_subscriptions(&subscriptions_tx, &state);
+        tokio::task::yield_now().await;
+        let demand = runtime.screen_canvas_demand();
+        assert_eq!(demand.subscribers, 1);
+        assert_eq!(demand.max_width, width);
+        assert_eq!(bus.screen_canvas_receiver_count(), 0);
+        assert_eq!(bus.output_demand().hold_count(), 0);
+        assert_eq!(runtime.screen_canvas_receiver_count(), 1);
+        assert_eq!(runtime.shared_screen_canvas_demand().0, 0);
+        assert_eq!(
+            runtime
+                .snapshot()
+                .preview(PreviewKind::ScreenCanvas)
+                .receivers,
+            1
+        );
+    }
+    // The demand transaction runs ahead of the subscription watch. A fast
+    // resubscribe can coalesce both changes into the same configuration.
+    let previous = subscriptions_tx.borrow().clone();
+    let unsubscribed = SubscriptionState::default();
+    leases
+        .synchronize(&unsubscribed)
+        .expect("retire exact route");
+    tokio::task::yield_now().await;
+    assert_eq!(runtime.screen_canvas_receiver_count(), 0);
+    assert_eq!(bus.output_demand().hold_count(), 0);
+    leases.synchronize(&previous).expect("reopen route");
+    publish_subscriptions(&subscriptions_tx, &previous);
+    tokio::task::yield_now().await;
+    assert_eq!(runtime.screen_canvas_receiver_count(), 1);
+    leases.synchronize(&unsubscribed).expect("detach");
+    publish_subscriptions(&subscriptions_tx, &unsubscribed);
+    tokio::task::yield_now().await;
+    assert_eq!(runtime.screen_canvas_receiver_count(), 0);
+    assert_eq!(bus.output_demand().hold_count(), 0);
+    drop(subscriptions_tx);
+    task.await.expect("relay exits on disconnect");
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_screen_watch_never_replays_expired_pixels_to_a_late_subscriber() {
+    use crate::preview_runtime::ScreenPreviewFrame;
+    use std::time::Instant;
+
+    let runtime = PreviewRuntime::new(Arc::new(HypercolorBus::new()));
+    let (frames, first) = watch::channel(None);
+    let subscribe = |rx| runtime.screen_preview_receiver(Some(rx), PreviewStreamDemand::default());
+    let mut slow = subscribe(first);
+    let frame = |number, deadline| {
+        Some(ScreenPreviewFrame {
+            canvas: CanvasFrame::from_owned_canvas(Canvas::new(4, 3), number, number),
+            fresh_until: Some(deadline),
+        })
+    };
+    let expired = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .expect("test clock has at least one millisecond of history");
+    frames.send_replace(frame(1, expired));
+    let mut late = subscribe(frames.subscribe());
+    assert!(
+        late.latest().is_none(),
+        "late subscriber must wait for a fresh capture"
+    );
+    assert!(
+        slow.latest().is_none(),
+        "a paced viewer can also outlive the deadline"
+    );
+    frames.send_replace(frame(2, Instant::now() + Duration::from_secs(5)));
+    for receiver in [&mut slow, &mut late] {
+        receiver
+            .changed()
+            .await
+            .expect("fresh capture wakes viewer");
+        assert_eq!(
+            receiver.latest().expect("fresh frame").canvas.frame_number,
+            2
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_screen_canvas_retains_shared_reduction_and_sends_latest() {
+    let bus = Arc::new(HypercolorBus::new());
+    let runtime = Arc::new(PreviewRuntime::new(Arc::clone(&bus)));
+    let demands = InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Required);
+    let state = SubscriptionState::default()
+        .subscribed_unkeyed(
+            &["screen_canvas"],
+            serde_json::json!({"screen_canvas":{"fps": 10, "format": "rgb"}}),
+        )
+        .expect("valid subscription");
+    let (subscriptions_tx, subscriptions_rx) = watch::channel(state);
+    let (preview_tx, preview_rx) = preview_outbound_channel();
+    let send = |n| {
+        let frame = CanvasFrame::from_owned_canvas(Canvas::new(4, 3), n, n);
+        bus.screen_canvas_lane().send_replace(frame);
+    };
+    send(1);
+    let task = tokio::spawn(relay_screen_canvas(
+        runtime,
+        demands,
+        preview_tx,
+        subscriptions_rx,
+    ));
+    let bytes = receive_direct_preview(&preview_rx).await;
+    let first = WirePreviewFrame::decode_bytes(&bytes).expect("first preview");
+    assert_eq!(first.channel, PreviewFrameChannel::ScreenCanvas);
+    assert_eq!(first.frame_number, 1);
+    send(2);
+    send(3);
+    tokio::time::advance(Duration::from_millis(90)).await;
+    assert!(preview_rx.try_recv().is_none());
+    let bytes = receive_direct_preview(&preview_rx).await;
+    assert_eq!(
+        WirePreviewFrame::decode_bytes(&bytes)
+            .expect("latest preview")
+            .frame_number,
+        3
+    );
+    drop(subscriptions_tx);
+    task.await.expect("relay exits on disconnect");
 }
 
 #[tokio::test(start_paused = true)]

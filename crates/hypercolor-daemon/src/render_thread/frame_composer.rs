@@ -686,6 +686,8 @@ impl ComposeContext<'_> {
     }
 
     fn preview_surface_request(&self) -> Option<PreviewSurfaceRequest> {
+        let (screen_receivers, screen_demand) =
+            self.state.preview_runtime.shared_screen_canvas_demand();
         preview_surface_request(PreviewSurfaceRequestContext {
             canvas_width: self.state.canvas_dims.width(),
             canvas_height: self.state.canvas_dims.height(),
@@ -705,8 +707,8 @@ impl ComposeContext<'_> {
             },
             screen_canvas: PreviewSurfaceDemandLane {
                 receivers: self.state.event_bus.screen_canvas_receiver_count(),
-                tracked_receivers: self.state.preview_runtime.screen_canvas_receiver_count(),
-                demand: self.state.preview_runtime.screen_canvas_demand(),
+                tracked_receivers: screen_receivers,
+                demand: screen_demand,
             },
         })
     }

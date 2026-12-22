@@ -315,7 +315,8 @@ pub(crate) fn publish_frame_updates(
         .preview_runtime
         .note_screen_canvas_frame(frame_number, timestamp_ms);
     if screen_canvas_receivers > 0 {
-        let tracked_screen_canvas_receivers = state.preview_runtime.screen_canvas_receiver_count();
+        let (tracked_screen_canvas_receivers, demand) =
+            state.preview_runtime.shared_screen_canvas_demand();
         let publish_screen = {
             let current = state.event_bus.screen_canvas_lane().borrow();
             let changed = if let Some(surface) = screen_preview_surface.as_ref() {
@@ -327,7 +328,7 @@ pub(crate) fn publish_frame_updates(
                 && publication_cadence.screen_canvas_preview_due(
                     screen_canvas_receivers,
                     tracked_screen_canvas_receivers,
-                    state.preview_runtime.screen_canvas_demand().max_fps,
+                    demand.max_fps,
                 )
         };
         if publish_screen {
@@ -339,7 +340,7 @@ pub(crate) fn publish_frame_updates(
             publication_cadence.record_screen_canvas_publication(
                 screen_canvas_receivers,
                 tracked_screen_canvas_receivers,
-                state.preview_runtime.screen_canvas_demand().max_fps,
+                demand.max_fps,
             );
             state
                 .event_bus

@@ -1765,125 +1765,145 @@ pub(super) async fn relay_canvas(
 /// Relay raw screen-source canvas updates to the WebSocket client.
 pub(super) async fn relay_screen_canvas(
     preview_runtime: Arc<crate::preview_runtime::PreviewRuntime>,
+    demands: crate::render_thread::InputPublicationDemandHandle,
     preview_tx: PreviewOutboundSender,
     mut subscriptions: watch::Receiver<SubscriptionState>,
 ) {
-    let mut canvas_rx = None::<crate::preview_runtime::PreviewFrameReceiver>;
-    let mut active_canvas_config = None::<CanvasConfig>;
-    let mut receiver_initialized = false;
+    use hypercolor_core::input::screen::planner::ScreenNativeExecutionPolicy;
+
+    let mut active = None::<(CanvasConfig, crate::preview_runtime::ScreenPreviewReceiver)>;
     let mut last_sent_surface = None::<PreviewSurfaceIdentity>;
     let mut pending_send = false;
-    let mut active_fps = 15_u32;
-    let mut last_sent_at = preview_initial_last_sent();
+    let mut deadline = tokio::time::Instant::now();
+    let mut refresh = true;
 
     'relay: loop {
-        if active_canvas_config.is_none() {
-            active_canvas_config = {
-                let subs = subscriptions.borrow();
-                if subs.contains(TopicId::ScreenCanvas) {
-                    Some(subs.config_of::<CanvasConfig>(TopicId::ScreenCanvas, None))
-                } else {
-                    None
-                }
+        if refresh {
+            refresh = false;
+            let config = {
+                let subs = subscriptions.borrow_and_update();
+                subs.contains(TopicId::ScreenCanvas)
+                    .then(|| subs.config_of::<CanvasConfig>(TopicId::ScreenCanvas, None))
             };
+            if active.as_ref().map(|(config, _)| *config) != config {
+                active = config.and_then(|config| {
+                    let demand = preview_stream_demand(&config);
+                    let branch = match demands.native_execution_policy() {
+                        ScreenNativeExecutionPolicy::Preferred => {
+                            Some(demands.screen_preview_receiver(
+                                super::session::screen_canvas_extent(config),
+                            )?)
+                        }
+                        // Native-only sources share the renderer's completed reduction.
+                        ScreenNativeExecutionPolicy::Required => None,
+                    };
+                    let receiver = preview_runtime.screen_preview_receiver(branch, demand);
+                    Some((config, receiver))
+                });
+                last_sent_surface = None;
+                pending_send = active.is_some();
+                deadline = tokio::time::Instant::now();
+            }
         }
-        sync_preview_receiver(&mut canvas_rx, active_canvas_config.is_some(), || {
-            preview_runtime.screen_canvas_receiver()
-        });
-
-        let Some(canvas_config) = active_canvas_config.as_ref() else {
-            last_sent_surface = None;
-            receiver_initialized = false;
-            pending_send = false;
-            last_sent_at = preview_initial_last_sent();
+        let Some((canvas_config, receiver)) = active.as_mut() else {
             if subscriptions.changed().await.is_err() {
                 break;
             }
-            let _ = subscriptions.borrow_and_update();
-            active_canvas_config = None;
+            refresh = true;
             continue;
         };
-        let canvas_rx = canvas_rx
-            .as_mut()
-            .expect("screen preview receiver should exist while subscribed");
-        canvas_rx.update_demand(preview_stream_demand(canvas_config));
-
-        if canvas_config.fps != active_fps {
-            active_fps = canvas_config.fps.max(1);
-        }
-        if !receiver_initialized {
-            let _ = canvas_rx.borrow_and_update();
-            receiver_initialized = true;
-            pending_send = true;
-        }
 
         tokio::select! {
-            changed = canvas_rx.changed() => {
+            changed = receiver.changed() => {
                 if changed.is_err() {
-                    break;
+                    // A resize or unsubscribe retires the old route before
+                    // the new subscription snapshot reaches this task.
+                    active = None;
+                    refresh = true;
+                    continue;
                 }
-                let _ = canvas_rx.borrow_and_update();
                 pending_send = true;
             }
             changed = subscriptions.changed() => {
                 if changed.is_err() {
                     break;
                 }
-                let _ = subscriptions.borrow_and_update();
-                active_canvas_config = None;
+                refresh = true;
             }
-            () = tokio::time::sleep(preview_send_delay(last_sent_at, active_fps, Instant::now())), if pending_send => {
-                // See relay_canvas for why we clone out of the borrow before
-                // encoding — avoids blocking the render thread's watch writer.
-                let (canvas_snapshot, surface_identity) = {
-                    let latest_canvas = canvas_rx.borrow();
-                    let surface_identity = preview_surface_identity(&latest_canvas);
-                    if last_sent_surface == Some(surface_identity) {
-                        pending_send = false;
-                        continue;
-                    }
-                    (latest_canvas.clone(), surface_identity)
+            () = tokio::time::sleep_until(deadline), if pending_send => {
+                let Some(frame) = receiver.latest() else {
+                    last_sent_surface = None;
+                    pending_send = false;
+                    continue;
                 };
+                let surface_identity = preview_surface_identity(&frame.canvas);
+                if last_sent_surface == Some(surface_identity) {
+                    pending_send = false;
+                    continue;
+                }
 
                 let payload = try_encode_cached_canvas_binary_with_header_scaled(
-                    &canvas_snapshot,
+                    &frame.canvas,
                     canvas_config.format,
                     WS_SCREEN_CANVAS_HEADER,
                     canvas_config.width,
                     canvas_config.height,
                 );
 
-                let Some(payload) = payload else {
+                let Some(payload) = payload.filter(|_| frame.is_fresh()) else {
                     pending_send = false;
                     continue;
                 };
 
-                match publish_preview_while_subscribed(
+                let send = publish_preview_while_subscribed(
                     &preview_tx,
                     PreviewStreamId::Passive(PreviewFrameChannel::ScreenCanvas),
                     payload,
                     "screen_canvas",
                     &mut subscriptions,
-                ).await {
+                );
+                // A full connection can outlive the source's delivery window.
+                let outcome = if let Some(until) = frame.fresh_until {
+                    let Ok(result) = tokio::time::timeout_at(until.into(), send).await else {
+                        pending_send = false;
+                        continue;
+                    };
+                    result
+                } else {
+                    send.await
+                };
+                match outcome {
                     PreviewRelayPublish::Published => {}
                     PreviewRelayPublish::Rejected => {
-                        last_sent_at = Instant::now();
+                        deadline = next_screen_deadline(deadline, canvas_config.fps, tokio::time::Instant::now());
                         pending_send = false;
                         continue;
                     }
                     PreviewRelayPublish::SubscriptionChanged => {
-                        active_canvas_config = None;
+                        refresh = true;
                         continue 'relay;
                     }
                     PreviewRelayPublish::SubscriptionsClosed => break 'relay,
                 }
 
-                last_sent_at = Instant::now();
+                deadline = next_screen_deadline(deadline, canvas_config.fps, tokio::time::Instant::now());
                 last_sent_surface = Some(surface_identity);
                 pending_send = false;
             }
         }
     }
+}
+
+/// Keep the cadence anchored across timer jitter and encoding cost. After a
+/// missed interval resume from now so a slow viewer never accumulates work.
+fn next_screen_deadline(
+    deadline: tokio::time::Instant,
+    fps: u32,
+    now: tokio::time::Instant,
+) -> tokio::time::Instant {
+    let period = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
+    let next = deadline + period;
+    if next > now { next } else { now + period }
 }
 
 /// Relay ambilight zone-grid frames to a subscribed client.
@@ -3639,8 +3659,24 @@ mod tests {
 
     use super::{
         BACKPRESSURE_REPORT_INTERVAL, BackpressureAdvice, BackpressureReporter, Cadence,
-        preview_send_delay, preview_surface_identity,
+        next_screen_deadline, preview_send_delay, preview_surface_identity,
     };
+
+    #[test]
+    fn screen_deadlines_absorb_timer_jitter_and_skip_missed_intervals() {
+        let start = tokio::time::Instant::now();
+        let period = Duration::from_secs_f64(1.0 / 60.0);
+        let mut deadline = start;
+        for _ in 0..60 {
+            deadline = next_screen_deadline(deadline, 60, deadline + Duration::from_millis(1));
+        }
+        assert_eq!(deadline, start + 60 * period);
+        let stalled = deadline + Duration::from_millis(100);
+        assert_eq!(
+            next_screen_deadline(deadline, 60, stalled),
+            stalled + period
+        );
+    }
 
     #[test]
     fn preview_send_delay_is_zero_after_interval_elapses() {

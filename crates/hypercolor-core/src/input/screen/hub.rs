@@ -9,7 +9,7 @@ use std::time::Instant;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use hypercolor_types::canvas::{Canvas, PublishedSurface};
 use thiserror::Error;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use super::plan::{
     InputPublicationDemandRevision, ScreenCapturePlan, ScreenPlanError, ScreenPlanGeneration,
@@ -1876,6 +1876,7 @@ impl ScreenCommitActivation {
 pub struct ScreenPublicationHub {
     state: Arc<ArcSwap<ScreenCommittedState>>,
     plan_generation: watch::Sender<ScreenPlanGeneration>,
+    publications: Notify,
     pending_retired_bytes: Arc<AtomicU64>,
     next_invalidation_epoch: AtomicU64,
 }
@@ -1890,6 +1891,7 @@ impl ScreenPublicationHub {
                 Arc::clone(&pending_retired_bytes),
             ))),
             plan_generation,
+            publications: Notify::new(),
             pending_retired_bytes,
             next_invalidation_epoch: AtomicU64::new(1),
         }
@@ -1905,6 +1907,13 @@ impl ScreenPublicationHub {
     #[must_use]
     pub fn generation(&self) -> ScreenPlanGeneration {
         self.state.load().plan.generation()
+    }
+
+    /// Wake when a publication, invalidation or plan commit changes what a
+    /// reader can observe. Create this future *before* reading the branches,
+    /// then await it. Concurrent changes coalesce without retaining a slot.
+    pub fn publication_changed(&self) -> impl Future<Output = ()> + '_ {
+        self.publications.notified()
     }
 
     /// Observe one matching branch lease and its generation from the same
@@ -2146,10 +2155,13 @@ impl ScreenPublicationHub {
         mut prepared: PreparedScreenPublication,
     ) -> Result<ScreenLiveBranchReceipt, ScreenPublicationHubError> {
         let binding = prepared.binding.clone();
-        let _finalization = binding.lock_finalization();
+        let finalization = binding.lock_finalization();
         let state = self.state.load_full();
         preflight_publication(&state, &prepared)?;
-        Ok(commit_preflighted_publication(state, &mut prepared))
+        let receipt = commit_preflighted_publication(state, &mut prepared);
+        drop(finalization);
+        self.publications.notify_waiters();
+        Ok(receipt)
     }
 
     pub(crate) fn finalize_writable_publications(
@@ -2171,7 +2183,7 @@ impl ScreenPublicationHub {
         {
             return Err(ScreenPublicationHubError::PublicationBatchBindingMismatch);
         }
-        let _finalization = binding.lock_finalization();
+        let finalization = binding.lock_finalization();
         let state = self.state.load_full();
         for publication in prepared.iter() {
             preflight_publication(&state, publication)?;
@@ -2182,6 +2194,8 @@ impl ScreenPublicationHub {
                 publication,
             ));
         }
+        drop(finalization);
+        self.publications.notify_waiters();
         Ok(())
     }
 
@@ -2307,7 +2321,7 @@ impl ScreenPublicationHub {
         &self,
         binding: &ScreenWorkerBinding,
     ) -> Result<u64, ScreenPublicationHubError> {
-        let _finalization = binding.lock_finalization();
+        let finalization = binding.lock_finalization();
         let state = self.state.load_full();
         if !state.owns_runtime_binding(binding) {
             return Err(ScreenPublicationHubError::WorkerAuthorityStale {
@@ -2346,6 +2360,8 @@ impl ScreenPublicationHub {
             runtime.invalidation_epoch = epoch;
         }
         drop(guards);
+        drop(finalization);
+        self.publications.notify_waiters();
         Ok(epoch)
     }
 
@@ -2435,6 +2451,7 @@ impl ScreenPublicationHub {
             *current = plan_generation;
             true
         });
+        self.publications.notify_waiters();
         let ScreenCommitActivation {
             activation: _,
             barrier_bindings: _,
