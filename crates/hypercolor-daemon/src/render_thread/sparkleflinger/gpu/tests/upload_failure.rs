@@ -47,56 +47,7 @@ pub(super) fn read_current_output(compositor: &mut GpuSparkleFlinger) -> Vec<u8>
         .current_output_frame()
         .expect("flushing the output submission should succeed")
         .expect("a composed output should exist");
-    let row_bytes = frame.width * 4;
-    let padded_row_bytes = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = compositor.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("SparkleFlinger upload failure output readback"),
-        size: u64::from(padded_row_bytes) * u64::from(frame.height),
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut encoder = compositor
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    encoder.copy_texture_to_buffer(
-        frame.texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded_row_bytes),
-                rows_per_image: Some(frame.height),
-            },
-        },
-        wgpu::Extent3d {
-            width: frame.width,
-            height: frame.height,
-            depth_or_array_layers: 1,
-        },
-    );
-    compositor.queue.submit(Some(encoder.finish()));
-    let (sender, receiver) = mpsc::channel();
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
-        });
-    compositor.wait_for_gpu_idle();
-    receiver
-        .recv()
-        .expect("the output readback callback should run")
-        .expect("the output readback should map");
-    let mapped = buffer
-        .slice(..)
-        .get_mapped_range()
-        .expect("the output readback should be readable");
-    let pixels = mapped
-        .chunks_exact(padded_row_bytes as usize)
-        .flat_map(|row| row[..row_bytes as usize].iter().copied())
-        .collect();
-    drop(mapped);
-    buffer.unmap();
-    pixels
+    compositor.read_texture(&frame)
 }
 
 // Keep the previous output and cache keys intact, but force an allocation

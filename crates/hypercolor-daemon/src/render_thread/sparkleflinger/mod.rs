@@ -1422,6 +1422,16 @@ impl SparkleFlinger {
         }
     }
 
+    /// The RGBA bytes a compositor texture holds, read without taking one
+    /// of the sampler's readback slots. `None` on the CPU backend.
+    #[cfg(all(test, feature = "wgpu"))]
+    pub(crate) fn read_texture_for_test(&self, frame: &GpuTextureFrame) -> Option<Vec<u8>> {
+        match &self.backend {
+            SparkleFlingerBackend::Cpu(_) => None,
+            SparkleFlingerBackend::Gpu { gpu, .. } => Some(gpu.read_texture(frame)),
+        }
+    }
+
     /// Lose the GPU backend's device the way a driver device loss does.
     #[cfg(all(test, feature = "wgpu"))]
     pub(crate) fn lose_gpu_device_for_test(&self) {

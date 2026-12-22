@@ -201,18 +201,11 @@ impl SteppedPipeline {
         else {
             panic!("a GPU pipeline should hold a composed GPU output");
         };
-        let mut probe = point_zone("scene_center");
-        probe.size = NormalizedPosition::new(0.01, 0.01);
-        probe.sampling_mode = Some(SamplingMode::Nearest);
-        let mut layout = zone_layout(vec![probe]);
-        layout.canvas_width = output.width;
-        layout.canvas_height = output.height;
-        let probe = SpatialEngine::new(layout);
-        sparkleflinger
-            .sample_texture_zone_plan(&output, probe.sampling_plan().as_ref())
-            .expect("the scene probe should sample")
-            .expect("the scene probe should be admitted")[0]
-            .colors[0]
+        let pixels = sparkleflinger
+            .read_texture_for_test(&output)
+            .expect("a GPU pipeline should read its own texture");
+        let center = (output.height / 2 * output.width + output.width / 2) as usize * 4;
+        [pixels[center], pixels[center + 1], pixels[center + 2]]
     }
 
     async fn frame_where(
@@ -2613,6 +2606,45 @@ async fn failed_scene_switch_never_resumes_the_previous_scene() {
         [0, 0, 255],
         "the projection failure resumed the previous scene on the scene canvas"
     );
+}
+
+/// The scene canvas can be read while every LED readback is still in
+/// flight, which a slow GPU leaves behind after any few frames.
+#[tokio::test]
+async fn the_scene_canvas_reads_back_while_every_led_readback_is_in_flight() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut scene = make_scene("Overlapping Zones");
+    scene.transition.duration_ms = 0;
+    scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    let _scene_canvas = pipeline.state.preview_runtime.scene_canvas_receiver();
+    pipeline
+        .frame_where("the scene lit", |frame| {
+            zone_led(frame, "zone_red") == Some([255, 0, 0])
+        })
+        .await;
+
+    pipeline.withhold_readback_polls(MAX_WAIT_FRAMES);
+    let slots = pipeline
+        .runtime
+        .render
+        .sparkleflinger
+        .max_pending_zone_sampling();
+    for _ in 0..=slots {
+        let _ = pipeline.frame().await;
+    }
+    assert_eq!(pipeline.scene_output_center(), [0, 0, 255]);
 }
 
 /// A still scene asks the display compositor for each screen's backdrop
