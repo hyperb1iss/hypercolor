@@ -101,7 +101,8 @@ builds a face and puts it on a round and a wide simulator.
   the simulators.
 - **Documentation screenshots** live in `docs/static/img/ui/` and
   `docs/static/img/tui/`. Take them from a private daemon with invented device names,
-  never from someone's rig.
+  never from someone's rig. The root README shows its own 1440x900 PNG copies from
+  `docs/images/`, so retake those at the same time.
 
 An audio effect looks almost dead in silence. Capture it with music playing, and
 check `hypercolor diagnose --check input` first.
