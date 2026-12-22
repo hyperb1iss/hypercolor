@@ -1,15 +1,14 @@
 //! Shared media catalog grid (Spec 65 §7).
 //!
 //! One responsive grid of media cards, used by both the `/media` catalog
-//! page and the Add-layer picker's Media tab — so the two browsers cannot
+//! page and the Add-layer picker's Media tab, so the two browsers cannot
 //! drift. Callers own selection and empty-state handling; the grid only
 //! lays out the cards and reports clicks.
 //!
-//! Cards follow the Luminary card pattern (DESIGN-SYSTEM §12.1): a full-bleed
-//! hero (thumbnail for stills, a category-tinted gradient for video/lottie
-//! which the daemon does not thumbnail), a scrim for legibility, a category
-//! gradient on the top edge, and a kind dot + label. Selection is purple
-//! chrome (§4) — the per-kind color is identity, never the active state.
+//! The picture is the card: it fills the tile, with the name and one quiet
+//! line about it over a scrim. A kind's own color only marks that line and
+//! the tile a file without a picture falls back to; selection is purple
+//! like every other active state.
 
 use hypercolor_types::asset::AssetId;
 use leptos::prelude::*;
@@ -17,9 +16,16 @@ use leptos_icons::Icon;
 
 use crate::api;
 use crate::components::media_kind::{
-    format_bytes, kind_accent, kind_from_mime, kind_has_thumbnail, kind_icon, kind_label,
+    kind_accent, kind_from_mime, kind_has_thumbnail, kind_icon, media_summary,
 };
+use crate::components::media_poster::use_clip_poster;
+use crate::components::media_preview::asset_blob_route;
 use crate::media::{MediaUse, use_media_source};
+
+/// Column rule shared with the loading skeleton: as many cards as fit at a
+/// size a picture can be recognized at, and never fewer than two.
+pub const MEDIA_GRID: &str =
+    "grid grid-cols-[repeat(auto-fill,minmax(min(190px,calc(50%-8px)),1fr))] gap-3";
 
 /// Responsive grid of media cards. `selected_id` drives the highlight;
 /// pass an always-`None` signal where selection is not meaningful (the
@@ -31,22 +37,22 @@ pub fn MediaGrid(
     on_select: Callback<AssetId>,
 ) -> impl IntoView {
     view! {
-        <div class="grid grid-cols-[repeat(auto-fill,minmax(212px,1fr))] gap-3.5 max-md:grid-cols-2 max-md:gap-2.5">
-            {move || {
-                assets
-                    .get()
-                    .into_iter()
-                    .map(|asset| {
-                        let asset_id = asset.id;
-                        let is_selected = Signal::derive(move || {
-                            selected_id.get() == Some(asset_id)
-                        });
-                        view! {
-                            <AssetCard asset=asset is_selected=is_selected on_select=on_select />
-                        }
-                    })
-                    .collect_view()
-            }}
+        <div class=MEDIA_GRID>
+            // Keyed by the record's last change, so a rename redraws one
+            // card and every other keeps the picture it has.
+            <For
+                each=move || assets.get()
+                key=|asset| (asset.id, asset.modified_at)
+                children=move |asset| {
+                    let asset_id = asset.id;
+                    let is_selected = Signal::derive(move || {
+                        selected_id.get() == Some(asset_id)
+                    });
+                    view! {
+                        <AssetCard asset=asset is_selected=is_selected on_select=on_select />
+                    }
+                }
+            />
         </div>
     }
 }
@@ -61,136 +67,80 @@ fn AssetCard(
     let kind = asset_kind(&asset);
     let accent = kind_accent(kind);
     let icon = kind_icon(kind);
-    let label = kind_label(kind);
-    let has_thumb = kind_has_thumbnail(kind);
     let thumbnail = use_media_source(
-        Signal::stored(has_thumb.then(|| format!("/api/v1/assets/{}/thumbnail", asset.id))),
+        Signal::stored(
+            kind_has_thumbnail(kind).then(|| format!("/api/v1/assets/{asset_id}/thumbnail")),
+        ),
         MediaUse::Artwork,
     );
-    let meta_line = format!(
-        "{} · {}",
-        format_bytes(asset.byte_len),
-        card_meta_detail(&asset, kind)
-    );
-    let name = asset.name.clone();
+    let poster = (kind == "video").then(|| use_clip_poster(asset_id, asset_blob_route(&asset)));
+    let clip = move || poster.and_then(|poster| poster.get());
+    let picture = move || {
+        clip()
+            .map(|clip| clip.url)
+            .or_else(|| thumbnail.get().url())
+    };
+    let summary = move || {
+        let duration = clip().map(|clip| clip.meta.duration_secs);
+        media_summary(kind, duration, None)
+    };
 
     view! {
         <button
             type="button"
-            class=move || {
-                let base = "group relative block aspect-[4/3] w-full overflow-hidden rounded-xl \
-                            border text-left card-hover content-auto-card";
-                let state = if is_selected.get() {
-                    "border-accent/50"
-                } else {
-                    "border-edge-subtle hover:border-edge-default"
-                };
-                format!("{base} {state}")
-            }
+            aria-current=move || is_selected.get().then_some("true")
+            class="group relative block aspect-[4/3] w-full overflow-hidden rounded-xl border bg-[rgb(10,8,18)] text-left card-hover content-auto-card glow-ring"
+            class=("border-accent", move || is_selected.get())
+            class=("ring-1", move || is_selected.get())
+            class=("ring-accent", move || is_selected.get())
+            class=("border-edge-subtle", move || !is_selected.get())
             style:--glow-rgb=accent
             on:click=move |_| on_select.run(asset_id)
         >
-            {if has_thumb {
-                view! {
-                    {move || thumbnail.get().url().map(|url| view! {
-                        <img
-                            class="absolute inset-0 h-full w-full scale-[1.02] object-cover transition-transform duration-500 group-hover:scale-[1.06]"
-                            src=url
-                            alt=""
-                            decoding="async"
-                        />
-                    })}
+            {move || match picture() {
+                Some(url) => view! {
+                    <img
+                        class="absolute inset-0 h-full w-full object-cover animate-enter-fade"
+                        src=url
+                        alt=""
+                        decoding="async"
+                    />
                 }
-                .into_any()
-            } else {
-                view! {
-                    // The solid dark base keeps the card cinematic in light
-                    // theme too — the tint stops are translucent, and without
-                    // it the white page bleeds through under the black scrim.
+                .into_any(),
+                None => view! {
                     <div
-                        class="absolute inset-0"
-                        style=format!(
-                            "background: radial-gradient(125% 95% at 50% 22%, rgba({accent}, 0.24), rgba({accent}, 0.05) 55%, rgba(10, 8, 18, 1) 82%), rgb(10, 8, 18)"
-                        )
-                    ></div>
-                    <div class="absolute inset-0 flex items-center justify-center pb-6">
-                        <Icon
-                            icon=icon
-                            width="44px"
-                            height="44px"
-                            style=format!("color: rgba({accent}, 0.5)")
-                        />
+                        class="absolute inset-0 flex items-center justify-center pb-6"
+                        style=format!("background: rgba({accent}, 0.08); color: rgba({accent}, 0.6)")
+                    >
+                        <Icon icon=icon width="36px" height="36px" />
                     </div>
                 }
-                .into_any()
+                .into_any(),
             }}
 
             <div
-                class="pointer-events-none absolute inset-0"
-                style="background: linear-gradient(180deg, rgba(0, 0, 0, 0.12) 0%, rgba(0, 0, 0, 0.04) 32%, rgba(0, 0, 0, 0.68) 70%, rgba(0, 0, 0, 0.9) 100%)"
+                class="pointer-events-none absolute inset-x-0 bottom-0 h-3/5"
+                style="background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.62) 55%, rgba(0, 0, 0, 0.88))"
             ></div>
 
-            <div
-                class="absolute inset-x-0 top-0 z-[1] h-[2px]"
-                style=format!(
-                    "background: linear-gradient(90deg, rgba({accent}, 0.5), rgba({accent}, 0.08))"
-                )
-            ></div>
-
-            {move || {
-                is_selected.get().then(|| view! {
-                    <div
-                        class="pointer-events-none absolute inset-0 rounded-xl"
-                        style="box-shadow: inset 0 0 0 1px rgba(225, 53, 255, 0.4), inset 0 1px 0 rgba(225, 53, 255, 0.25)"
-                    ></div>
-                })
-            }}
-
-            <div class="absolute inset-x-0 bottom-0 z-10 flex flex-col gap-1 px-3 pb-3 pt-6">
-                <div class="flex items-center gap-1.5">
+            <div class="absolute inset-x-0 bottom-0 px-3 pb-2.5">
+                <div class="truncate text-[13px] font-semibold text-white">{asset.name.clone()}</div>
+                <div class="mt-0.5 flex items-center gap-1.5 text-caption tabular-nums text-white/80">
                     <span
                         class="h-1.5 w-1.5 shrink-0 rounded-full"
-                        style=format!("background: rgb({accent}); box-shadow: 0 0 6px rgba({accent}, 0.7)")
+                        style=format!("background: rgb({accent})")
                     ></span>
-                    <span
-                        class="font-mono text-caption font-medium uppercase tracking-wider"
-                        style=format!("color: rgba({accent}, 0.92)")
-                    >
-                        {label}
-                    </span>
-                </div>
-                <div class="truncate text-[13px] font-semibold text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)]">
-                    {name}
-                </div>
-                <div class="truncate font-mono text-caption text-white/65 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
-                    {meta_line}
+                    {summary}
                 </div>
             </div>
         </button>
     }
 }
 
-/// Coarse media kind from a record's MIME type, for the card badge and the
+/// Coarse media kind from a record's MIME type, for the card and the
 /// catalog filter. Thin wrapper over [`kind_from_mime`] so the leptos-free
 /// classification stays unit-testable.
 #[must_use]
 pub fn asset_kind(asset: &api::MediaAssetRecord) -> &'static str {
     kind_from_mime(&asset.mime_type, &asset.name)
-}
-
-/// Secondary card metadata: pixel dimensions when known, else a format hint.
-fn card_meta_detail(asset: &api::MediaAssetRecord, kind: &str) -> String {
-    match (asset.intrinsic_width, asset.intrinsic_height) {
-        (Some(width), Some(height)) => format!("{width}×{height}"),
-        _ => match kind {
-            "video" => asset
-                .mime_type
-                .rsplit('/')
-                .next()
-                .unwrap_or("video")
-                .to_uppercase(),
-            "lottie" => "Vector".to_owned(),
-            _ => kind_label(kind).to_owned(),
-        },
-    }
 }
