@@ -1,100 +1,44 @@
-# Linux Capture Acceptance Handoff
+# Linux Capture Acceptance
 
-> **Status (2026-08-09):** physical validation is still pending. The baseline
-> commit `5ce4298e` predates portable device identity and settings schema v2
-> landing on `main`; re-verify the capture surfaces against current HEAD when
-> running this pass.
+Run this after any change to screen capture on Wayland: the portal session, the
+PipeWire stream, frame reduction, or the live reconfiguration path. CI covers
+decoding, admission, and publication with synthetic frames. It has no compositor
+and nobody to approve a share, so real portal behavior needs a person at a
+Wayland desktop.
 
-Status: ready for physical validation on Linux as of 2026-08-01.
+[Spec 73](../specs/73-input-capture-hardening.md) is the authority for the
+contracts below: T17 covers PipeWire decoding and worker lifetime, and T25 covers
+physical acceptance.
 
-Baseline: `main` at `5ce4298e`.
+## Rules that hold in every case
 
-This handoff covers the first real Wayland and PipeWire validation pass after
-the input and capture consolidation. The production tree is cohesive and the
-remaining work is physical evidence, failure reproduction, and the explicit
-follow-ups below. Do not remove or bypass the Wayland stack while diagnosing a
-failure.
-
-## What landed
-
-The relevant commits are:
-
-- `46e1a21f` admits reusable CPU capture planes before allocation.
-- `4e2c9e5e` keeps Windows-only admission helpers out of Linux builds.
-- `0fafb3a9` separates committed-plan, per-source runtime, and branch worker
-  authority while preserving retained branches atomically.
-- `2c3c86dd` publishes exact Wayland CPU Surface and Zones branches with shared
-  byte and compute admission, cancellation, and retained-runtime reaping.
-- `5ce4298e` applies Linux capture capacity through daemon startup and live
-  configuration transactions.
-
-Cross-model review converged to `PASS`. Independent verification covered the
-Windows capture stack and a WSL Wayland suite. The WSL Wayland filter reported
-50 passed and 0 failed. Full workspace tests and allocation contracts passed on
-Windows after isolating Windows linker resource issues.
-
-## Architectural truth
-
-- Wayland capture is part of the supported architecture. The temporary
-  integration boundary that once excluded it is obsolete.
+- Never make a failing case pass by lowering capture FPS, monitor resolution,
+  canvas size, preview cadence, or memory ceilings. Name the contended resource
+  and fix the path under it.
+- Do not remove or bypass the Wayland stack while diagnosing it.
 - Resolution is not capped by a fixed axis or pixel count. Checked memory and
   compute admission decide whether an exact demand fits.
-- The Wayland portal currently negotiates native acquisition. Keep this for
-  correctness until branch-aware PipeWire renegotiation can preserve every
-  exact branch transactionally.
-- One PipeWire callback copy enters a preallocated CPU double buffer. Exact
-  Surface and Zones branches fan out from that owned CPU frame.
-- Windows DXGI capture retains its native GPU publication path. Wayland's CPU
-  capture path does not disable or downgrade the GPU compositor used by the
-  renderer.
-- A source's committed-plan generation, runtime-owner identity, and branch
-  worker generation are distinct. An unrelated source commit must not fence an
-  unchanged source.
-- Retained and newly prepared branches for one source share a finalization gate.
-  Mixed-generation publication must remain atomic.
+- The portal negotiates the monitor's native size, and every Surface and Zones
+  branch is reduced from that one frame.
+- One PipeWire callback copy enters a preallocated CPU double buffer, and the
+  branches fan out from it. This says nothing about the compositor, which still
+  runs on the GPU.
+- A source's committed-plan generation, runtime-owner identity, and branch worker
+  generation are distinct. A commit to an unrelated source must not fence an
+  unchanged one.
+- Retained and newly prepared branches of one source share a finalization gate.
+  Publication never mixes generations.
 
-## Known gaps, not permission to nerf
+## Baseline
 
-1. Live PipeWire portal and compositor behavior has not been exercised yet.
-2. Spec 73 T17 remains the authority for chunk offset and size, signed stride,
-   crop metadata, all eight SPA D4 transforms, exact-once buffer requeue, stream
-   death, and reconnect acceptance.
-3. Resolved: `/api/v1/system` now reports `status.screen_capture_capacity` on Linux
-   (field `admission_enforced`, no longer `windows_admission_enforced`).
-   Record the capacity object in every acceptance row.
-4. Branch-aware Wayland acquisition envelopes remain Sibyl task
-   `c292d05e-2aef-410b-b3c9-526a52a14549`. Native acquisition is the correct
-   fallback until that transaction is designed and verified.
-5. The broader Wayland admission task
-   `dc55c2cd-23f0-451d-ab83-c4ce069c5628` still carries unverified 16K,
-   repeated-restart, and shrink-rollback acceptance. Do not mark it complete
-   from the WSL fixture suite alone.
-
-Do not make a failing case pass by lowering capture FPS, monitor resolution,
-canvas size, preview cadence, or memory ceilings. Record the contended resource
-and fix the underlying path.
-
-## Linux baseline
-
-Start with a clean current tree:
-
-```bash
-git status --short --branch
-git fetch origin main
-git switch main
-git merge --ff-only origin/main
-git rev-parse HEAD
-```
-
-The expected baseline commit is `5ce4298e` or a descendant containing all five
-commits above.
-
-Record the host before testing:
+Start from a clean checkout of the commit you are testing, and record it with the
+host:
 
 ```bash
 mkdir -p /tmp/hypercolor-linux-acceptance
 {
   date --iso-8601=seconds
+  git rev-parse HEAD
   uname -a
   printf 'session=%s desktop=%s\n' "$XDG_SESSION_TYPE" "$XDG_CURRENT_DESKTOP"
   rustc --version
@@ -121,8 +65,16 @@ as failed or passed.
 
 ## Live bring-up
 
-Run the daemon manually in terminal A so the portal interaction and logs remain
-visible:
+Everything under `[capture]` is a
+[protected setting](../content/guide/configuration.md#protected-settings), so the
+daemon needs an API key and so does each client. Export the same key in both
+terminals:
+
+```bash
+export HYPERCOLOR_API_KEY=capture-acceptance
+```
+
+Run the daemon by hand in terminal A so the logs stay visible:
 
 ```bash
 RUST_LOG=hypercolor_core::input::screen=trace,hypercolor_daemon=debug \
@@ -135,11 +87,11 @@ In terminal B, confirm health and enable capture transactionally:
 curl -fsS http://127.0.0.1:9420/health
 just cli config get capture.enabled
 just cli config set capture.enabled true --live
-curl -fsS -X PUT http://127.0.0.1:9420/api/v1/capture/source
+just cli access choose-screen-source
 ```
 
-Choose a display in the portal. Use `source = "auto"`; the portal restore token
-owns the persistent selection on Linux.
+Choose a display in the portal. Leave `capture.source` at `auto`; on Linux the
+portal's restore token remembers the choice.
 
 Capture baseline telemetry after frames begin moving:
 
@@ -148,25 +100,29 @@ just cli status --json \
   | tee /tmp/hypercolor-linux-acceptance/status-live.json
 just cli diagnose --system --json \
   --report /tmp/hypercolor-linux-acceptance/diagnose-live.json
+curl -fsS -H "Authorization: Bearer $HYPERCOLOR_API_KEY" \
+  http://127.0.0.1:9420/api/v1/system \
+  | tee /tmp/hypercolor-linux-acceptance/system-live.json
 ```
 
-In the status payload, find the source with `kind = "screen"`. A healthy active
+In the system payload, find the source with `kind = "screen"`. A healthy active
 capture should be configured and consented, have `source_id =
 "wayland_screen_capture"` with `backend = "pipewire"`, report `state = "live"`
 or an explained `degraded`, and remain `fresh` while demanded.
 Record its source-graph generation, session generation, resource count, last
-sample age, and any issue object.
+sample age, any issue object, and `status.screen_capture_capacity`.
 
-For visual inspection, attach a screen preview through the web UI in a separate
-terminal:
+Give the source something to feed, then look at what arrived:
 
 ```bash
-just ui-dev
+just cli effects activate screen-cast
+just cli effects capture --output /tmp/hypercolor-linux-acceptance/canvas.png
 ```
 
-Open `http://127.0.0.1:9430`, subscribe to the screen preview, and use a desktop
-test image with unique colors and labels in every corner. This makes rotation,
-reflection, crop, row-order, and channel-order defects immediately visible.
+For a live view, run `just ui-dev` and watch the canvas preview at
+`http://127.0.0.1:9430`. Show a desktop test image with a unique color and label
+in every corner, so a rotated, mirrored, cropped, or channel-swapped frame is
+obvious.
 
 ## Acceptance matrix
 
@@ -183,10 +139,9 @@ result, status JSON, and relevant daemon log lines for every row.
 
 ### 2. Demand and live configuration
 
-- Detach the screen preview and stop every screen-consuming effect. The source
-  may remain configured, but expensive analysis and publication must become
-  idle when demand is off.
-- Reattach preview and confirm publication resumes without restarting the
+- Stop every effect that uses the screen. The source may remain configured, but
+  expensive analysis and publication must become idle when demand is off.
+- Apply Screen Cast again and confirm publication resumes without restarting the
   daemon or reopening the portal.
 - Apply representative live changes and verify each transaction preserves the
   last-good publication until the replacement is committed:
@@ -199,15 +154,13 @@ just cli config set capture.letterbox true --live
 just cli config set capture.letterbox false --live
 ```
 
-- Known gate interaction: with demand active, the transaction requires the
-  replacement source to become usable within 500 ms, but a Wayland replacement
-  only reaches `live` after a portal round trip and first sample. An HTTP 422
-  "did not become usable" with the last-good publication intact is the current
-  expected shape, not a stop condition; record it as evidence for Sibyl task
-  `534c978b-3ef4-4dba-9214-16a3242748c5` (gate redesign) rather than a new
-  failure. A 409 during the window means capture demand flapped mid-prepare;
-  re-run the row.
-
+- With demand active, the replacement has to become usable before it commits.
+  Linux allows 6 seconds for it, since the replacement makes its own portal round
+  trip. A 422 saying the source "did not become usable" is correct when consent is
+  needed and nobody grants it, and the last-good publication must survive it. A
+  422 on a restore-token reconnect is a failure. A 409 means the capture
+  configuration or source graph changed while the replacement was being prepared;
+  run the row again.
 - Disable and re-enable capture live. The old worker must stop, admitted
   resources must retire, and the replacement must not publish under the old
   runtime identity.
@@ -247,9 +200,9 @@ just cli config set capture.letterbox false --live
 - Malformed or truncated buffers must drop with a typed reason. They must not
   read out of bounds, poison the last-good frame, or crash the callback thread.
 
-If the live portal cannot produce one of these cases, leave it unexecuted and use
-the T17 synthetic fixture seam later. Do not infer coverage from a normal
-full-frame desktop stream.
+If the live portal cannot produce one of these cases, mark it unexecuted and
+cover it with a synthetic fixture. A normal full-frame desktop stream does not
+prove it.
 
 ### 6. Failure and recovery
 
@@ -261,14 +214,14 @@ full-frame desktop stream.
 - Replacing the stream while demand remains active must recover without a daemon
   restart, duplicated worker, or leaked reservation.
 - Repeat enable, select, cancel, disable, and re-enable transitions while a
-  preview subscriber attaches and detaches.
+  screen effect comes and goes.
 
 ### 7. Soak and resource behavior
 
 - Run at native resolution and the intended FPS ceiling. Do not lower either to
   manufacture stable telemetry.
-- After warmup, observe process resident memory during at least ten minutes of
-  steady capture and repeated preview attach/detach cycles.
+- After warmup, watch process resident memory through at least ten minutes of
+  steady capture and repeated applies and stops of a screen effect.
 - Memory may move within admitted pools but must converge instead of growing per
   frame or per transition.
 - Record render FPS, budget misses, sample age, publication counts, callback
@@ -294,15 +247,11 @@ after the root cause is confirmed.
 
 ## Completion bar
 
-The Linux pass is complete only when every executed row has evidence, every
-unavailable hardware case is named as unexecuted, and reproduced failures have a
-separate task. A clean basic portal run is valuable evidence, but it does not by
-itself close T17 or T25.
+A pass is complete when every executed row has evidence, every case the hardware
+could not produce is named as unexecuted, and each reproduced failure has its own
+task. A clean basic portal run does not close T17 or T25 by itself.
 
-Primary references:
-
-- `docs/specs/73-input-capture-hardening.md`, especially the arbitrary-resolution
-  contract, T17, and T25.
-- `crates/hypercolor-core/src/input/screen/wayland.rs` and its tests.
-- `crates/hypercolor-daemon/src/startup/services.rs` for Linux capacity wiring.
-- `crates/hypercolor-daemon/src/api/system.rs` for current status telemetry.
+The code under test is `crates/hypercolor-core/src/input/screen/wayland.rs`,
+`crates/hypercolor-pipewire-interop`, the capacity wiring in
+`crates/hypercolor-daemon/src/startup/services.rs`, and the live transaction in
+`crates/hypercolor-daemon/src/domain/input_configuration/capture.rs`.

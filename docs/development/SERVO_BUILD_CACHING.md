@@ -35,11 +35,8 @@ Override it with any command:
 ./scripts/servo-cache-build.sh cargo clippy -p hypercolor-core --features servo --all-targets -- -D warnings
 ```
 
-Run the daemon with Servo-enabled HTML rendering:
-
-```bash
-just daemon-servo
-```
+`just daemon` renders HTML effects through Servo, since the daemon's default
+features include it. `just daemon-servo` names the feature explicitly.
 
 Build the normal Servo E2E stack without running browsers or starting the
 daemon:
@@ -59,29 +56,23 @@ The shared wrapper configures:
 - an isolated target directory passed through Cargo's command line or config
   layer, never exported into rustc's cache key
 - `MOZBUILD_STATE_PATH=$HOME/.cache/hypercolor/mozbuild` (unless already set)
-- `sccache` as `RUSTC_WRAPPER` for whole-tree codegen commands
-  (`cargo build`, `test`, `bench`, and anything release/bench-profiled)
-  when installed, with a bounded on-disk cache (default `75G`, override
-  with `HYPERCOLOR_SCCACHE_SIZE`). sccache and incremental compilation are
-  mutually exclusive, so these commands run with `CARGO_INCREMENTAL=0`.
-- Cargo incremental compilation for iteration and metadata commands:
-  `cargo run` (the edit-run loop; a measured hypercolor-core edit-rebuild
-  is ~45s non-incremental vs ~11s incremental), `cargo check`, and
-  `clippy` (sccache cannot cache `--emit=metadata` units). The
-  iteration-shaped recipes (`just test-crate`, `test-one`, the Unix `app`
-  build, and the Windows `just dev` daemon build) pin incremental via
-  `HYPERCOLOR_ITERATE=1`; the Windows `app` recipe uses `cargo run` and
-  lands there by subcommand.
-- Opt-outs: `HYPERCOLOR_NO_SCCACHE=1` disables sccache for the session;
-  `HYPERCOLOR_ITERATE=1` does the same per invocation when you want
-  incremental rebuilds in a tight edit loop; a pre-set non-zero
-  `CARGO_INCREMENTAL` always wins. Alternating the same profile tree
-  between the two modes rebuilds only workspace crates (~50s measured),
-  never dependencies.
+- Cargo incremental compilation for every local dev-like command, builds and
+  tests included. sccache cannot cache incremental compiles, so the two modes
+  exclude each other.
+- `sccache` as `RUSTC_WRAPPER` with `CARGO_INCREMENTAL=0` for release and bench
+  profiles, for `cargo build`, `test`, `bench`, and `nextest` in CI or when you
+  set `CARGO_INCREMENTAL=0`, and for anything run with
+  `HYPERCOLOR_FORCE_SCCACHE=1`. The on-disk cache is capped at `75G`
+  (`HYPERCOLOR_SCCACHE_SIZE` changes it).
+- `HYPERCOLOR_NO_SCCACHE=1`, `HYPERCOLOR_ITERATE=1`, or a non-zero
+  `CARGO_INCREMENTAL` always selects incremental. Switching a profile tree
+  between the modes rebuilds the workspace crates, never the dependencies.
 - `rust-lld` as the linker on `x86_64-pc-windows-msvc` for non-release
   builds (`HYPERCOLOR_NO_FAST_LINK=1` to opt out); release-like builds
   keep `link.exe` so shipped artifacts all come off the same linker
-- `clang` + `ld.lld` for faster link steps on `x86_64-unknown-linux-gnu` when available
+- `clang` as the link driver on `x86_64-unknown-linux-gnu` when `clang` and
+  `ld.lld` are installed. `.cargo/config.toml` already selects `lld` on both
+  Linux targets.
 - C/C++ caching for `cc`- and CMake-driven native deps (mozangle/ANGLE,
   turbojpeg): `ccache` or `sccache` on Unix (both modes), `sccache` around
   `cl.exe` on Windows (sccache mode only)
@@ -198,7 +189,7 @@ competing; `save-if: "false"` opts a lane out of saving even on main.
 
 sccache stores its entries in the Cloudflare R2 bucket named by the
 `SCCACHE_R2_BUCKET` repository variable, outside the Actions cache budget.
-Each of the thirteen jobs that use the cache action passes the bucket, the
+Every job that uses the cache action passes the bucket, the
 `SCCACHE_R2_ENDPOINT` variable, and the `SCCACHE_R2_ACCESS_KEY_ID` and
 `SCCACHE_R2_SECRET_ACCESS_KEY` secrets as the action's `r2-*` inputs. Jobs
 that never compile see none of them. The action then:
@@ -208,8 +199,9 @@ that never compile see none of them. The action then:
   the Actions cache budget, which R2 does not share), and reads everywhere
   else, so pull requests and tags reuse what `main` compiled without adding
   entries;
-- keys entries under `sccache/<os>-<arch>`, so each runner platform keeps its
-  own namespace;
+- keys entries under `sccache/<os>-<arch>`, plus the runner image on Linux
+  (`sccache/linux-x64-ubuntu24`), so an object built against a newer glibc
+  never reaches an older image;
 - sends a signed HEAD request before enabling R2. A refused or unreachable
   bucket logs a warning and leaves the job on the local disk cache, and so
   does a server restart whose storage check fails mid-job, because sccache
@@ -246,10 +238,8 @@ A failed run that saves on failure uses the commit's revision key instead. The
 dependency key prefix-matches that entry without an exact hit, so the next
 successful run restores the partial archive, finishes it, and saves the
 lockfile set's entry; a partial archive never becomes the exact hit that later
-runs stop saving over. Rust Windows uses `dependencies`: its archive is the
-largest in the repository (about 19.5 GB), and saving one per commit cost
-about 21 minutes per `main` run and kept two copies in the Actions budget at
-once.
+runs stop saving over. The Windows lanes use `dependencies`, because their
+archives are too large to save on every commit.
 
 Two keys keep untrusted code out of the cache that release builds trust:
 
@@ -269,17 +259,17 @@ consumes. The 1Password items "Cloudflare R2 sccache:
 hypercolor-oss-sccache-ci" and its `-lighting-` counterpart in the Hyperbliss
 vault hold the credentials and the rotation steps.
 
-The manual `.github/workflows/servo-cache-warm.yml` workflow warms the
-`servo` shared cache key when a maintainer deliberately refreshes Servo
-caches; the main CI workflow reuses that key in its Servo check, test, and
-E2E build lanes. Pull requests keep the separate Servo check/test
-lanes out of the default path and rely on the normal Servo E2E stack for HTML
-renderer coverage. Pushes to `main`, tags, and manual CI dispatches other than
-`smoke` and `warm` still run the full Servo check/test gates.
+The `servo` cache key belongs to one CI job, `rust-test-servo` ("Rust Servo +
+E2E Build"). It runs on every change that touches Rust, pull requests included:
+it builds the daemon and CLI that the Servo E2E lane downloads, lints core and
+the daemon with Servo on, and runs the HTML loader and rendering smoke tests.
+Pushes to `main`, tags, and manual CI dispatches other than `smoke` and `warm`
+add the full core and daemon Servo suites and a render of every generated
+effect. Dispatch `.github/workflows/servo-cache-warm.yml` on `main` to refill
+the key by hand.
 
 Release builds (web assets, the Native App, and the Linux release lanes) run
-only on tags and release dispatches. Tags read R2 without writing it, so
-before anything warmed them each release compiled the release profile cold.
+only on tags and release dispatches, and tags read R2 without writing it.
 `.github/workflows/release-cache-warm.yml` dispatches CI/CD with
 `release_artifacts: warm` on `main` every night: the same release jobs,
 unsigned and without the normal lanes, writing their compiles to R2 for the
@@ -296,10 +286,10 @@ graph so routine crates do not rebuild `servo-script`.
 
 CI builds and runs two E2E stacks:
 
-- **Servo:** `just e2e-build`, default daemon features, real HTML effects, and
-  `e2e/tests/servo.spec.mjs` telemetry proof.
-- **CPU Smoke:** `just e2e-build-cpu`, builtin-driver daemon feature set, and a
-  reduced proof that the non-Servo stack still boots.
+- **Servo:** default daemon features, real HTML effects, and the telemetry proof
+  in `e2e/tests/servo.spec.mjs`. `just e2e-build` builds the same stack locally.
+- **CPU Smoke:** a daemon without Servo, and a reduced proof that it still boots.
+  `just e2e-build-cpu` builds it locally.
 
 The Servo lane is the PR integration gate. The CPU smoke lane remains a fallback
 shape for builtin-driver coverage and release confidence.

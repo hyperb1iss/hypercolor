@@ -16,9 +16,12 @@ AI-generated notes, and registry publishes.
 
 What the Release workflow does, in order:
 
-1. **Validates** the version: semver shape, strictly above the latest tag,
-   not already tagged, and not already published on npm or PyPI.
-   Both previews and live releases must then pass the signing check below.
+1. **Checks** that the release can go out. It waits for CI on the tip of
+   `main` and stops if that run failed. The version must be valid semver, above
+   the latest tag, not already tagged, and not already on npm or PyPI. The
+   [release signing check](#release-signing-check) must pass. All of these apply
+   to a dry run too. A live run also requires the Apple secrets and a complete
+   Windows signing setup, if one is switched on.
 2. **Stamps** every version-bearing file via `scripts/set-version.ts`
    (`just set-version <v>` locally):
    - `Cargo.toml` `[workspace.package]`: every workspace crate inherits it
@@ -34,31 +37,40 @@ What the Release workflow does, in order:
      in the same PEP 440 form as pyproject
    - `packaging/aur/PKGBUILD` (stable releases only)
    - `sdk/packages/core/package.json`, `sdk/packages/create-effect/package.json`
-3. **Refreshes lockfiles**: `cargo update --workspace`, `bun install`
-   (sdk), `uv lock` (python).
+3. **Refreshes lockfiles**: `cargo update --workspace` for the workspace and
+   again for `crates/hypercolor-ui`, `bun install` (sdk), `uv lock` (python).
 4. **Generates notes with git-iris**: `.github/release-notes/v<version>.md`
    (becomes the GitHub Release body) and a `CHANGELOG.md` update.
-5. **Commits atomically** (`release: v<version>`), tags, pushes both.
+5. **Commits atomically** (`chore(release): prepare v<version>`), tags, and
+   pushes both together.
 6. **Dispatches ci.yml on the tag.** This is explicit because tags pushed
    with `GITHUB_TOKEN` never fire `on: push` workflows; the tag-lane jobs
    in ci.yml accept `workflow_dispatch` for exactly this reason.
 
-The CI tag lane then builds the Linux, Windows, and signed macOS artifacts,
-Authenticode-signs the Windows installer once
-[Windows signing](#windows-signing) is configured, creates the GitHub
-Release with the committed notes and the Linux and Windows artifacts,
-attaches the signed macOS artifacts once Apple has
-notarized them, publishes `hypercolor` +
-`create-hypercolor` to npm (with provenance; prereleases go to the `next`
-dist-tag), publishes the Python client to PyPI (stable only), and updates
-the AUR metadata (stable only).
+The CI tag lane then builds and publishes:
+
+- It builds the Linux tarballs and Debian packages, the Windows installer
+  (Authenticode-signed once [Windows signing](#windows-signing) is configured),
+  and the signed macOS artifacts.
+- `create-release` signs each file with the release key and creates the GitHub
+  Release from the committed notes, with the Linux and Windows files.
+  `attach-macos` adds the macOS files once Apple has notarized them.
+- `publish-docker` pushes the image to `ghcr.io`. `publish-npm` publishes
+  `hypercolor` and `create-hypercolor` with provenance (prereleases go to the
+  `next` dist-tag).
+- Stable releases only: `publish-pypi` publishes the Python client,
+  `update-aur` pushes the AUR package, `update-homebrew` pushes the tap, and
+  `update-nix` opens a pull request that moves `nix/release.json`. Merge that
+  pull request to finish the release.
+- `sign-registry-artifacts` attaches signatures for what npm, PyPI, and the
+  container registry received.
 
 Before it uploads the Windows installer, the tag lane installs the highest
 published release older than the build on the runner and upgrades it with
-the new installer twice, once clicking through the wizard and once with
-`/S`. The build fails if either upgrade loses the user's autostart
-setting, recreates a removed shortcut, or leaves the previous release's
-files behind. [Windows Installer](WINDOWS_INSTALLER.md) describes that
+the new installer three ways: clicking through the wizard, with `/S`, and
+killing the installer partway. The build fails if an upgrade loses the
+user's autostart setting, recreates a removed shortcut, or leaves the
+previous release's files behind. [Windows Installer](WINDOWS_INSTALLER.md) describes that
 upgrade contract and the pinned NSIS template behind it.
 
 The tag lane also updates the Homebrew tap: `update-homebrew` renders
@@ -90,8 +102,8 @@ Apple can hold a notarization for hours, so macOS never gates the rest of
 the release. `create-release` publishes the Linux and Windows artifacts
 without waiting for `sign-macos`, and npm, PyPI, the AUR, and Nix follow it.
 `attach-macos` then adds the signed arm64 tarball, its checksum, the DMG,
-and the DMG's notarization receipt to the same release once `sign-macos`
-succeeds, uploading only assets the release does not already carry.
+the DMG's notarization receipt, and their release signatures to the same
+release once `sign-macos` succeeds, uploading only assets the release does not already carry.
 `update-homebrew` waits for `attach-macos` to finish but not to succeed: the
 Linux formula advances on every stable tag, and without a notarized macOS
 build the renderer carries the published macOS stanza forward and leaves the
@@ -108,9 +120,9 @@ team's submissions and their status. Once Apple has cleared the queue, use
 same unsigned payload (kept for seven days) without rebuilding, and
 `attach-macos` and `update-homebrew` follow. The
 rerun still waits for a macOS runner and submits new notarizations. The
-`release-credentials` job checks all seven
-Apple secrets before any artifact job starts, and the Release workflow
-refuses a non-dry run while any of them is missing.
+`release-credentials` job checks every
+Apple secret before any artifact job starts, and the Release workflow
+refuses a non-dry run while any is missing.
 
 ## Signed macOS smoke checkpoint
 
@@ -136,33 +148,33 @@ Apple Silicon Mac:
 
 If any row fails, stop after the dry run.
 
-The full Spec 76 physical matrix (signed TCC owner topology, SDR and HDR rows,
-the Section 19 latency and cadence contracts, the four-hour soak, and Metal 4
-qualification) remains the target once the physical-hardware harness is
-automated. It is not a release gate until then.
+The full physical matrix in
+[Spec 79](../specs/79-macos-screen-capture-and-host-input.md) is the target once a
+physical-hardware harness can run it. It is not a release gate until then.
 
-The native and standalone artifact jobs also wait for the Python OpenAPI and
-WebSocket drift checks. GitHub Release creation cannot run unless both checks
-and both artifact lanes succeed.
+`create-release` waits for the Linux and Windows artifacts, the Rust, SDK, UI,
+and E2E lanes, and the Python client's drift checks. Nothing is published if one
+of them fails.
 
 ## Required configuration
 
-| What                         | Where                      | Used for                                                                                                                                                                                                  |
-| ---------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ANTHROPIC_API_KEY`          | repo secret                | git-iris release notes + changelog (required)                                                                                                                                                             |
-| npm trusted publishers       | npmjs.com package settings | `publish-npm` uses OIDC (no token, automatic provenance); register repo `hyperb1iss/hypercolor`, workflow `ci.yml` on **both** `hypercolor` and `create-hypercolor`                                       |
-| PyPI trusted publisher       | pypi.org project settings  | `publish-pypi` uses OIDC; register repo `hyperb1iss/hypercolor`, workflow `ci.yml`                                                                                                                        |
-| `HOMEBREW_TAP_TOKEN`         | repo secret                | `update-homebrew` pushes the rendered formula to `hyperb1iss/homebrew-tap`; a fine-grained PAT scoped to that repository with Contents read/write; the job fails loudly when it is missing or cannot push |
-| `AUR_SSH_PRIVATE_KEY`        | repo secret                | `update-aur` pushes `hypercolor-bin` to the AUR over SSH; the matching public key must be registered on the AUR account (1Password: "SSH Key: hypercolor AUR CI")                                         |
-| `GIT_IRIS_MODEL`             | repo variable, optional    | override git-iris's default Anthropic model                                                                                                                                                               |
-| `APPLE_TEAM_ID`              | repo secret                | the ten-character Apple Developer team ID; every signature is verified against it                                                                                                                         |
-| `APPLE_SIGNING_IDENTITY`     | repo secret                | the certificate's full common name, `Developer ID Application: <team name> (<team id>)`                                                                                                                   |
-| `APPLE_CERTIFICATE`          | repo secret                | base64 of a PKCS#12 bundle holding the Developer ID Application certificate and its private key                                                                                                           |
-| `APPLE_CERTIFICATE_PASSWORD` | repo secret                | the PKCS#12 export password                                                                                                                                                                               |
-| `APPLE_API_KEY_ID`           | repo secret                | App Store Connect API key ID, used by `notarytool`                                                                                                                                                        |
-| `APPLE_API_ISSUER`           | repo secret                | App Store Connect issuer ID (a UUID shown above the key list)                                                                                                                                             |
-| `APPLE_API_KEY_CONTENT`      | repo secret                | the full text of the `AuthKey_<id>.p8` file, including the BEGIN and END lines                                                                                                                            |
-| Windows signing              | repo variables, optional   | seven variables plus the `windows-signing` environment, all listed under [Windows signing](#windows-signing) with how to provision them                                                                   |
+| What                             | Where                                       | Used for                                                                                                                                                                                                  |
+| -------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`              | repo secret                                 | git-iris release notes + changelog (required)                                                                                                                                                             |
+| npm trusted publishers           | npmjs.com package settings                  | `publish-npm` uses OIDC (no token, automatic provenance); register repo `hyperb1iss/hypercolor`, workflow `ci.yml` on **both** `hypercolor` and `create-hypercolor`                                       |
+| PyPI trusted publisher           | pypi.org project settings                   | `publish-pypi` uses OIDC; register repo `hyperb1iss/hypercolor`, workflow `ci.yml`                                                                                                                        |
+| `HOMEBREW_TAP_TOKEN`             | repo secret                                 | `update-homebrew` pushes the rendered formula to `hyperb1iss/homebrew-tap`; a fine-grained PAT scoped to that repository with Contents read/write; the job fails loudly when it is missing or cannot push |
+| `AUR_SSH_PRIVATE_KEY`            | repo secret                                 | `update-aur` pushes `hypercolor-bin` to the AUR over SSH; the matching public key must be registered on the AUR account (1Password: "SSH Key: hypercolor AUR CI")                                         |
+| `GIT_IRIS_MODEL`                 | repo variable, optional                     | override git-iris's default Anthropic model                                                                                                                                                               |
+| `APPLE_TEAM_ID`                  | repo secret                                 | the ten-character Apple Developer team ID; every signature is verified against it                                                                                                                         |
+| `APPLE_SIGNING_IDENTITY`         | repo secret                                 | the certificate's full common name, `Developer ID Application: <team name> (<team id>)`                                                                                                                   |
+| `APPLE_CERTIFICATE`              | repo secret                                 | base64 of a PKCS#12 bundle holding the Developer ID Application certificate and its private key                                                                                                           |
+| `APPLE_CERTIFICATE_PASSWORD`     | repo secret                                 | the PKCS#12 export password                                                                                                                                                                               |
+| `APPLE_API_KEY_ID`               | repo secret                                 | App Store Connect API key ID, used by `notarytool`                                                                                                                                                        |
+| `APPLE_API_ISSUER`               | repo secret                                 | App Store Connect issuer ID (a UUID shown above the key list)                                                                                                                                             |
+| `APPLE_API_KEY_CONTENT`          | repo secret                                 | the full text of the `AuthKey_<id>.p8` file, including the BEGIN and END lines                                                                                                                            |
+| `HYPERCOLOR_RELEASE_SIGNING_KEY` | secret in the `release-signing` environment | the PKCS#8 private PEM that signs every published file; see [release signing check](#release-signing-check) (required)                                                                                    |
+| Windows signing                  | repo variables, optional                    | the variables and the `windows-signing` environment listed under [Windows signing](#windows-signing) with how to provision them                                                                           |
 
 ### Release signing check
 
@@ -181,28 +193,8 @@ workflows to use that name.
 
 Compare the public PEM against the [published fingerprint](https://hypercolor.lighting/keys/hypercolor-oss-release-ml-dsa-65.txt)
 before a release. See [release verification](../../SECURITY.md#release-verification)
-for the signed statement and installer policy.
-
-### First signed release
-
-Bundling the public key turns on signature checks even for an explicit
-v0.10.0 install. Before merging the key, download the three v0.10.0
-archives and Windows installer from the release. Extract the tagged
-`scripts/verify-release-artifact.sh` from the authenticated v0.10.0 tree.
-Compare all five filenames and SHA-256 digests with the v0.10.0 rows in
-`packaging/release-digests.tsv`. Stop on any difference.
-
-Sign those five files for v0.10.0 with `scripts/release-trust.py sign`
-and upload only the detached signatures to that release. Leave the tag
-and original files in place. Set `repo` to the checkout containing the
-new public key. From the directory with the five inputs, use Bash to
-verify the published signatures.
-
-```sh
-python3 "$repo/scripts/release-trust.py" verify-latest v0.10.0 \
-  hypercolor-0.10.0-{linux-amd64,linux-arm64,macos-arm64}.tar.gz \
-  Hypercolor_0.10.0_x64-setup.exe verify-release-artifact.sh
-```
+for the signed statement, the installer policy, and how releases older than the
+key are handled.
 
 ### Provisioning the Apple credentials
 
@@ -249,11 +241,11 @@ fails with the submission ID and its status instead of hanging.
 
 Windows signing is optional and stays off until the repository variable
 `ARTIFACT_SIGNING_ACCOUNT` is set. While it is off, every release lane
-logs a notice and ships the unsigned installer exactly as before. Once it
-is set, the other six variables below must be set too, or
+logs a notice and ships the unsigned installer. Once it
+is set, the other variables below must be set too, or
 `release-credentials` fails before any build starts (and the Release
 workflow refuses a non-dry run). Clearing `ARTIFACT_SIGNING_ACCOUNT` alone
-turns signing off again, which is the escape hatch if Azure is down on
+turns signing off again, which is the way out if Azure is down on
 release day.
 
 Signing goes through
@@ -368,6 +360,7 @@ covers both paths.
    [immutable subject claims](https://learn.microsoft.com/entra/workload-id/workload-identities-github-immutable-subjects),
    use the `repo:<owner>@<owner_id>/<repo>@<repo_id>:environment:windows-signing`
    form that `azure/login` prints in its log instead.
+
 7. **Signing role.** Give the CI identity
    **Artifact Signing Certificate Profile Signer**, scoped to the profile:
    `az role assignment create --assignee <appId> --role "Artifact Signing Certificate Profile Signer" --scope /subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.CodeSigning/codeSigningAccounts/<account>/certificateProfiles/<profile>`.
@@ -378,19 +371,19 @@ covers both paths.
    federated credential trusts only runs GitHub let into it.
 9. **Repository variables.** In **Settings → Secrets and variables →
    Actions → Variables**, or with `gh variable set <name> --body <value>`,
-   set these seven in order. Set `ARTIFACT_SIGNING_ACCOUNT` last, because
+   set these in order. Set `ARTIFACT_SIGNING_ACCOUNT` last, because
    it switches signing on. They are identifiers, not credentials; the
    federated credential is what grants access.
 
-   | Variable                               | Value                                                                       |
-   | -------------------------------------- | --------------------------------------------------------------------------- |
-   | `AZURE_CLIENT_ID`                      | the app registration's application (client) ID                              |
-   | `AZURE_TENANT_ID`                      | the Entra tenant ID                                                         |
-   | `AZURE_SUBSCRIPTION_ID`                | the subscription that holds the signing account                             |
-   | `ARTIFACT_SIGNING_ENDPOINT`            | the account's regional endpoint, e.g. `https://eus.codesigning.azure.net`   |
-   | `ARTIFACT_SIGNING_CERTIFICATE_PROFILE` | the certificate profile name                                                |
-   | `WINDOWS_SIGNING_PUBLISHER`            | the certificate's common name, your validated legal name exactly            |
-   | `ARTIFACT_SIGNING_ACCOUNT`             | the signing account name; setting it turns signing on                       |
+   | Variable                               | Value                                                                     |
+   | -------------------------------------- | ------------------------------------------------------------------------- |
+   | `AZURE_CLIENT_ID`                      | the app registration's application (client) ID                            |
+   | `AZURE_TENANT_ID`                      | the Entra tenant ID                                                       |
+   | `AZURE_SUBSCRIPTION_ID`                | the subscription that holds the signing account                           |
+   | `ARTIFACT_SIGNING_ENDPOINT`            | the account's regional endpoint, e.g. `https://eus.codesigning.azure.net` |
+   | `ARTIFACT_SIGNING_CERTIFICATE_PROFILE` | the certificate profile name                                              |
+   | `WINDOWS_SIGNING_PUBLISHER`            | the certificate's common name, your validated legal name exactly          |
+   | `ARTIFACT_SIGNING_ACCOUNT`             | the signing account name; setting it turns signing on                     |
 
 10. **Selftest.** Run **Actions → Windows Signing Selftest → Run workflow**
     from `main`. It signs a throwaway binary through the release script,
@@ -421,12 +414,10 @@ Before the first signed release, dispatch **CI/CD** with
 
 ### After the first signed release
 
-The public docs still say Windows builds are unsigned. Once a signed
-release has shipped, replace those sentences in `docs/content/download.md`,
-`docs/content/guide/installation.md`, and
-`docs/content/guide/choose-your-install.md` with the publisher name, and
-keep a note that SmartScreen may warn until the new publisher has
-reputation.
+The public docs tell Windows users to expect an unsigned installer. Once a
+signed release has shipped, find those sentences with
+`rg -i 'code-signed|smartscreen' docs/content`, name the publisher instead, and
+keep a note that SmartScreen may warn until the new publisher has reputation.
 
 ### Maintenance
 
@@ -446,13 +437,9 @@ reputation.
 ## Version alignment
 
 `scripts/set-version.ts --verify` (or `just set-version-check <v>`) asserts
-every file above carries the same version; the release workflow runs it
-after stamping, and the CI `python-build` job independently rejects tags
-whose pyproject version does not match.
-
-Every version-bearing file now tracks the same number, so the only floor a
-new release has to clear is the latest tag, which validation enforces in
-step 1.
+every file above carries the same version. The release workflow runs it
+after stamping, and the CI `python-build` job rejects a tag whose pyproject
+version does not match.
 
 ## Rehearsals
 
