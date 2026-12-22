@@ -216,19 +216,36 @@ install_icons() {
   fi
 }
 
-has_effects() {
-  compgen -G "$1/*.html" >/dev/null
+# A single-effect build writes to the same folder, and an interrupted one stops
+# partway, so look for every effect in the source tree and not just for any page.
+require_built_effects() {
+  local entry name
+  for entry in "${ROOT_DIR}"/sdk/src/{effects,faces}/*/main.ts; do
+    name="$(basename "$(dirname "${entry}")")"
+    [[ -s "${ROOT_DIR}/effects/hypercolor/${name}.html" ]] ||
+      die "effects/hypercolor/${name}.html is missing or empty; run 'just effects-build' first"
+  done
 }
 
 # The complete copy lands beside the target before the old directory moves, so
 # a failed copy leaves the installed files as they were.
 replace_dir() {
   local source="$1" target="$2"
-  local staged="${target}.new" previous="${target}.old"
+  local previous="${target}.old" staged
 
-  rm -rf "${staged}"
-  install -d "${staged}"
-  cp -R "${source}/." "${staged}/" || die "could not copy ${source}; ${target} is unchanged"
+  install -d "$(dirname "${target}")"
+
+  # A run that stopped between the two moves below left the only installed copy here.
+  if [[ ! -e "${target}" && ! -L "${target}" && -e "${previous}" ]]; then
+    mv "${previous}" "${target}"
+  fi
+
+  staged="$(mktemp -d "${target}.new.XXXXXX")"
+  chmod 755 "${staged}"
+  if ! cp -R "${source}/." "${staged}/"; then
+    rm -rf "${staged}"
+    die "could not copy ${source}; ${target} is unchanged"
+  fi
 
   rm -rf "${previous}"
   if [[ -e "${target}" || -L "${target}" ]]; then
@@ -246,8 +263,7 @@ install_user_files() {
   require_file "${artifact_dir}/hypercolor"
   require_file "${artifact_dir}/hypercolor-app"
   require_file "${ROOT_DIR}/crates/hypercolor-ui/dist/index.html"
-  has_effects "${ROOT_DIR}/effects/hypercolor" ||
-    die "no built effects in effects/hypercolor/; run 'just effects-build' first"
+  require_built_effects
 
   info "using build artifacts from ${artifact_dir}"
 
