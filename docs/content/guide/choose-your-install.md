@@ -57,7 +57,7 @@ Every release already includes the full renderer and all the bundled effects, so
 ## What differs between systems
 
 - **Motherboard and memory lighting** works on Linux and Windows. macOS has no way to reach it.
-- **Screen lock and suspend** can dim your lights or turn them off on every system. The idle-dimming and laptop-lid settings are saved, but nothing triggers them yet.
+- **Screen lock and suspend** can dim your lights or turn them off on every system. The configuration file also has settings for idle dimming and the laptop lid, but nothing triggers them yet.
 - **Starting at login** is the desktop app's job on Windows and macOS. On Linux a user service runs the daemon, and the desktop app is optional.
 
 Once it is installed, [First launch](@/guide/first-launch.md) walks through the welcome screen and your first device.

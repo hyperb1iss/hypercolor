@@ -13,9 +13,9 @@ An agent that has a terminal, such as Claude Code or Codex, can use the [command
 
 The server is off until you enable it.
 
-**In the web UI:** open **Settings → Connectivity**. Under **Network**, open **Advanced** and turn on **MCP Server**.
+**In the web UI:** open **Settings → Network**, then **Advanced**, and turn on **AI assistants**.
 
-{{< img path="img/ui/ui-settings-mcp.webp" alt="Settings, Connectivity tab: the Network section with Advanced open and the MCP Server switch turned on" />}}
+{{< img path="img/ui/ui-settings-mcp.webp" alt="The Network settings with Advanced open and the switch that lets AI assistants connect turned on" />}}
 
 **In a terminal:**
 

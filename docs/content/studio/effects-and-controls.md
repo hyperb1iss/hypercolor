@@ -13,7 +13,7 @@ Click an effect, and it plays on the zone you have selected. Favorites and the c
 
 {{< img path="img/ui/ui-effect-controls.webp" alt="The Effects page: Apply to above the effects, and at the right the live preview with its zone tabs, the preset menu, and the effect's controls" />}}
 
-With more than one zone, **Apply to** beside the effects names the selected zone and lets you choose another. The zone tabs over the preview, the player in the sidebar, and the tabs in Studio all select the same zone. In the command palette, which opens with `Ctrl+K` (`⌘K` on a Mac), the zone's name is beside the search field.
+With more than one zone, **Apply to** beside the effects names the selected zone and lets you choose another. The zone tabs over the preview, the tabs in Studio, and the zone menu in the [sidebar's player](@/studio/now-playing-transport.md) all select the same zone. In the command palette, which opens with `Ctrl+K` (`⌘K` on a Mac), the zone's name is beside the search field.
 
 {{< img path="img/ui/ui-command-palette.webp" alt="The command palette with a search for neon, the matching effects, and the zone they apply to" />}}
 
@@ -21,7 +21,7 @@ The effect replaces the zone's layers, with two exceptions: layers you limited t
 
 If the zone shows a [locked scene](@/studio/scenes.md#locked-scenes), your effect still plays. The scene comes off that zone, unchanged.
 
-If the zone is off, or all output is paused, a **Resume** or **Resume all** button beside **Apply to** starts it again.
+If the zone is off, or all output is paused, the page says so above the controls, with a button that starts it again.
 
 Faces are not on the Effects page, because they play on screens. Add them in Studio; see [A screen's layers](@/studio/layers.md#a-screen-s-layers).
 
@@ -45,18 +45,18 @@ A picture or video layer has **Playback** settings instead:
 - What happens at the end: **Loop**, **Ping-pong** (forward, then back), or **Play once**.
 - **Auto-play**, which starts it as soon as the layer is on.
 
-Upload files on the **Media** page first, then add them from the **Media** tab of **Add layer**.
+Upload files on the **Media** page first. To play one, choose **Show on lights** there and pick a zone, or add it from the **Media** tab of **Add layer** in Studio.
 
 ## Effects that follow your screen
 
-An effect that reacts to your screen has a **Capture · Shared** group under its own controls:
+An effect that reacts to your screen has a **Screen capture** group under its own controls:
 
 | Control | What it does |
 | --- | --- |
 | **Saturation** | Makes the captured colors stronger or weaker |
 | **Brightness** | Makes them brighter or darker |
 | **Gamma** | Shapes the midtones; above 1 deepens the darks |
-| **Smoothing** | Sets how quickly your lights follow: low is calm, high is twitchy |
+| **Smoothing** | Sets how closely your lights follow: low follows gently, high follows every change |
 
 These are shared by the whole rig. Change one here, and every effect that follows your screen changes with it. To set up screen capture, see [Input capture](@/guide/input-capture.md).
 

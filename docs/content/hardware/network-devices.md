@@ -31,7 +31,7 @@ hypercolor devices discover
 hypercolor devices list
 ```
 
-{{< img path="img/ui/ui-devices.webp" alt="The Devices page of the web UI, with a card for each device and the Scan button in the header" />}}
+{{< img path="img/ui/ui-devices.webp" alt="The Devices page of the web UI, listing each device, with the Scan button in the header" />}}
 
 `discover` starts the scan and returns immediately, so give it a few seconds before you list. A scan covers every enabled driver. To narrow it, name the drivers you want, and give slow networks more time:
 
@@ -102,7 +102,7 @@ hypercolor service restart
 
 With the desktop app, quit it from its tray menu and open it again instead.
 
-To see a driver's current settings, run `hypercolor drivers controls wled`. The web UI has an on/off switch for each driver under **Settings > Connectivity > Device Discovery**; the other driver settings are not in the web UI. Turning a driver off disconnects its lights, and `hypercolor config set drivers.wled.enabled false` does the same.
+To see a driver's current settings, run `hypercolor drivers controls wled`. The web UI has a switch for each driver under **Settings > Finding devices**, in **What to look for**; the other driver settings are not in the web UI. Turning a driver off disconnects its lights, and `hypercolor config set drivers.wled.enabled false` does the same.
 
 ## See what a device reports
 
@@ -110,13 +110,13 @@ To see a driver's current settings, run `hypercolor drivers controls wled`. The 
 hypercolor devices controls "Desk Strip"
 ```
 
-This prints what the driver knows about one device: its address, model, firmware, LED count, frame rate, and details such as whether a Yeelight light is in music mode. Include it when you report a problem. Actions a device offers, such as **Refresh Topology**, are also on its Devices page under **Driver Controls**.
+This prints what the driver knows about one device: its address, model, firmware, LED count, frame rate, and details such as whether a Yeelight light is in music mode. Include it when you report a problem. Actions a device offers, such as **Refresh Topology**, are also on the Devices page, under its **Device options**.
 
 Not sure which light is which? `hypercolor devices identify "Desk Strip"` flashes it for five seconds.
 
 ## Pairing and credentials
 
-Hue and Nanoleaf need a button press on the device to prove you have it in front of you. In the web UI, an unpaired device shows a **Pair required** badge; click it and follow the prompt. From the command line:
+Hue and Nanoleaf need a button press on the device to prove you have it in front of you. In the web UI, an unpaired device reads **Needs pairing** on the Devices page; click **Pair** and follow the prompt. From the command line:
 
 ```bash
 hypercolor devices pair "Living Room Bridge"
@@ -126,7 +126,7 @@ Pairing only stores the credentials. The lights follow once Hypercolor has read 
 
 Hypercolor encrypts the credentials on disk and reuses them after a restart, so you pair once. You need to pair again only if you factory-reset the device or remove Hypercolor from it.
 
-To remove stored credentials, open the device on the Devices page and choose **Forget**, or call the API with the device's ID:
+To remove stored credentials, open the device on the Devices page and choose **Forget pairing**, or call the API with the device's ID:
 
 ```bash
 curl -X DELETE http://localhost:9420/api/v1/devices/<device-id>/pair

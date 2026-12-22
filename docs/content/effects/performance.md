@@ -11,7 +11,7 @@ This page is for people writing effects. If your lights stutter and you want the
 
 ## How the frame rate changes { #how-tiers-shift }
 
-The engine renders at 60, 45, 30, 20, or 10 FPS. After two slow frames in a row it drops one step. It climbs back one step after five seconds in which frames took no more than 70% of the time they have now and would also have fit into the shorter time of the next step. The **Target FPS** setting is the most it will use. [Adaptive FPS](@/architecture/render-pipeline.md#adaptive-fps) has the exact budgets.
+The engine renders at 60, 45, 30, 20, or 10 FPS. After two slow frames in a row it drops one step. It climbs back one step after five seconds in which frames took no more than 70% of the time they have now and would also have fit into the shorter time of the next step. The **Frame rate** setting is the most it will use. [Adaptive FPS](@/architecture/render-pipeline.md#adaptive-fps) has the exact budgets.
 
 ## Move with time, not with frames
 
@@ -101,7 +101,7 @@ When nothing receives the frames (no lights connected and no preview open), Hype
 
 ## Before you ship
 
-- It looks right with **Target FPS** set to 10 in **Settings**, only less smooth.
+- It looks right with **Frame rate** set to 10 in **Settings → Performance**, only less smooth.
 - It holds its frame rate with every slider at its most expensive end.
 - It keeps working when the canvas size changes while it runs.
 - It does not flash the whole canvas on every beat. [Audio](@/effects/audio.md#pick-the-right-field) has better ways to show one.

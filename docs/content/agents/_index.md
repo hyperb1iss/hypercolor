@@ -32,7 +32,7 @@ npx skills add hyperb1iss/hypercolor \
 
 Name your own agents after `-a`. [Skills](@/agents/skills.md) covers the others, and installing without `npx`.
 
-**2. Connect MCP, if you want it.** An agent with a terminal can skip this. Turn on **MCP Server** in the web UI under **Settings → Connectivity → Network → Advanced**, restart Hypercolor, then register it with your agent:
+**2. Connect MCP, if you want it.** An agent with a terminal can skip this. Turn on **AI assistants** in the web UI under **Settings → Network → Advanced**, restart Hypercolor, then register it with your agent:
 
 ```bash
 claude mcp add --transport http hypercolor http://localhost:9420/mcp    # Claude Code

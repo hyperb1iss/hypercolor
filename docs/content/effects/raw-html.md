@@ -77,7 +77,7 @@ You can open the file in a browser to see it move. To put it on your lights:
 hypercolor effects install gradient-drift.html --activate
 ```
 
-Or open **Effects** in the app and click **Install Effect**. [Publishing](@/effects/publishing.md#how-people-install-it) lists the other ways.
+Or open **Effects** in the app and click **Install effect**. [Publishing](@/effects/publishing.md#how-people-install-it) lists the other ways.
 
 ## What the page needs
 

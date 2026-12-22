@@ -53,7 +53,7 @@ The titles people see are safe to change: the effect's name, a control's label, 
 
 An effect is a script that runs on the machine that installs it, so install effects from people you trust.
 
-- **In the app:** open **Effects**, click **Install Effect**, and choose the file. A summary shows the name, author, controls, and any problems before anything is installed.
+- **In the app:** open **Effects**, click **Install effect**, and choose the file. A summary shows the name, author, controls, and any problems before anything is installed.
 - **From a terminal:** `hypercolor effects install aurora.html`. Add `--activate` to start it right away.
 - **By hand:** copy the file into the user effects folder. Hypercolor watches that folder and picks up changes. If the folder did not exist yet, run `hypercolor effects rescan` once.
 

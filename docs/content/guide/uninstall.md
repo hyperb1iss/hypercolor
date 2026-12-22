@@ -6,7 +6,7 @@ weight = 160
 
 Use the section that matches how you installed. Unless a section says otherwise, your scenes, layouts, and settings stay on the computer, so a later install picks up where you left off. [Delete your data](#delete-your-data) removes those too.
 
-On macOS and Linux, if the desktop app starts when you sign in, first turn that off under **Settings → Behavior → Session & Power → Start at Sign In**. The Windows uninstaller does it for you.
+On macOS and Linux, if the desktop app starts when you sign in, first turn that off under **Settings → Startup, sleep, and lock → Start at sign in**. The Windows uninstaller does it for you.
 
 You do not need to uninstall to upgrade. See [Upgrade Hypercolor](@/guide/installation.md#upgrade-hypercolor).
 

@@ -32,7 +32,7 @@ Each new version starts from the beginning: time, particles, and anything else y
 
 ## Reload on every save
 
-You can skip the upload step altogether. Tell Hypercolor to load effects straight from your workspace: in **Settings**, open **Developer** and add your `dist` folder to **Extra Effect Directories**, or put it in the [config file](@/guide/configuration.md):
+You can skip the upload step altogether. Tell Hypercolor to load effects straight from your workspace: in **Settings**, open **Developer** and add your `dist` folder to **Extra effect folders**, or put it in the [config file](@/guide/configuration.md):
 
 ```toml
 [effect_engine]

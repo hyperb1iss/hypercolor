@@ -61,7 +61,7 @@ Controllers appear with their bus address, such as `ASUS Aura Motherboard (SMBus
 
 ## Windows setup
 
-Windows needs the PawnIO driver and Hypercolor's SMBus service. Open **Settings → Device Discovery → Windows SMBus Support** in the desktop app to install or repair both, and approve the administrator prompt. Then scan as above.
+Windows needs the PawnIO driver and Hypercolor's SMBus service. In the desktop app, open **Settings → Finding devices**, click **Install** beside **Motherboard and memory lighting** to install or repair both, and approve the administrator prompt. Then scan as above.
 
 If nothing shows up, run `hypercolor diagnose --check devices`. Its **smbus broker** line fails when the service is installed but not running.
 

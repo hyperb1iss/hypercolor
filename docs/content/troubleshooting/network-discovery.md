@@ -37,7 +37,7 @@ hypercolor devices list
 
 The scan runs in the background, so wait until the timeout has passed before you list. A light listed as `known` was found. Before Hypercolor connects to it, it has to be [added to a zone](@/hardware/network-devices.md#add-a-new-light-to-a-zone). Hue and Nanoleaf need [pairing](@/hardware/network-devices.md#pairing-and-credentials) before that.
 
-If you get `Discovery target 'wled' is disabled by config (drivers.wled.enabled=false)`, the driver is turned off. Turn it on under **Settings > Connectivity > Device Discovery**, or run:
+If you get `Discovery target 'wled' is disabled by config (drivers.wled.enabled=false)`, the driver is turned off. Turn it on under **Settings > Finding devices**, or run:
 
 ```bash
 hypercolor config set drivers.wled.enabled true

@@ -43,8 +43,8 @@ hypercolor config set drivers.hue.bridge_ips '["192.168.1.42"]'
 The bridge only hands out a key right after someone presses its button, so the order matters:
 
 1. Press the **link button** on top of the bridge.
-2. Within 30 seconds, pair. On the Devices page of the web UI, click the bridge's
-   **Pair required** badge, then **Pair Bridge**. Or run:
+2. Within 30 seconds, pair. On the Devices page of the web UI, where the bridge reads
+   **Needs pairing**, click **Pair**, then **Pair Bridge**. Or run:
 
    ```bash
    hypercolor devices pair "<bridge name or ID>"

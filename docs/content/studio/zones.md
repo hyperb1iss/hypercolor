@@ -17,7 +17,7 @@ A new rig has one zone, **Main**. Add your devices to it from [Unassigned](#the-
 Add a second zone when parts of your rig should do different things. From then on:
 
 - Studio shows a tab per zone, and the device pane lists the other zones under the open one.
-- The preview on the Dashboard and the Effects page gets zone tabs, and the player in the sidebar gets a zone menu with that zone's power and brightness.
+- The preview on the Dashboard and the Effects page gets zone tabs, and the player in the sidebar gets the selected zone's power and brightness.
 - The [scene picker](@/studio/scenes.md#the-scene-picker) shows which zones each scene covers.
 
 Main is permanent. You can rename it, recolor it, turn it off, and empty it, but not delete it.

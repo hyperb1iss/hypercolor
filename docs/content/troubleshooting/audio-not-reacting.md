@@ -36,7 +36,7 @@ Sound is reaching Hypercolor, so look at what is drawing the lights.
   ```
 
 - **The zone may be told to ignore it.** Each zone can opt out of the rig's audio, and that choice survives changing scenes. In **Studio**, open the **Zone options** menu on the zone's tab and turn on **React to audio**.
-- **The signal may be too weak.** Hypercolor measures the real level, so music playing at very low volume gives a very small reaction. Turn the system volume up, or open **Advanced** in the Audio settings and lower **Noise Gate**. Anything quieter than the gate counts as silence.
+- **The signal may be too weak.** Hypercolor measures the real level, so music playing at very low volume gives a very small reaction. Turn the system volume up, or open **Advanced** in the Audio settings and lower **Quiet cutoff**. Anything quieter than the cutoff counts as silence.
 
 If beats are missed, or flash when they should not, see the [tuning advice in Audio setup](@/guide/audio-setup.md#troubleshooting).
 

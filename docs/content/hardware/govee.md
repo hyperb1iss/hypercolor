@@ -103,7 +103,7 @@ hypercolor devices pair "<cloud light>"
 
 The light is connected when the reply says **the device was activated**. If it only says that the key is already configured, the light is probably not in a zone yet. Go back to step 3, then run the command again.
 
-To remove the key, open the light on the Devices page and choose **Forget**.
+To remove the key, open the light on the Devices page and choose **Forget pairing**.
 
 ## Troubleshooting
 

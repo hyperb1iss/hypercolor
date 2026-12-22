@@ -14,7 +14,7 @@ Open the **Devices** page, or run:
 hypercolor devices list
 ```
 
-{{< img path="img/ui/ui-devices.webp" alt="The Devices page of the web UI, with a card for each device and the Scan button in the header" />}}
+{{< img path="img/ui/ui-devices.webp" alt="The Devices page of the web UI, listing each device, with the Scan button in the header" />}}
 
 The **Status** column tells you where each device stands:
 
@@ -81,7 +81,7 @@ Philips Hue and Nanoleaf want proof that you are near the device before they let
 - **Philips Hue:** press the round button on the bridge, then pair within 30 seconds.
 - **Nanoleaf:** hold the power button on the controller for 5 to 7 seconds, then pair.
 
-To pair, click **Pair required** on the device's card, or run:
+To pair, open the **Devices** page, where the device reads **Needs pairing**, and click **Pair**. Or run:
 
 ```bash
 hypercolor devices pair "Hue Bridge"

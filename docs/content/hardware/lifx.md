@@ -77,7 +77,7 @@ Each light appears on the canvas in its own shape:
   separately.
 
 If you add a tile or extend a strip, open the light on the Devices page and run **Refresh
-Topology** under **Driver Controls** so Hypercolor reads the layout again. From the command
+Topology** under **Device options** so Hypercolor reads the layout again. From the command
 line:
 
 ```bash

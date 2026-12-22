@@ -669,8 +669,10 @@ drawn for dark.
   Values that come to rest are written once, after a short settle, so a held
   key costs one write. Build a new numeric control on it, not a bare range
   input.
-- **Toggle.** The track fills with the accent when on (`.toggle-track-on`) and
-  the thumb springs across. Neither glows.
+- **Toggle.** The track fills with the accent when on and the thumb slides
+  across. Neither glows. `Switch` in `src/components/device_card.rs` fills the
+  track and keeps a white thumb; the one in `settings_controls.rs` fills it at
+  half strength and puts the full accent on the thumb.
 - **Color picker.** A glowing swatch button expands into a floating
   `.color-picker-popover`.
 - **Select.** `SilkSelect` (`src/components/silk_select.rs`) is the canonical
