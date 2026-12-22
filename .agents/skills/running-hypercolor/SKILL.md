@@ -31,10 +31,21 @@ curl -s http://127.0.0.1:9420/api/v1/system | jq '.data.status | {version, confi
 
 - **Read only.** `GET` requests, `hypercolor status`, and `effects capture` change
   nothing. `diagnose` is a `POST`, but it only inspects.
-- **Do not change it without saying so first.** Say what will change, save the
-  current look with `hypercolor scenes snapshot "Before testing"`, and put it back
-  when you finish with `hypercolor scenes activate "Before testing"`. The
-  `hypercolor-control` skill covers the commands.
+- **Do not change it without saying so first.** Say what will change, then work in
+  a scene of your own. Deleting it uncovers exactly what was there:
+
+  ```bash
+  export HYPERCOLOR_HOST=127.0.0.1 HYPERCOLOR_PORT=9420
+  scene=$(hypercolor scenes create "Agent test" --zone Desk -j | jq -r .id)
+  hypercolor scenes activate "$scene" --transition 0
+  # apply and look here
+  hypercolor scenes delete "$scene" --yes
+  ```
+
+  The two variables matter: without them the CLI may follow a saved connection to
+  another machine, not the daemon `curl` just showed you. Keep the ID, since two
+  scenes can share a name. Brightness and power of the whole rig belong to no
+  scene, so note their old values. The `hypercolor-control` skill has the rest.
 - **Do not stop it to free the port.** Run your own beside it, as below.
 
 These recipes look harmless and are not. Each one drives or changes whatever
@@ -45,13 +56,13 @@ daemon it reaches:
 | `just daemon`, `just dev`, `just tui-dev`, `just app` | Start a daemon that opens every supported device on the machine |
 | `just tui` | Does the same when nothing answers on `:9420` |
 | `just capture-screenshots` | Applies one effect after another, then clears the scene. It does not restore |
-| `just capture-faces` | Changes the faces of the Face Dev simulators, then restores them |
-| `just face-dev NAME` | Installs a face and creates simulated displays |
+| `just capture-faces` | Changes the saved faces of the Face Dev simulators, then puts back what was on screen, which is not always what was saved |
+| `just face-dev NAME` | Installs a face and saves it on two simulated displays. It takes over any simulator of the same size and shape |
 | `just simulator-demo`, `just simulator-smoke` | Edit and re-apply the active layout |
 | `hypercolor-debug detect` | Probes the same USB and SMBus hardware as the daemon |
 
-To aim them at another daemon, pass `--daemon URL` to the capture recipes, and set
-`HYPERCOLOR_URL` for `just face-dev`.
+Run the capture and face recipes against a daemon of your own, below. Pass
+`--daemon URL` to the capture recipes, and set `HYPERCOLOR_URL` for `just face-dev`.
 
 ## Run your own beside it
 
@@ -119,9 +130,9 @@ empty. To write or tune an effect, use the `effect-livecoding` skill instead.
   `--no-default-features --features builtin-drivers,wgpu`.
 - **Judge speed in the `preview` or `release` profile**, never `dev`.
 - **A fresh checkout has no effects and no web UI.** Run `just effects-build` and
-  `just ui-build` once. The `just` recipes point the daemon at
-  `effects/hypercolor`. A binary you start yourself needs
-  `HYPERCOLOR_EFFECTS_DIR` set.
+  `just ui-build` once. A binary under the checkout's `target/` finds
+  `effects/hypercolor` by itself. With a target directory elsewhere, set
+  `HYPERCOLOR_EFFECTS_DIR`.
 - **The web UI on `:9420` is the last `just ui-build`**, not your source. The daemon
   finds `crates/hypercolor-ui/dist` relative to its working directory. `:9430` is
   the dev server, and it proxies the API to `:9420`, so it controls whichever

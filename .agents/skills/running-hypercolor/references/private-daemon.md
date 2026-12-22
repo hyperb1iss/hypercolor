@@ -40,7 +40,7 @@ XDG_CONFIG_HOME="$run/config" XDG_DATA_HOME="$run/data" \
 XDG_STATE_HOME="$run/state" XDG_CACHE_HOME="$run/cache" \
 XDG_RUNTIME_DIR="$run/runtime" TMPDIR="$run/tmp" \
 HYPERCOLOR_EFFECTS_DIR="$repo/effects/hypercolor" \
-setsid unshare -Urn env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY \
+setsid unshare -Urn env -u RUST_LOG -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY \
   sh -c 'ip link set lo up && echo $$ > "$0/pid" && exec "$@"' "$run" \
   "$repo/target/preview/hypercolor-daemon" -c "$run/config.toml" --log-level debug \
   > "$run/daemon.log" 2>&1 < /dev/null &
@@ -50,6 +50,7 @@ Why each part is there:
 
 - **The config is a copy.** The daemon saves settings changes back to the file it was
   given, and the original is tracked in git.
+- **`RUST_LOG` is unset**, because it would override `--log-level`.
 - **`-c` with discovery and drivers off** keeps it away from the user's devices. The
   namespace does not: device nodes are still visible inside it.
 - **Private XDG directories** keep it out of the user's scenes, credentials, and
@@ -80,22 +81,27 @@ It must print your copy of the config. Without `nsenter`, the same request reach
 the user's daemon. **That is the easiest mistake to make here.** Every command below
 needs the prefix.
 
+Then list the hardware it holds open:
+
 ```bash
-grep -c "attempting USB connect" /path/to/your/scratch/private-daemon/daemon.log
+ls -l /proc/PID/fd | grep -E 'hidraw|i2c-|bus/usb|ttyUSB|ttyACM'
 ```
 
-It must print `0` (`grep -c` then exits 1, which is fine here). If it prints anything
-else, stop the daemon: it is talking to real hardware.
+It must print nothing. If it prints anything, stop the daemon: it is talking to real
+hardware.
 
 ## 3. Drive it
 
-The CLI reads the user's connection profile, which may name another machine, so
-name the host:
+The CLI reads the user's connection profile, which may name another machine and hold
+its key, so give it the private config directory:
 
 ```bash
-nsenter --preserve-credentials -U -n -t PID env HYPERCOLOR_HOST=127.0.0.1 HYPERCOLOR_PORT=9420 target/preview/hypercolor status
-nsenter --preserve-credentials -U -n -t PID env HYPERCOLOR_HOST=127.0.0.1 HYPERCOLOR_PORT=9420 target/preview/hypercolor effects activate borealis
+nsenter --preserve-credentials -U -n -t PID env XDG_CONFIG_HOME=/path/to/your/scratch/private-daemon/config target/preview/hypercolor status
+nsenter --preserve-credentials -U -n -t PID env XDG_CONFIG_HOME=/path/to/your/scratch/private-daemon/config target/preview/hypercolor effects activate borealis
 ```
+
+If `HYPERCOLOR_HOST`, `HYPERCOLOR_PORT`, or `HYPERCOLOR_API_KEY` is set in your shell,
+unset it first.
 
 This daemon is yours, so change anything you like. One exception: never run a
 device discovery without a target. If you need one, use `--target pixel`.
@@ -107,7 +113,7 @@ device discovery without a target. If you need one, use `--target pixel`.
   ```bash
   nsenter --preserve-credentials -U -n -t PID curl -s -X POST http://127.0.0.1:9420/api/v1/simulators/displays \
     -H 'content-type: application/json' \
-    -d '{"name":"Test round","width":480,"height":480,"circular":true,"enabled":true}'
+    -d '{"name":"Test round","width":320,"height":320,"circular":true,"enabled":true}'
   ```
 
   It does not count as an output, so it renders only while something watches it.
