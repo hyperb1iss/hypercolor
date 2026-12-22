@@ -239,9 +239,15 @@ fn ShowOnLights(asset_id: AssetId, name: Memo<String>) -> impl IntoView {
         });
     };
 
+    // Studio opens on a zone that has the file: the picked one when it does.
     let open_studio = move |_: web_sys::MouseEvent| {
-        if let Some(zone) = target.get_untracked() {
-            zones.focused_zone.set(Some(zone.id));
+        let zone = if shown_here.get_untracked() {
+            target.get_untracked().map(|zone| zone.id)
+        } else {
+            showing.with_untracked(|zones| zones.first().map(|(id, _)| id.clone()))
+        };
+        if let Some(zone) = zone {
+            zones.focused_zone.set(Some(zone));
         }
     };
 

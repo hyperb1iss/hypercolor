@@ -460,7 +460,7 @@ pub fn IdentifyButton(
             <span class="inline-flex" class=("animate-pulse", move || flashing.get())>
                 <Icon icon=LuZap width="14px" height="14px" />
             </span>
-            {with_label.then(|| move || if flashing.get() { "Flashing" } else { "Identify" })}
+            {with_label.then_some(move || if flashing.get() { "Flashing" } else { "Identify" })}
         </button>
     }
 }

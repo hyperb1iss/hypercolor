@@ -50,6 +50,17 @@ fn binding(slot_id: &str, instances: u32) -> ComponentBindingSummary {
 }
 
 #[test]
+fn a_controller_with_one_output_still_says_what_is_plugged_in() {
+    // WLED calls its only output "Main", and so does a hand-configured
+    // pixel controller.
+    for class in ["controller", "hub"] {
+        let channels = device_channels(&device(class, &[("Main", 144)]), &[slot("Main", 144)], &[]);
+        assert_eq!(channels.len(), 1, "{class}");
+        assert!(channels[0].takes_components, "{class}");
+    }
+}
+
+#[test]
 fn a_serial_number_is_not_part_of_a_channel_name() {
     assert_eq!(
         tidy_channel_name("iCUE LINK H-Series AIO (0242EC0E0018B364036A7A0100)"),
@@ -85,7 +96,8 @@ fn a_controller_takes_components_and_a_keyboard_does_not() {
     assert!(device_channels(&keyboard, &[slot("keys", 100)], &[]).is_empty());
 
     // So is the one part of a mouse whose driver does not say it is one.
-    let mouse = device("other", &[("Main", 11)]);
+    let mut mouse = device("other", &[("Main", 11)]);
+    mouse.name = "Basilisk V3".to_owned();
     assert!(device_channels(&mouse, &[slot("Main", 11)], &[]).is_empty());
 
     // A screen has no light to wire.

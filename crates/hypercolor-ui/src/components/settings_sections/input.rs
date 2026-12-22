@@ -99,6 +99,13 @@ pub fn InputSection(
     ]);
 
     let input_status = expect_context::<SettingsStatus>();
+    let interaction_diagnostics = Memo::new(move |_| {
+        input_status
+            .get()
+            .and_then(Result::ok)
+            .map(|status| source_diagnostics_fields(&status.input, "interaction"))
+            .unwrap_or_default()
+    });
     let (authorizing, set_authorizing) = signal(false);
     let (authorization_error, set_authorization_error) = signal(None::<String>);
     let authorize_keyboard = move |_| {
@@ -204,13 +211,7 @@ pub fn InputSection(
                     options=route_options
                     on_change=on_change
                 />
-                {move || {
-                    let status = input_status.get().and_then(Result::ok)?;
-                    source_diagnostics_view(source_diagnostics_fields(
-                        &status.input,
-                        "interaction",
-                    ))
-                }}
+                <SourceDiagnostics fields=interaction_diagnostics />
             </AdvancedDisclosure>
             <SectionReset
                 section_label="Keyboard and mouse"
@@ -273,14 +274,19 @@ pub(super) fn source_diagnostics_fields(
         .collect()
 }
 
-pub(super) fn source_diagnostics_view(
-    fields: Vec<SourceDiagnosticsDisplayField>,
-) -> Option<impl IntoView> {
-    (!fields.is_empty()).then(|| {
-        view! {
+/// What a source reports about itself. Its rows follow each status update,
+/// and an open disclosure stays open through them.
+#[component]
+pub(super) fn SourceDiagnostics(
+    #[prop(into)] fields: Signal<Vec<SourceDiagnosticsDisplayField>>,
+) -> impl IntoView {
+    let reported = Memo::new(move |_| fields.with(|fields| !fields.is_empty()));
+    view! {
+        <Show when=move || reported.get()>
             <AdvancedDisclosure label="Technical details">
                 <dl class="space-y-1.5 pb-3 text-xs">
-                    {fields
+                    {move || fields
+                        .get()
                         .into_iter()
                         .map(|field| view! {
                             <div class="flex items-start justify-between gap-4">
@@ -291,8 +297,8 @@ pub(super) fn source_diagnostics_view(
                         .collect_view()}
                 </dl>
             </AdvancedDisclosure>
-        }
-    })
+        </Show>
+    }
 }
 
 fn macos_keyboard_restart_coordinates(

@@ -698,25 +698,32 @@ fn LoadingList() -> impl IntoView {
 #[derive(Clone, Copy)]
 struct Scan {
     active: RwSignal<bool>,
+    /// Which scan is running, so an earlier one's time limit can't end it.
+    run: StoredValue<u64>,
+    devices: LocalResource<crate::api::ApiResult<Vec<DeviceSummary>>>,
 }
 
 /// The daemon answers a scan request at once and reports its end as an
 /// event, so the button stays busy until that event arrives.
 fn use_scan(ctx: DevicesContext, ws: WsContext) -> Scan {
-    let active = RwSignal::new(false);
+    let scan = Scan {
+        active: RwSignal::new(false),
+        run: StoredValue::new(0),
+        devices: ctx.devices_resource,
+    };
     Effect::new(move |_| {
         let finished = ws.last_device_event.with(|event| {
             event
                 .as_ref()
                 .is_some_and(|event| event.event_type == "device_discovery_completed")
         });
-        if finished && active.get_untracked() {
-            active.set(false);
-            ctx.devices_resource.refetch();
+        if finished && scan.active.get_untracked() {
+            scan.active.set(false);
+            scan.devices.refetch();
             toasts::toast_info("Scan finished");
         }
     });
-    Scan { active }
+    scan
 }
 
 impl Scan {
@@ -725,13 +732,25 @@ impl Scan {
             return;
         }
         self.active.set(true);
+        self.run.update_value(|run| *run += 1);
+        let run = self.run.get_value();
         leptos::task::spawn_local(async move {
-            if let Err(error) = crate::api::discover_devices().await {
+            let asked = crate::api::discover_devices().await;
+            let failed = asked.is_err();
+            if let Err(error) = asked {
                 toasts::toast_error(&format!("Could not scan: {error}"));
             } else {
                 sleep(SCAN_LIMIT).await;
             }
-            let _ = self.active.try_set(false);
+            let still_running = self.run.try_get_value() == Some(run)
+                && self.active.try_get_untracked().unwrap_or(false);
+            if still_running {
+                self.active.set(false);
+                // No word of its end. What it found so far still counts.
+                if !failed {
+                    self.devices.refetch();
+                }
+            }
         });
     }
 }

@@ -182,6 +182,13 @@ pub fn CaptureSection(
         on_reset.run("capture.calibration".to_owned());
     });
     let capture_status = expect_context::<SettingsStatus>();
+    let screen_diagnostics = Memo::new(move |_| {
+        capture_status
+            .get()
+            .and_then(Result::ok)
+            .map(|status| input::source_diagnostics_fields(&status.input, "screen"))
+            .unwrap_or_default()
+    });
     let capture_locked = crate::config_state::protected_write_locked("capture.source");
 
     // Monitor picker data. Empty means the platform's backend owns source
@@ -481,13 +488,7 @@ pub fn CaptureSection(
                         on_reset=reset_calibration
                     />
                 </AdvancedDisclosure>
-                {move || {
-                    let status = capture_status.get().and_then(Result::ok)?;
-                    input::source_diagnostics_view(input::source_diagnostics_fields(
-                        &status.input,
-                        "screen",
-                    ))
-                }}
+                <input::SourceDiagnostics fields=screen_diagnostics />
             </AdvancedDisclosure>
             <SectionReset
                 section_label="Screen capture"

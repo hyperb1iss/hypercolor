@@ -64,20 +64,24 @@ const WHOLE_DEVICE: [&str; 2] = ["main", "grid"];
 
 /// Whether a device's lights are built in, so nothing can be plugged in.
 fn has_fixed_lights(device: &DeviceSummary) -> bool {
-    let is_one_piece = matches!(
-        device.segments.as_slice(),
-        [only] if WHOLE_DEVICE.contains(&only.name.to_lowercase().as_str())
-    );
-    is_one_piece
-        || matches!(
-            classify_device(device),
-            DeviceClass::Keyboard
-                | DeviceClass::Mouse
-                | DeviceClass::Audio
-                | DeviceClass::Display
-                | DeviceClass::Memory
-                | DeviceClass::SmartLight
-        )
+    match classify_device(device) {
+        DeviceClass::Keyboard
+        | DeviceClass::Mouse
+        | DeviceClass::Audio
+        | DeviceClass::Display
+        | DeviceClass::Memory
+        | DeviceClass::SmartLight => true,
+        // A controller lights whatever is wired to it. One with a single
+        // output calls it "Main" too, and somebody plugged that in.
+        DeviceClass::Hub
+        | DeviceClass::Controller
+        | DeviceClass::NetworkController
+        | DeviceClass::Motherboard => false,
+        DeviceClass::Other => matches!(
+            device.segments.as_slice(),
+            [only] if WHOLE_DEVICE.contains(&only.name.to_lowercase().as_str())
+        ),
+    }
 }
 
 fn segment_of<'a>(

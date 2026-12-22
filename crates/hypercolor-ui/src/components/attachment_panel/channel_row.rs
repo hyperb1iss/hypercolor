@@ -30,6 +30,9 @@ const MATRIX_SIDE: u32 = 64;
 const NUMBER_FIELD: &str = "rounded-md border border-edge-subtle bg-surface-base px-1.5 py-1 text-right text-xs \
      tabular-nums text-fg-primary outline-none focus:border-accent-muted pointer-coarse:min-h-11";
 
+const TEXT_FIELD: &str = "rounded-md border border-edge-subtle bg-surface-base px-2 py-1 text-xs font-medium \
+     text-fg-primary placeholder:text-fg-tertiary outline-none focus:border-accent-muted pointer-coarse:min-h-11";
+
 type Templates = StoredValue<Vec<api::TemplateSummary>>;
 
 /// A template for a strip or matrix described by hand, or `None` for a row
@@ -524,6 +527,9 @@ fn ComponentRow(
             .unwrap_or_else(|| kind.to_owned())
     };
     let shown_name = Signal::derive(shown_name);
+    // A library component has its own name. A strip or matrix described by
+    // hand is whatever its owner calls it, and says so in Studio.
+    let made_by_hand = !matches!(row.kind, ComponentDraft::Component { .. });
 
     let leds = move || {
         current.with(|row| {
@@ -614,9 +620,33 @@ fn ComponentRow(
                 <Icon icon=icon width="14px" height="14px" />
             </span>
             <div class="min-w-0 flex-1 space-y-1">
-                <p class="text-xs font-medium leading-snug text-fg-primary [overflow-wrap:anywhere]">
-                    {move || shown_name.get()}
-                </p>
+                {if made_by_hand {
+                    view! {
+                        <input
+                            type="text"
+                            class=format!("w-full max-w-56 {TEXT_FIELD}")
+                            aria-label=format!("{kind} name")
+                            placeholder=kind
+                            maxlength="64"
+                            prop:value=move || {
+                                current.with(|row| {
+                                    row.as_ref().map(|row| row.name.clone()).unwrap_or_default()
+                                })
+                            }
+                            on:input=move |ev| {
+                                if let Some(name) = Input::from_event(ev).value::<String>() {
+                                    change(&|row| row.name.clone_from(&name));
+                                }
+                            }
+                        />
+                    }.into_any()
+                } else {
+                    view! {
+                        <p class="text-xs font-medium leading-snug text-fg-primary [overflow-wrap:anywhere]">
+                            {move || shown_name.get()}
+                        </p>
+                    }.into_any()
+                }}
                 <div class="text-caption text-fg-tertiary">{details}</div>
             </div>
             <Show when=move || target.get().is_some()>

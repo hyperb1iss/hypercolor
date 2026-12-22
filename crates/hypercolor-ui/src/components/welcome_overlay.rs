@@ -93,10 +93,11 @@ pub fn WelcomeOverlay() -> impl IntoView {
             }),
         );
     });
-    let needs_bridge = Signal::derive(move || {
-        unclaimed
-            .get()
-            .is_some_and(|result| result.is_ok_and(|devices| !devices.is_empty()))
+    // Hardware a native driver could light is a switch away, not a bridge.
+    let may_need_bridge = Signal::derive(move || {
+        unclaimed.get().is_some_and(|result| {
+            result.is_ok_and(|devices| devices.iter().any(|device| device.claimable_by.is_none()))
+        })
     });
 
     view! {
@@ -146,10 +147,10 @@ pub fn WelcomeOverlay() -> impl IntoView {
                             />
                         </ul>
 
-                        <Show when=move || needs_bridge.get()>
+                        <Show when=move || may_need_bridge.get()>
                             <WelcomeOffer
-                                title="Some of your hardware needs OpenRGB"
-                                detail="Hypercolor can't control it alone yet. OpenRGB is a free app that can, and the two work together."
+                                title="Is something still dark?"
+                                detail="Some of what's plugged in isn't supported by Hypercolor on its own. If it has lights, OpenRGB is a free app that may reach them, and the two work together."
                                 action="Set up OpenRGB"
                                 disabled=dismissing
                                 on_pick=Callback::new(move |()| leave.run(Some(DISCOVERY_SETTINGS)))

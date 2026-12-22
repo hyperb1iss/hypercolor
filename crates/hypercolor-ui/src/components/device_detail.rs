@@ -214,8 +214,10 @@ fn KnownDevice(
 
             <Screen device=device title=title group=group />
 
+            // The switch is there whatever state the device is in: turning one
+            // off is how to be done with a device nobody means to pair.
+            <Settings device=device group=group reachable=has_settings />
             <Show when=move || has_settings.get()>
-                <Settings device=device group=group />
                 <Placement entry=entry />
                 <DeviceDriverControls device_id=id.get_value() />
                 <WiringPanel device_id=Signal::stored(id.get_value()) device=device />
@@ -455,6 +457,8 @@ fn Screen(
 fn Settings(
     device: Memo<Option<DeviceSummary>>,
     group: Memo<Option<DeviceGroup>>,
+    /// Whether it has ever been reached, so its light can be set.
+    reachable: Memo<bool>,
 ) -> impl IntoView {
     let devices = expect_context::<DevicesContext>().devices_resource;
     let enabled =
@@ -510,7 +514,7 @@ fn Settings(
                     />
                 </div>
             </Show>
-            <Show when=move || enabled.get()>
+            <Show when=move || enabled.get() && reachable.get()>
                 <div class="-mx-3">
                     <ValueSlider
                         label="Brightness"
