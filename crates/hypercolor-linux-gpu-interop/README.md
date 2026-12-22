@@ -4,8 +4,8 @@
 
 Servo renders HTML canvas effects into an OpenGL framebuffer on its own
 thread. Hypercolor composites those frames using wgpu (Vulkan-backed). The
-naive path is a CPU readback (`glReadPixels`) on every frame — at 640×480
-and 60 fps that is roughly 74 MB/s of PCIe traffic. This crate eliminates
+naive path is a CPU readback (`glReadPixels`) on every frame, which at 640×480
+and 60 fps is roughly 74 MB/s of PCIe traffic. This crate eliminates
 the readback by using `VK_KHR_external_memory_fd` and
 `GL_EXT_memory_object_fd` to allocate a Vulkan image with exportable
 memory, give OpenGL a view of it via a POSIX file descriptor, blit the
@@ -36,12 +36,12 @@ and `wgpu-hal`.
 
 **Primary entry point**
 
-- `LinuxGlFramebufferImporter` — allocates a pool of `ImportedFrameSlot`s at
+- `LinuxGlFramebufferImporter`: allocates a pool of `ImportedFrameSlot`s at
   startup (default 8), then on each frame blits the GL source into the next
   available slot. Two import modes:
-  - `import_framebuffer()` — blocking: blits and waits for GPU sync before
+  - `import_framebuffer()`: blocking: blits and waits for GPU sync before
     returning.
-  - `import_framebuffer_pipelined()` — non-blocking: queues a blit and returns
+  - `import_framebuffer_pipelined()`: non-blocking: queues a blit and returns
     the most recently completed slot, overlapping GPU work with CPU rendering.
 
 **Output types** (defined in `hypercolor-gpu-frame`, re-exported here)
@@ -56,30 +56,30 @@ and `wgpu-hal`.
 
 **Descriptors and formats**
 
-- `LinuxGlFramebufferImportDescriptor` — validated frame description (width,
+- `LinuxGlFramebufferImportDescriptor`: validated frame description (width,
   height, `ImportedFrameFormat`). Crate-owned.
-- `ImportedFrameFormat` — re-exported from `hypercolor-gpu-frame`; currently
-  only `Rgba8Unorm`. This crate adds `LinuxImportedFrameFormatExt`, which
-  projects it onto GL internal formats and Vulkan formats.
+- `ImportedFrameFormat`: re-exported from `hypercolor-gpu-frame`. This crate
+  adds `LinuxImportedFrameFormatExt`, which projects it onto GL internal formats
+  and Vulkan formats; only `Rgba8Unorm` maps, and every other format is refused.
 
 **Extension loading**
 
-- `GlExternalMemoryFunctions` — loaded `GL_EXT_memory_object_fd` entry points.
+- `GlExternalMemoryFunctions`: loaded `GL_EXT_memory_object_fd` entry points.
   Load via `load_from_process()` (dlopen into libGL/libEGL) or `load_from()`
   with a custom proc-address callback.
-- `GlFramebufferSource` — `CurrentRead` or `Framebuffer(Option<NativeFramebuffer>)`.
+- `GlFramebufferSource`: `CurrentRead` or `Framebuffer(Option<NativeFramebuffer>)`.
 
 **Diagnostics**
 
-- `LinuxGpuImportCapabilities` — reports which required extensions are present
+- `LinuxGpuImportCapabilities`: reports which required extensions are present
   or missing.
-- `check_wgpu_vulkan_external_memory_fd()` — single capability check.
-- `report_linux_gpu_import_capabilities()` — full capability report.
+- `check_wgpu_vulkan_external_memory_fd()`: single capability check.
+- `report_linux_gpu_import_capabilities()`: full capability report.
 
 **One-shot imports (no pooling)**
 
 - `import_gl_framebuffer_to_wgpu()` /
-  `import_gl_framebuffer_to_wgpu_from_process()` — for low-frequency use only.
+  `import_gl_framebuffer_to_wgpu_from_process()`: for low-frequency use only.
 
 ## Feature flags
 
@@ -91,6 +91,6 @@ and `wgpu-hal`.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source
 RGB lighting orchestration for Linux, Windows, and macOS. Licensed under
 Apache-2.0.

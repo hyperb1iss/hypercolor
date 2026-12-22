@@ -1,65 +1,77 @@
 # hypercolor-app
 
-*Production unified desktop front door — starts and supervises the daemon, owns the tray.*
+*The desktop app: starts and supervises the daemon, owns the tray, and shows the web UI.*
 
-hypercolor-app is the one-click packaged experience for Hypercolor. It owns the full
-application lifecycle: it embeds a Tauri 2 webview and system tray, supervises a bundled
-`hypercolor-daemon` child process (or defers to a running systemd user service on Linux, or
-an already-running daemon), handles platform concerns like autostart registration, a
-single-instance guard, and minimized-start support. The window hides instead of closing when
-the user presses the close button, so the daemon keeps running in the tray. Installation of
-bundled runtime assets (effects, UI) from the Tauri resource directory is handled on first
-launch.
+This is what the Windows and macOS installers put on a machine, and what Linux users get as
+the app entry. It is a Tauri 2 shell around the web UI plus the platform work a browser
+cannot do: finding or starting a daemon, a tray menu, single-instance handling, autostart,
+elevated Windows setup, and its own part in an update. Closing the window hides it, so the
+tray and the lights stay on.
 
-## Role in the Workspace
+The app never links the daemon. It runs `hypercolor-daemon` as a child process, or adopts one
+that is already running or that a service manager owns, and then talks to it over HTTP and
+WebSocket like any other client.
 
-Leaf binary. Depends on hypercolor-core and hypercolor-types for config path resolution,
-hypercolor-macos-owner for the shared daemon-ownership handoff, hypercolor-linux-session on
-Linux and hypercolor-macos-input on macOS, plus Tauri 2 and several Tauri plugins. Has no
-direct dependency on hypercolor-daemon. It is a full workspace member, so `cargo check
---workspace`, `just check`, `just lint`, and `just test` all cover it; the Tauri bundle is
-produced by a separate job.
+## Position in the Workspace
 
-## Binary
-
-| Binary | Description |
-|--------|-------------|
-| `hypercolor-app` | Unified desktop app — starts daemon, owns tray, manages window |
+- Depends on: `hypercolor-core` and `hypercolor-types` for paths and shared vocabulary,
+  `hypercolor-macos-owner` for daemon ownership, `hypercolor-openrgb-host` for the OpenRGB
+  bridge, plus Tauri 2 and its plugins. On Linux also `hypercolor-linux-session`, on macOS
+  `hypercolor-macos-input`, on Windows `hypercolor-install`
+- Consumed by: nothing. It is a leaf binary and a full workspace member, so `just check`,
+  `just lint`, and `just test` cover it
+- Must not depend on `hypercolor-daemon`
 
 ## Key Modules
 
 | Module | Responsibility |
-|--------|---------------|
-| `supervisor` | Resolves daemon path candidates, probes health, defers to systemd, spawns child daemon |
-| `tray` | Registers tray icon and context menu |
-| `window` | Window show/hide helpers; hide-on-close behavior |
-| `first_run` | Installs bundled runtime assets to the data directory on first launch |
-| `ownership` | macOS daemon-owner selection and durable handoff |
-| `helper_client` | Talks to the signed elevated Windows helper |
-| `diagnostics` | One-click support bundle: app and daemon logs, system identification, PawnIO status |
-| `cli` | `--quit` / `--minimized` / `--show` argument parsing |
-| `daemon_client` | Lightweight async daemon health client |
+|---|---|
+| `supervisor` | Finds the bundled daemon, UI, and effects; probes for an existing daemon; spawns and watches the child |
+| `supervisor::plan` | The pure decision table: adopt, start, spawn, or hold. No OS calls, so test launch behavior here |
+| `tray` | Tray icon, menu, and actions |
+| `daemon_client` | REST bootstrap, WebSocket subscriptions, mDNS discovery, switching servers |
+| `zone_tracker` | Decides which zone news is worth rebuilding the native menu for |
+| `window` | Show, hide, hide on close, and the rule that only the bundled app origin loads |
+| `first_run` | The marker file behind the welcome overlay |
+| `ownership` | macOS: which daemon owns the machine (app, launchd, or Homebrew) and moving between them |
+| `helper_client`, `support` | Windows: elevated operations through `hypercolor-windows-helper`, and PawnIO status |
+| `autostart` | Windows: keeps "start with Windows" pointed at the stable launcher |
+| `macos_update`, `windows_update` | Leaving cleanly when an update replaces the running app |
+| `diagnostics` | The support bundle: logs, system identification, PawnIO status |
 
-## CLI Arguments
+## Arguments and Environment
 
-| Flag | Effect |
-|------|--------|
-| `--minimized` / `--hidden` | Start with main window hidden |
-| `--show` | Bring an already-running instance to the foreground |
-| `--quit` | Ask an already-running instance to quit |
+| Input | Effect |
+|---|---|
+| `--minimized`, `--hidden` | Start with the main window hidden |
+| `--show` | Bring the running instance forward |
+| `--quit` | Ask the running instance to quit |
+| `HYPERCOLOR_URL` | Talk to this daemon instead of `http://127.0.0.1:9420` |
+
+Unknown arguments are ignored, so flags the OS adds do not block startup.
 
 ## Platform Notes
 
-- **Linux** — defers to `hypercolor.service` systemd user service if active; uses WebKitGTK;
-  re-execs with WebKit environment variables if needed
-- **Windows** — uses a Win32 Job Object to tie daemon lifetime to the app process
-- **macOS** — registers a Launch Agent for autostart via tauri-plugin-autostart
+- **Linux:** uses `hypercolor.service` when that systemd user unit is active or enabled, and
+  spawns a daemon only when it is neither. On NVIDIA under Wayland the app re-executes itself
+  with explicit sync disabled, because WebKitGTK needs that before it loads (`linux_webkit`).
+- **Windows:** a kill-on-close job object ties the daemon to the app process.
+- **macOS:** autostart is a Launch Agent. A translocated copy (one opened straight from the
+  disk image) leaves daemons and autostart alone.
 
 ## Cargo Features
 
-None defined in `[features]`. Platform-conditional behavior is wired via `[target]` deps.
+| Feature | Default | Description |
+|---|---|---|
+| `managed-update` | no | Set only by official release builds: the app registers its own bundle for updates |
+
+## Running It
+
+`just app` builds the UI, the effects, the daemon, and the shell, then starts it. The daemon
+it starts drives real hardware. `just app-bundle` produces the installable bundle.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source RGB lighting
-orchestration for Linux, Windows, and macOS. Apache-2.0 licensed.
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source RGB
+lighting orchestration for Linux, Windows, and macOS. Licensed under
+Apache-2.0.

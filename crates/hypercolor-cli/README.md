@@ -1,92 +1,81 @@
 # hypercolor
 
-*The primary user-facing command line for Hypercolor.*
+*The `hypercolor` command line, and the library that extends it.*
 
-This crate (package `hypercolor`, in `crates/hypercolor-cli`) builds the `hypercolor` binary, the
-main interface for controlling Hypercolor from a terminal. It does not include the daemon; it
-communicates with a running one over HTTP REST (port 9420 by default) and
-renders output as styled tables, plain text, or JSON via the `opaline` theming layer. When built
-with the `tui` feature (on by default), `hypercolor tui` hands off to hypercolor-tui for the
-full-screen terminal UI rather than routing through the REST client.
+This crate (package `hypercolor`, in `crates/hypercolor-cli`) builds the `hypercolor`
+binary. It never drives hardware itself: every lighting command talks to a running daemon
+over REST (`localhost:9420` unless a flag, an environment variable, or a `cli.toml` profile
+says otherwise) and prints a styled table, plain text, or JSON.
 
-## Role in the Workspace
+`hypercolor --help` lists the commands, and `docs/content/api/cli.md` is the full reference.
 
-Leaf binary. Depends on hypercolor-core, hypercolor-types, hypercolor-color, and
-hypercolor-platform-fs for shared vocabulary and config helpers; `opaline` for output
-theming; hypercolor-macos-owner on macOS for the `service choose-owner` handoff; and
-optionally on hypercolor-tui (feature-gated). Nothing in the workspace depends on this
-crate.
+## Position in the Workspace
 
-## Binary
+- Depends on: `hypercolor-types` and `hypercolor-color` for shared vocabulary,
+  `hypercolor-core` and `hypercolor-platform-fs` for config paths, `hypercolor-install` for
+  the hidden installer commands, `hypercolor-openrgb-host` for `hypercolor openrgb`,
+  `hypercolor-tui` behind the `tui` feature, and `hypercolor-macos-owner` on macOS for
+  `service choose-owner`
+- Consumed by: no other workspace crate. Downstream binaries can depend on the
+  `hypercolor_cli` library
 
-| Binary | Command |
-|--------|---------|
-| `hypercolor` | `just cli` |
+## Two Halves
 
-## Subcommands
+- **The binary** (`src/main.rs`) is three lines that call `hypercolor_cli::run()`.
+- **The library** is named `hypercolor_cli`, not `hypercolor`. `run_with_extensions` takes
+  `CliExtension` implementations; a command clap does not know is offered to them by name
+  before the CLI reports it as unknown.
 
-| Subcommand | Description |
-|------------|-------------|
-| `effects` | List, activate, and patch effects |
-| `brightness` | Get or set global output brightness (0-100) |
-| `scenes` | Create, snapshot, list, and activate scenes |
-| `devices` | Show connected devices |
-| `layouts` | Manage spatial layouts |
-| `audio` | Audio input configuration |
-| `access` | Explicit protected input and screen-capture actions |
-| `library` | Manage favorite effects |
-| `server` | Daemon connection settings |
-| `servers` | Multi-server management |
-| `service` | Daemon lifecycle and macOS owner selection |
-| `status` | Quick daemon status or event-driven watch |
-| `controls` | Adjust live effect controls |
-| `config` | CLI configuration |
-| `drivers` | Driver diagnostics |
-| `completions` | Generate shell completions |
-| `diagnose` | Run diagnostics |
-| `tui` | Launch the terminal UI (requires `tui` feature) |
+The same executable also plays roles that never appear in `--help`: the macOS bundle launcher,
+`__install-release` and `__uninstall-release` (what the installers run), and the process that
+owns an OpenRGB server the CLI started. The first three are matched before the main clap
+parser sees the arguments, so keep that order in `run_with_extensions`.
 
-## Cargo Features
+## Where Things Live
 
-| Feature | Default | Description |
-|---------|---------|-------------|
-| `tui` | yes | Embeds hypercolor-tui and wires the `tui` subcommand |
+| Path | Responsibility |
+|---|---|
+| `src/lib.rs` | Global flags, the `Commands` enum, extension dispatch |
+| `src/commands/` | One module per command: clap arguments plus an `execute` function |
+| `src/client.rs` | `DaemonClient`: REST and WebSocket calls, bearer auth |
+| `src/config/` | `cli.toml` profiles and connection precedence |
+| `src/output/` | Tables, JSON, and theme colors through `opaline` |
+| `src/install_command/`, `src/windows_install.rs` | The hidden installer commands |
+
+Request and response types come from `hypercolor_types::api`; do not mirror them here.
+`--json` output and exit codes are covered by the stability promise in
+`docs/content/api/stability.md`, so change them additively.
 
 ## Usage
 
 ```bash
-hypercolor effects list            # List available effects
-hypercolor effects activate <id>   # Activate an effect by name
-hypercolor scenes activate <id>    # Activate a scene
-hypercolor scenes snapshot <name>  # Save the live scene as a snapshot
-hypercolor brightness set 80       # Set global brightness to 80%
-hypercolor status --watch          # Refresh status from ownership/input events
-hypercolor access authorize-input-monitoring
-hypercolor access authorize-screen-recording
-hypercolor access choose-screen-source
-hypercolor service choose-owner app-sidecar
-hypercolor service choose-owner direct-launchd
-hypercolor service choose-owner homebrew
-hypercolor tui                     # Launch the full-screen terminal UI
-hypercolor completions zsh         # Generate zsh completions
+hypercolor status --watch
+hypercolor effects list
+hypercolor effects activate rainbow
+hypercolor zones list
+hypercolor brightness set 80
+hypercolor scenes snapshot "movie night"
+hypercolor completions zsh
 ```
 
-Protected access commands never prompt during daemon startup. On macOS they
-ask the active protected-capability owner to perform one explicit action. A
-headless owner that cannot present the system picker returns a typed app-UI
-remedy.
+From a checkout, `just cli status` runs the same thing.
 
-The macOS owner command coordinates the desktop app sidecar, direct launchd
-service, and Homebrew service through one durable local handoff. A standalone
-daemon is reported with a stop remedy rather than terminated remotely. Only one
-topology can hold the per-user daemon guard.
+## Cargo Features
 
-Apple Silicon supports the native HDR capture path. Intel Macs use SDR and
-report HDR as unsupported. On macOS 26 Tahoe, compatible selections can expose
-paired SDR and HDR reference diagnostics; SDR-only selections remain explicitly
-single-range.
+| Feature | Default | Description |
+|---|---|---|
+| `tui` | yes | Embeds `hypercolor-tui` as `hypercolor tui` |
+| `managed-update` | no | Set only by official release builds: their Windows installer registers the update service |
+
+## Testing
+
+`just test-crate hypercolor`. The installer suites simulate the service manager and keep
+everything else real: stores, locks, journals, and release units in temporary directories. The
+Linux platform and transaction suites run on any Unix machine; the macOS ones need macOS.
+`just linux-guest-proof` runs the real Linux installer inside a container with systemd.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source RGB lighting
-orchestration for Linux, Windows, and macOS. Apache-2.0 licensed.
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source RGB
+lighting orchestration for Linux, Windows, and macOS. Licensed under
+Apache-2.0.

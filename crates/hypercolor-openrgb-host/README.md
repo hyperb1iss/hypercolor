@@ -3,9 +3,9 @@
 *Host-side OpenRGB integration: is it installed, is it answering, how do you
 install it here, what permissions are missing, and how do we run it headless.*
 
-This crate backs Spec 81 layer 3. The desktop app supervisor and the
-`hypercolor openrgb` CLI verb call it before leaning on the OpenRGB fallback
-bridge (`hypercolor-driver-openrgb`). It follows the platform-crate pattern:
+This crate backs Spec 81 layer 3. The desktop app supervisor, the
+`hypercolor openrgb` CLI verb, and the daemon's OpenRGB setup call it before
+leaning on the OpenRGB fallback bridge (`hypercolor-driver-openrgb`). It follows the platform-crate pattern:
 every type is neutral and `Serialize`/`Deserialize` on every target, and only
 the functions that touch the OS are gated behind `cfg(target_os)` inside this
 crate. Stubs return `None` or an empty `Vec` elsewhere, so the app and the CLI
@@ -14,13 +14,13 @@ compile identically on Linux, Windows, and macOS.
 ## Workspace position
 
 **Depends on:** `hypercolor-openrgb-sdk` (server probe),
-`hypercolor-persistence` (durable config replace), `serde`, `serde_json`,
-`toml`, `tokio`, `thiserror`, `tracing`. Never `hypercolor-core` or the
+`hypercolor-persistence` (durable config replace), `hypercolor-types`, and on
+Linux `hypercolor-linux-session`; plus `serde`, `serde_json`, `toml`, `tokio`,
+`thiserror`, `tracing`, `uuid`, and per-platform process crates. Never the
 daemon.
 
-**Intended consumers:** `hypercolor-app` (supervisor plan and Tauri commands)
-and `hypercolor-cli` (`hypercolor openrgb …`). Those lanes wire the dependency
-in as part of Spec 81 layer 3; nothing consumes the crate yet.
+**Depended on by:** `hypercolor-app` (supervisor plan and Tauri commands),
+`hypercolor-cli` (`hypercolor openrgb`), and `hypercolor-daemon` (setup status).
 
 ## API
 
@@ -40,6 +40,9 @@ the SDK client. Filesystem inspection and the pure builders are synchronous.
 | `detector_prefixes_for_drivers(driver_ids) -> Vec<String>` | Prefix lookup backed by the embedded `crates/hypercolor-openrgb-host/data/detectors.toml`. |
 | `detector_usb_claim(name) -> Option<&UsbClaim>` | The USB devices (and vendor wildcards) an OpenRGB detector claims, from the embedded `crates/hypercolor-openrgb-host/data/detector_usb_ids.toml`. |
 | `server_command(binary, dir, port) -> Result<ProcessSpec>` | `--server --server-host 127.0.0.1 --server-port <port> --noautoconnect --config <dir> --loglevel 4`; Flatpak wraps it in `flatpak run --filesystem=<dir> org.openrgb.OpenRGB`. Errors on non-UTF-8 paths and, for Flatpak, on paths containing `:`. |
+| `openrgb_plan(inputs) -> OpenRgbPlan` | The pure decision: adopt a server that already answers, spawn one, or hold with an `OpenRgbHoldReason`. |
+| `OpenRgbOwner`, `spawn_owner` | The process that keeps a CLI-started server alive after the command returns. |
+| `ControlServer`, `send_control`, `try_claim_server` | Authenticated loopback control between the app, the owner process, and the CLI, and the claim that stops two of them running one server. |
 
 ### Types
 
@@ -120,7 +123,7 @@ the map OpenRGB 1.0rc3 writes. It is embedded with `include_str!`, so shipping
 binaries carry no data file. Add a `[[family]]` entry when a native driver
 gains OpenRGB overlap, and check new names against a real `OpenRGB.json`.
 
-`crates/hypercolor-openrgb-host/data/detector_usb_ids.toml` maps 1100
+`crates/hypercolor-openrgb-host/data/detector_usb_ids.toml` maps
 OpenRGB 1.0 detector names to the USB ids each claims. It is generated, never
 hand-edited, from the udev rules an unmodified OpenRGB binary prints, which
 keeps it on the black-box side of the Spec 68 provenance gate:
@@ -144,3 +147,9 @@ version and the input's sha256.
   dropped WinRing0) and Administrator or a service install. Hypercolor's
   native Windows SMBus path already uses PawnIO.
 - **macOS:** HID only, no SMBus.
+
+---
+
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source RGB
+lighting orchestration for Linux, Windows, and macOS. Licensed under
+Apache-2.0.

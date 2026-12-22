@@ -11,6 +11,10 @@ and RGBW color formats are supported, and per-device protocol selection is expos
 control surface field so individual devices can override the driver-level default. A runtime
 cache preserves probe IPs and device info across daemon restarts.
 
+A controller with several physical LED outputs appears as one segment per output, read from
+the LED settings in `/json/cfg`, so each strip can be placed and zoned on its own. When the
+outputs do not tile the pixel stream exactly, the whole controller is one `Main` strip.
+
 ## Position in the Workspace
 
 - Depends on: `hypercolor-driver-api`, `hypercolor-driver-support`,
@@ -39,9 +43,9 @@ cache preserves probe IPs and device info across daemon restarts.
 ## Devices and Protocol
 
 Targets WLED controllers running on ESP8266/ESP32 hardware over Wi-Fi. DDP streams on UDP
-port 4048; E1.31/sACN uses standard UDP multicast or unicast with multi-universe support
-for strips longer than a single universe. Discovery uses mDNS `_wled._tcp` plus known-IP
-probing; device info (LED count, firmware, RGBW flag) is fetched from `/json/info`.
+port 4048; E1.31/sACN is sent unicast to UDP port 5568, spanning universes for strips longer
+than one. Discovery uses mDNS `_wled._tcp` plus known-IP probing; device info (LED count,
+firmware, RGBW flag) is fetched from `/json/info`.
 
 ## Cargo Features
 
