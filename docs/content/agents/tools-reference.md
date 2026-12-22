@@ -351,6 +351,8 @@ Changes. Not safe to repeat: every call saves another scene. Save what your ligh
 
 Returns the new scene with its `id` and the zones it `covers`. Keep the ID for `activate_scene`.
 
+If the primary zone is among them, the scene also holds the faces on your screens and which layout was active, and putting it on brings those back too. For the lights alone, use [`compose_scene`](#compose-scene) and give each zone no color, effect, or role.
+
 ### compose_scene
 
 Changes. Not safe to repeat once you save. Design a look for several zones without touching the lights. It shows you the result first, and saves a locked scene when you ask it to.

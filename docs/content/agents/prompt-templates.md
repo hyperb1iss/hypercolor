@@ -49,7 +49,7 @@ Prepares a scene that something else can switch on, without changing your lights
 |---|---|---|
 | `description` | optional | Such as `dim lights at 10pm` or `warm colors at sunset` |
 
-The assistant looks at the zones you mean, shows you a preview of the look, and saves it as a locked scene. If you want what is playing now, it saves that. **It does not schedule anything.** Hypercolor has no timer and no triggers, so a clock, a script, or your smart home has to put the scene on, and take it off by the same ID. An assistant with a terminal can set that up in the same conversation: [Lights on a schedule](@/agents/cli-scripting.md#lights-on-a-schedule) has what to write on each system.
+The assistant looks at the zones you mean, shows you a preview of the look, and saves it as a locked scene. If you want what is playing now, it saves that. **It does not schedule anything.** Hypercolor has no timer and no triggers, so a clock, a script, or your smart home has to put the scene on, and take it off by the same ID in the same zones. An assistant with a terminal can set that up in the same conversation: [Lights on a schedule](@/agents/cli-scripting.md#lights-on-a-schedule) has what to write on each system.
 
 ## openrgb_setup
 
