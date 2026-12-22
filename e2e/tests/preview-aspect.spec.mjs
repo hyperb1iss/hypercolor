@@ -154,7 +154,18 @@ test.describe("live preview keeps the source's aspect", () => {
     await expectTrueAspect(page, 640, 630);
   });
 
-  test("the screen crop control has the same height as its preview", async ({ page }) => {
+  test("the screen crop control fits its preview and follows a live canvas resize", async ({ page }) => {
+    await setResolution(api, 960, 540);
+    let subscription;
+    page.on("websocket", (socket) => {
+      socket.on("framesent", ({ payload }) => {
+        if (typeof payload !== "string" || !payload.includes("screen_canvas")) return;
+        const message = JSON.parse(payload);
+        if (message.type !== "subscribe") return;
+        const screen = message.topics.find((item) => item.topic === "screen_canvas");
+        if (screen) subscription = { socket, ...screen.config };
+      });
+    });
     const effects = await readEnvelope(await api.get("/api/v1/effects"));
     const screen = effects.items.find((item) => item.name === "Screen Cast");
     expect(screen).toBeDefined();
@@ -174,5 +185,11 @@ test.describe("live preview keeps the source's aspect", () => {
     ]);
     expect(area).toBeGreaterThan(0);
     expect(area).toBe(canvas);
+    await expect.poll(() => subscription?.width).toBe(960);
+    const { socket } = subscription;
+    await setResolution(api, 800, 450);
+    await expect.poll(() => subscription?.width).toBe(800);
+    expect(subscription.height).toBe(0);
+    expect(subscription.socket).toBe(socket);
   });
 });
