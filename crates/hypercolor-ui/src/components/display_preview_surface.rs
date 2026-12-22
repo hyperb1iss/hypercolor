@@ -21,17 +21,18 @@ fn jpeg_frame_blob_url(frame: &CanvasFrame) -> Option<String> {
 }
 
 /// Empty state shown while the display has not produced a preview frame
-/// yet. A `quiet` host is too small for words and shows the bare panel.
+/// yet. A `quiet` host is too small for words and shows the bare panel. Every
+/// host is black in both themes, so the words are light in both.
 fn preview_pending_state(quiet: bool) -> impl IntoView {
     if quiet {
         return view! { <div class="h-full w-full bg-black/40" /> }.into_any();
     }
     view! {
         <div class="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-black/40 text-center">
-            <span class="text-caption font-medium tracking-wide text-fg-tertiary">
+            <span class="text-caption font-medium tracking-wide text-white/80">
                 "No preview yet"
             </span>
-            <span class="px-4 text-caption leading-relaxed text-fg-tertiary">
+            <span class="px-4 text-caption leading-relaxed text-white/70">
                 "Assign a face to start rendering"
             </span>
         </div>

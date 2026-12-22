@@ -182,7 +182,9 @@ placeholders), `--text-inverse`. All three clear 4.5:1 on every surface token in
 both themes. Never fade one with an alpha suffix (`text-fg-tertiary/50`): the
 tertiary step is already the quietest readable text, and any alpha drops it
 below AA. A decorative separator takes `text-edge-strong`; a disabled control
-fades as a whole with `opacity`.
+fades as a whole with `opacity`. The text tokens follow the theme, so text on a
+surface that is black in both themes (a live preview, a video, their overlays)
+takes `text-white/70` or lighter instead.
 
 **Borders:** `--border-subtle`, `--border-default`, `--border-strong`,
 `--border-focus`. Dark-mode borders are white at 10%, 16%, and 22% opacity;

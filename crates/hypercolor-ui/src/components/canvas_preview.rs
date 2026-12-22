@@ -1325,8 +1325,8 @@ pub fn CanvasPreview(
                     } else {
                         "absolute top-2 left-2 z-20 p-1.5 rounded-lg backdrop-blur-sm border \
                          transition-colors duration-200 btn-press \
-                         bg-black/45 border-edge-subtle/60 text-fg-secondary \
-                         hover:text-fg-primary hover:bg-black/65 hover:border-edge-default"
+                         bg-black/45 border-white/15 text-white/80 \
+                         hover:text-white hover:bg-black/65 hover:border-white/30"
                     }
                     title=move || if interactive_active.get() {
                         "Stop driving the effect from the preview"
@@ -1356,13 +1356,13 @@ pub fn CanvasPreview(
                         )
                     />
                     <div class="absolute top-2 left-1/2 -translate-x-1/2 z-20 pointer-events-none \
-                                px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-sm \
+                                px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-sm \
                                 text-micro font-mono uppercase tracking-wider">
                         {move || if capture_focused.get() {
                             view! { <span class="text-accent">"Input live — Esc releases"</span> }
                                 .into_any()
                         } else {
-                            view! { <span class="text-fg-tertiary">"Click canvas to capture input"</span> }
+                            view! { <span class="text-white/80">"Click canvas to capture input"</span> }
                                 .into_any()
                         }}
                     </div>
@@ -1370,7 +1370,7 @@ pub fn CanvasPreview(
             })}
             {if show_fps {
                 Some(view! {
-                    <div class="absolute top-2 right-2 bg-black/70 backdrop-blur-sm px-2 py-0.5 rounded text-caption font-mono text-fg-tertiary
+                    <div class="absolute top-2 right-2 bg-black/70 backdrop-blur-sm px-2 py-0.5 rounded text-caption font-mono text-white/80
                                 transition-opacity duration-300 animate-enter-fade">
                         {move || {
                             let target = fps_target.get();
