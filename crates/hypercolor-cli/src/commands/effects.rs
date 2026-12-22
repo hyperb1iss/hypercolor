@@ -88,11 +88,11 @@ pub struct EffectActivateArgs {
     #[arg(long, short, value_parser = parse_key_value)]
     pub param: Vec<(String, String)>,
 
-    /// Shorthand for `--param speed=N`, in the effect's own range.
+    /// Shorthand for `--param speed=N`. Whole numbers only.
     #[arg(long)]
     pub speed: Option<u32>,
 
-    /// Shorthand for `--param intensity=N`, in the effect's own range.
+    /// Shorthand for `--param intensity=N`. Whole numbers only.
     #[arg(long)]
     pub intensity: Option<u32>,
 
