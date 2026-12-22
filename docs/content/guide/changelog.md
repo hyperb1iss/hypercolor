@@ -1,70 +1,55 @@
 +++
 title = "Changelog & versions"
-description = "How Hypercolor versioning works, where release notes live, and the channels every release ships through."
+description = "Find release notes, check which version you have, learn what a version bump can change, and see where each release is published and how it is signed."
 weight = 170
 +++
 
-Hypercolor is pre-1.0 software under active development. This page explains the
-version numbering rules and points you at the canonical release notes. It does
-not mirror per-release notes; those live with the releases themselves.
+Release notes live with the releases, not on this page:
 
-## How to check your installed version
+- [GitHub Releases](https://github.com/hyperb1iss/hypercolor/releases) has the notes for every version, next to its downloads.
+- [`CHANGELOG.md`](https://github.com/hyperb1iss/hypercolor/blob/main/CHANGELOG.md) has the full history in one file.
 
-```bash
-hypercolor --version
-```
+Read the **Breaking Changes** part before you upgrade across a minor version. It says what changes on disk, and what to keep if you want a way back.
 
-The daemon prints its version on startup and in the status response:
+## Check your version
 
 ```bash
-hypercolor status
+hypercolor --version      # the command line tool
+hypercolor server info    # the daemon it is talking to
 ```
 
-The `/health` probe and `GET /api/v1/system` report it as `version`. The
-`meta.api_version` field in every REST response envelope is the REST contract
-version (`1.0`), not the release number.
+The two can differ, for example when the CLI on one machine talks to a daemon on another. When they do, upgrade the older one.
 
-## Version numbering
+For scripts, `GET /health` and `GET /api/v1/system` report the daemon's version as `version`. The `meta.api_version` field in REST responses is the version of the API contract and does not follow the release number.
 
-Hypercolor uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `MAJOR.MINOR.PATCH`.
+## What a version number means
 
-Because the project is pre-1.0, the minor version carries breaking-change
-weight. A bump from `0.2` to `0.3` may change the REST API envelope, the config
-file schema, or the effect SDK surface without a deprecation window; the
-release notes call out every breaking change explicitly. Patch releases
-(`0.3.x`) are safe to apply: they contain bug fixes and security hardening
-only.
+Hypercolor uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `MAJOR.MINOR.PATCH`. It has not reached 1.0 yet, so:
 
-From 1.0.0 on, breaking changes wait for a major release.
-[Stability & versioning](@/api/stability.md) lists the interfaces that promise
-covers, what stays internal, and how long old config files and backups keep
-loading.
+- **A minor release** (`0.10` to `0.11`) can change the REST API, the files the daemon stores, or the effect SDK. The notes list every breaking change.
+- **A patch release** (`0.11.0` to `0.11.1`) only fixes bugs and security problems.
 
-## Where release notes live
+From 1.0.0 on, breaking changes wait for a major release. [Stability & versioning](@/api/stability.md) lists the interfaces that promise covers, and how long old config files and backups keep loading.
 
-Release notes have two canonical homes:
-
-- [GitHub Releases](https://github.com/hyperb1iss/hypercolor/releases) carries
-  the user-facing notes for every tagged version, alongside the downloadable
-  artifacts.
-- `CHANGELOG.md` at the repository root follows the
-  [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format and is the
-  machine-readable authority.
-
-## Release channels
-
-Public CI publishes every release tag to GitHub Releases (Linux, Windows,
-and Developer ID signed and notarized macOS artifacts) and npm. Homebrew,
-the AUR, and PyPI update on stable tags only.
+## Where releases are published
 
 | Channel | What ships there |
 |---|---|
-| [GitHub Releases](https://github.com/hyperb1iss/hypercolor/releases) | Linux tarballs and `.deb` packages, Windows NSIS installer, signed and notarized macOS DMGs and tarballs (Apple silicon), and checksums |
-| Homebrew | `hypercolor` formula (CLI and daemon, with `brew services`) and `hypercolor-app` cask (desktop app), updated on every stable tag |
-| AUR | `hypercolor-bin` prebuilt package |
-| npm | [`hypercolor`](https://www.npmjs.com/package/hypercolor) effect SDK and [`create-hypercolor`](https://www.npmjs.com/package/create-hypercolor) scaffolder |
-| PyPI | [`hypercolor`](https://pypi.org/project/hypercolor/) Python client |
+| [GitHub Releases](https://github.com/hyperb1iss/hypercolor/releases) | Linux tarballs and `.deb` packages, the Windows installer, macOS disk images and tarballs for Apple silicon, checksums, and signatures |
+| Homebrew | `hyperb1iss/tap/hypercolor` (CLI and daemon) and the `hyperb1iss/tap/hypercolor-app` cask (desktop app) |
+| AUR | `hypercolor-bin` |
+| Nix | A flake in the repository, with a NixOS module |
+| [Container registry](https://github.com/hyperb1iss/hypercolor/pkgs/container/hypercolor) | The Docker image, `ghcr.io/hyperb1iss/hypercolor` |
+| npm | The [`hypercolor`](https://www.npmjs.com/package/hypercolor) effect SDK and [`create-hypercolor`](https://www.npmjs.com/package/create-hypercolor) |
+| PyPI | The [`hypercolor`](https://pypi.org/project/hypercolor/) Python client |
 
-The `main` branch is the working development branch; build it from source
-(`just build`) if you want unreleased work. Tagged releases are the stable
-surface. There is no separate nightly or beta channel.
+Prereleases have a suffix such as `-rc.1`. They go to GitHub Releases, npm, and the container registry, never to Homebrew, the AUR, Nix, or PyPI. There is no nightly channel; [build from source](@/guide/installation.md) if you want unreleased work.
+
+## How releases are signed
+
+From 0.11.0 on, every release file has a `.mldsa65` file beside it. That is an ML-DSA-65 signature, which ties the file to its version, name, and contents. The [release verification steps](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification) show how to check one before you install.
+
+Your operating system looks for its own kind of signature:
+
+- **macOS** downloads are signed with an Apple Developer ID and notarized.
+- **The Windows installer has no Authenticode signature** in 0.11.0, so Windows cannot name its publisher and may warn you when you run it. Check its `.mldsa65` signature to confirm the download is genuine.
