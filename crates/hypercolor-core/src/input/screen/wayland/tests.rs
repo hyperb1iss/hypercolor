@@ -438,9 +438,39 @@ fn cpu_executor_is_shared_across_exact_plan_generations() {
     }
 }
 
+fn assert_retired_publication(
+    worker: &mut WaylandAnalysisState,
+    hub: &super::ScreenPublicationHub,
+    binding: &super::ScreenWorkerBinding,
+    frame: &CaptureFrame<RawCaptureSurface>,
+) {
+    let cancel = AtomicBool::new(false);
+    let runtime = worker
+        .exact_runtimes
+        .iter_mut()
+        .find(|runtime| runtime.binding.is_same(binding))
+        .expect("the worker still holds the replaced plan");
+    let fanout = runtime.fanout.as_mut().expect("runtime was bound");
+    let now = Instant::now() + Duration::from_secs(1);
+    let health = super::ScreenPublicationHealth::Healthy;
+    let rejected = fanout
+        .publish_due(hub, Some(frame), now, health)
+        .expect_err("the hub rejects a late frame");
+    let reduced = fanout
+        .publish_prereduced_physical(hub, 0, &[0; 4 * 2 * 4], 4, now, now, health)
+        .expect_err("the hub rejects a late reduction");
+    let malformed = fanout
+        .publish_prereduced_physical(hub, 0, &[], 4, now, now, health)
+        .expect_err("invalid pixels still fail validation");
+    assert!(runtime.is_retired_publication(hub, &cancel, &rejected.into()));
+    assert!(runtime.is_retired_publication(hub, &cancel, &reduced.into()));
+    assert!(!runtime.is_retired_publication(hub, &cancel, &malformed.into()));
+}
+
 #[test]
 fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     let settings = settings(73);
+    let cancel = AtomicBool::new(false);
     let mut worker = WaylandAnalysisState::new(
         Arc::clone(&settings),
         source(73, PhysicalOrigin::default(), extent(4, 2)),
@@ -512,7 +542,7 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     let initial_generation = builder.current().generation();
 
     worker
-        .publish_exact(&frame)
+        .publish_exact(&frame, &cancel)
         .expect("captured frame fans out into exact publications");
 
     let plan = builder.current();
@@ -628,7 +658,7 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
 
     let retained_frame = capture_raw(&mut worker, 4, 2, 29);
     worker
-        .publish_exact(&retained_frame)
+        .publish_exact(&retained_frame, &cancel)
         .expect("retained-only runtime publishes through inherited branch authority");
     let retained_plan = builder.current();
     assert_eq!(retained_plan.branches().len(), 1);
@@ -699,11 +729,17 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
             .committed_state()
             .owns_runtime_binding(&mixed_runtime_binding)
     );
+    assert_retired_publication(
+        &mut worker,
+        &hub,
+        &retained_runtime_binding,
+        &retained_frame,
+    );
     reap_and_check(&mut worker, 1);
 
     let mixed_frame = capture_raw(&mut worker, 4, 2, 31);
     worker
-        .publish_exact(&mixed_frame)
+        .publish_exact(&mixed_frame, &cancel)
         .expect("mixed runtime publishes retained and added branches atomically");
     let mixed_plan = builder.current();
     assert_eq!(mixed_plan.branches().len(), 2);
@@ -732,14 +768,20 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     }
     drop(mixed_plan);
 
-    let cancel = AtomicBool::new(false);
-    let active_error = crate::input::screen::CpuPublicationFanoutError::Publisher(
+    let active_error: anyhow::Error = crate::input::screen::CpuPublicationFanoutError::Publisher(
         crate::input::screen::ScreenPublicationHubError::PublisherStale {
             expected: mixed_generation,
             observed: initial_generation,
         },
-    );
-    assert!(!worker.is_retired_publication(&active_error.into(), &cancel));
+    )
+    .into();
+    let active = worker
+        .exact_runtimes
+        .iter()
+        .next()
+        .expect("current runtime");
+    assert!(!active.is_retired_publication(&hub, &cancel, &active_error));
+    assert!(active.is_retired_publication(&hub, &AtomicBool::new(true), &active_error));
     let last_frame = capture_raw(&mut worker, 4, 2, 33);
     let owned_source_id = source.epoch.source_id.clone();
     settings.exact.replace_source_if_current(
@@ -783,27 +825,7 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
         .commit(armed, retirement_revision, graph_generation)
         .unwrap_or_else(|failure| panic!("empty successor plan commits: {}", failure.error()));
     let (_, retirement) = committed.into_parts();
-    // The empty plan can commit before the detached worker receives cancellation.
-    let fanout = worker
-        .exact_runtimes
-        .iter_mut()
-        .next()
-        .and_then(|runtime| runtime.fanout.as_mut())
-        .expect("the worker still holds the mixed plan");
-    let now = Instant::now() + Duration::from_secs(1);
-    let health = super::ScreenPublicationHealth::Healthy;
-    let rejected = fanout
-        .publish_due(&hub, Some(&last_frame), now, health)
-        .expect_err("the hub rejects a late frame");
-    let reduced = fanout
-        .publish_prereduced_physical(&hub, 0, &[0; 4 * 2 * 4], 4, now, now, health)
-        .expect_err("the hub rejects a late reduction");
-    let malformed = fanout
-        .publish_prereduced_physical(&hub, 0, &[], 4, now, now, health)
-        .expect_err("invalid pixels still fail validation");
-    assert!(worker.is_retired_publication(&rejected.into(), &cancel));
-    assert!(worker.is_retired_publication(&reduced.into(), &cancel));
-    assert!(!worker.is_retired_publication(&malformed.into(), &cancel));
+    assert_retired_publication(&mut worker, &hub, &mixed_runtime_binding, &last_frame);
     reap_and_check(&mut worker, 0);
     assert!(!settings.exact.owns_source(&owned_source_id));
     for retirement in [retained_retirement, mixed_retirement, retirement] {

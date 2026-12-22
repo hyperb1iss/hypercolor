@@ -3334,6 +3334,28 @@ struct WaylandExactRuntime {
 
 type WaylandExactRuntimes = ExactBoxList<WaylandExactRuntime>;
 
+impl WaylandExactRuntime {
+    fn is_retired_publication(
+        &self,
+        hub: &ScreenPublicationHub,
+        cancel: &AtomicBool,
+        error: &anyhow::Error,
+    ) -> bool {
+        use super::ScreenPublicationHubError::{
+            BranchRetired, PublisherStale, WorkerAuthorityStale,
+        };
+
+        // A new plan can replace the runtime on the same source during reduction.
+        matches!(
+            error.downcast_ref::<super::CpuPublicationFanoutError>(),
+            Some(super::CpuPublicationFanoutError::Publisher(
+                PublisherStale { .. } | WorkerAuthorityStale { .. } | BranchRetired { .. }
+            ))
+        ) && (cancel.load(Ordering::Acquire)
+            || !hub.committed_state().owns_runtime_binding(&self.binding))
+    }
+}
+
 impl CaptureExactRuntimeOwner for WaylandExactRuntime {
     type Source = WaylandPublicationSource;
 
@@ -3675,22 +3697,6 @@ impl WaylandAnalysisState {
         );
     }
 
-    fn is_retired_publication(&self, error: &anyhow::Error, cancel: &AtomicBool) -> bool {
-        let Some(super::CpuPublicationFanoutError::Publisher(
-            super::ScreenPublicationHubError::PublisherStale { .. },
-        )) = error.downcast_ref()
-        else {
-            return false;
-        };
-        // The hub can drop this source before the detached worker sees cancellation.
-        cancel.load(Ordering::Acquire)
-            || self.settings.exact.hub().is_some_and(|hub| {
-                hub.committed_state()
-                    .runtime_binding(&self.source.signature.source_id)
-                    .is_none()
-            })
-    }
-
     fn handle_exact_command(&mut self, command: CaptureExactCommand) {
         execute_capture_exact_command(
             command,
@@ -3707,28 +3713,34 @@ impl WaylandAnalysisState {
         );
     }
 
-    fn publish_exact(&mut self, frame: &CaptureFrame<RawCaptureSurface>) -> anyhow::Result<u64> {
+    // None means a different plan won the race. The source still produced
+    // a valid sample, but we learned nothing about the new publisher.
+    fn publish_exact(
+        &mut self,
+        frame: &CaptureFrame<RawCaptureSurface>,
+        cancel: &AtomicBool,
+    ) -> anyhow::Result<Option<u64>> {
         let Some(hub) = self.settings.exact.hub() else {
-            return Ok(0);
+            return Ok(Some(0));
         };
         let Some(source) = self.settings.exact.source() else {
-            return Ok(0);
+            return Ok(Some(0));
         };
         let Some(runtime) =
             bind_current_capture_exact_runtime(&mut self.exact_runtimes, &source, &hub, |_, _| {
                 Ok(())
             })?
         else {
-            return Ok(0);
+            return Ok(Some(0));
         };
         let fanout = runtime
             .fanout
             .as_mut()
             .ok_or_else(|| anyhow!("Wayland exact CPU fanout is not bound"))?;
         fanout.note_capture_tick(self.cadence);
-        #[cfg(feature = "screen-gpu-import")]
-        if let CaptureStorage::Gpu(surface) = frame.storage() {
-            return gpu::Reduction::publish(
+        let result = match frame.storage() {
+            #[cfg(feature = "screen-gpu-import")]
+            CaptureStorage::Gpu(surface) => gpu::Reduction::publish(
                 &mut runtime.reduction,
                 &self.settings.admission_coordinator,
                 surface,
@@ -3736,15 +3748,24 @@ impl WaylandAnalysisState {
                 &hub,
                 frame.metadata().sequence,
                 frame.metadata().captured_at,
-            );
+            ),
+            _ => fanout
+                .publish_due(
+                    &hub,
+                    Some(frame),
+                    Instant::now(),
+                    ScreenPublicationHealth::Healthy,
+                )
+                .map(|_| 0)
+                .map_err(anyhow::Error::from),
+        };
+        match result {
+            Err(error) if runtime.is_retired_publication(&hub, cancel, &error) => {
+                debug!(%error, "Discarded a Wayland frame after publisher retirement");
+                Ok(None)
+            }
+            result => result.map(Some),
         }
-        fanout.publish_due(
-            &hub,
-            Some(frame),
-            Instant::now(),
-            ScreenPublicationHealth::Healthy,
-        )?;
-        Ok(0)
     }
 
     fn plane_pool(&mut self) -> &CapturePlanePool {
@@ -3986,9 +4007,17 @@ fn run_analysis_worker(
         };
         let captured_at = frame.metadata().captured_at;
         let fresh_until = frame.metadata().fresh_until;
-        match state.publish_exact(&frame) {
-            Ok(readback_bytes) => {
-                if readback_bytes > 0 {
+        match state.publish_exact(&frame, cancel) {
+            // A late publication can refresh a healthy capture, but cannot
+            // recover a failed publisher or revive a cancelled session.
+            Ok(None)
+                if exact_failure_latched
+                    || analysis_failure_latched
+                    || cancel.load(Ordering::Acquire) => {}
+            Ok(readback) => {
+                if let Some(readback_bytes) = readback
+                    && readback_bytes > 0
+                {
                     callback_metrics
                         .gpu_readback_bytes
                         .fetch_add(readback_bytes, Ordering::Relaxed);
@@ -3998,9 +4027,6 @@ fn run_analysis_worker(
                 if let Some(status) = status_writer.as_ref() {
                     let _ = status.record_sample(captured_at, fresh_until, 1);
                 }
-            }
-            Err(error) if state.is_retired_publication(&error, cancel) => {
-                debug!(%error, "Discarded a Wayland frame after publisher retirement");
             }
             Err(error) => {
                 #[cfg(feature = "screen-gpu-import")]
