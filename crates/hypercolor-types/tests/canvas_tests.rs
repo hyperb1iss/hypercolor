@@ -166,6 +166,21 @@ fn canvas_new_filled_opaque_black() {
 }
 
 #[test]
+fn transparent_canvas_is_zeroed_and_checks_dimensions() {
+    let canvas = Canvas::try_new_transparent(7, 3).expect("transparent canvas");
+    assert_eq!((canvas.width(), canvas.height()), (7, 3));
+    assert_eq!(canvas.as_rgba_bytes(), &[0; 7 * 3 * BYTES_PER_PIXEL]);
+    assert!(matches!(
+        Canvas::try_new_transparent(1, 0),
+        Err(SurfaceResourceError::EmptyDimensions { .. })
+    ));
+    assert!(matches!(
+        Canvas::try_new_transparent(u32::MAX, u32::MAX),
+        Err(SurfaceResourceError::ByteLengthOverflow { .. })
+    ));
+}
+
+#[test]
 fn surface_dimensions_are_checked_without_a_fixed_resolution_ceiling() {
     let descriptor = SurfaceDescriptor::rgba8888(7_680, 4_320);
     assert_eq!(descriptor.try_byte_len(), Ok(132_710_400));
