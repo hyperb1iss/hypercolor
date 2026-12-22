@@ -18,43 +18,48 @@ ownership of these files is the daemon's single-instance guard, not this crate.
 
 **Depends on:** `hypercolor-platform-fs` (for the actual durable replacement),
 `chrono` (generation timestamps), `serde`, `serde_json`, `tempfile`,
-`thiserror`, `tracing`.
+`sha2`, `thiserror`, `tracing`.
 
 **Depended on by:** `hypercolor-core` (which re-exports it as
-`hypercolor_core::persistence`) and `hypercolor-driver-support`.
+`hypercolor_core::persistence`), `hypercolor-driver-support`, and
+`hypercolor-openrgb-host`.
 
 ## Key types
 
 **Writing**
 
-- `AtomicFileWriter` — the generation coordinator for one stable destination.
+- `AtomicFileWriter`: the generation coordinator for one stable destination.
   Construct with `new(path)`, or `with_file_mode(path, mode)` when the file must
   be private; the mode is a property of the destination, so the newest explicit
   request wins for every writer sharing that path, and non-Unix platforms ignore
   it and inherit directory permissions. `write(payload)` is the simple path.
-- `AtomicWriteReservation` — a write generation reserved at the owning store's
+- `AtomicWriteReservation`: a write generation reserved at the owning store's
   snapshot boundary, before the payload exists. Reserving first is what keeps a
   slow serializer from committing over a newer snapshot. `admit(payload)` turns
   it into an `AdmittedAtomicWrite`.
-- `AdmittedAtomicWrite` — a complete payload admitted as the newest durable
+- `AdmittedAtomicWrite`: a complete payload admitted as the newest durable
   intent for its destination. `commit()` or `commit_stage_aware()` finish it.
-- `AtomicWriteOutcome`, `AtomicWriteCommitResult` — what a commit did, including
+- `WriteBehind`: the same admission for a caller that should not wait on the
+  file. `admit_write_behind(payload)` on the caller's task, `commit()` on a
+  blocking worker nobody waits for. Bursts coalesce into the attempt in flight
+  plus the newest payload, and a shutdown flush waits for both.
+- `AtomicWriteOutcome`, `AtomicWriteCommitResult`: what a commit did, including
   whether a newer generation superseded it.
-- `write_atomic(path, payload)` — one-shot convenience for callers with no
+- `write_atomic(path, payload)`: one-shot convenience for callers with no
   generation ordering to protect.
-- `serialize_json_pretty(value)` — the shared snapshot serializer.
+- `serialize_json_pretty(value)`: the shared snapshot serializer.
 
 **Flushing**
 
-- `flush_all(timeout)` — flushes every live destination within one shared
+- `flush_all(timeout)`: flushes every live destination within one shared
   deadline and returns a `PersistenceFlushReport`. Runtime retry workers stay
   alive after the bounded observation returns.
-- `PersistenceFlushOutcome` — per-destination result: `Clean` (nothing pending),
+- `PersistenceFlushOutcome`: per-destination result: `Clean` (nothing pending),
   `Written` (the dirty snapshot committed), or `Superseded` (a newer generation
   replaced it).
-- `PersistenceFlushReport` — aggregate counts plus `errors()` and
+- `PersistenceFlushReport`: aggregate counts plus `errors()` and
   `is_complete()`.
-- `PersistenceFlushError` — a dirty snapshot that did not converge before its
+- `PersistenceFlushError`: a dirty snapshot that did not converge before its
   deadline.
 
 **History**
@@ -83,7 +88,7 @@ ownership of these files is the daemon's single-instance guard, not this crate.
 
 **Errors**
 
-- `PersistenceError` — names the stage that failed: retry-supervisor
+- `PersistenceError`: names the stage that failed: retry-supervisor
   initialization, snapshot serialization, invalid destination, directory
   creation, and the write and replacement stages.
 - `HistoryError`: a history listing or restore that could not complete.
@@ -96,6 +101,6 @@ ownership of these files is the daemon's single-instance guard, not this crate.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source
 RGB lighting orchestration for Linux, Windows, and macOS. Licensed under
 Apache-2.0.

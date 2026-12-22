@@ -1,110 +1,106 @@
 # hypercolor
 
-TypeScript SDK for authoring [Hypercolor](https://github.com/hyperb1iss/hypercolor) RGB lighting effects.
+TypeScript SDK for writing [Hypercolor](https://github.com/hyperb1iss/hypercolor) lighting effects.
 
-One declarative function call turns your idea into a shippable artifact. The SDK handles the render loop, control UI generation, audio pipeline, palette sampling, and HTML bundling so you stay focused on the pixels.
+An effect is one function call: a name, some controls, and a function that draws a frame. The SDK runs the animation, puts your controls into the Hypercolor app, reads sound and input for you, and builds everything into a single HTML file that Hypercolor can load.
 
 ## Quick start
 
-Scaffold a fresh workspace with the companion [`create-hypercolor`](https://www.npmjs.com/package/create-hypercolor) package:
+Create a workspace with the companion [`create-hypercolor`](https://www.npmjs.com/package/create-hypercolor) package:
 
 ```bash
-bun create hypercolor my-effects --template canvas
+bun create hypercolor my-effects --template canvas --first pulse
 cd my-effects
 bun run build
 ```
 
-That gives you an effect to edit and the full build/validate/install loop.
-
-Write an effect:
+Replace `effects/pulse/main.ts` with this:
 
 ```typescript
-import { audio, canvas, num } from "hypercolor";
+import { audio, canvas, num, paletteControl } from "hypercolor";
 
 export default canvas(
   "Pulse",
   {
-    palette: ["SilkCircuit", "Aurora", "Synthwave"],
-    speed: num("Speed", [1, 10], 5),
+    palette: paletteControl("Palette", ["SilkCircuit", "Aurora", "Synthwave"]),
+    size: num("Size", [10, 60], 30),
   },
-  (ctx, time, controls) => {
+  (ctx, _time, controls) => {
     const { width, height } = ctx.canvas;
-    const pal = controls.palette as (t: number, alpha?: number) => string;
-    const a = audio();
+    const palette = controls.palette as (t: number, alpha?: number) => string;
+    const { bass, beatPulse } = audio();
 
-    ctx.fillStyle = "rgba(4, 2, 14, 0.22)";
+    ctx.fillStyle = "#04020e";
     ctx.fillRect(0, 0, width, height);
 
-    const radius = Math.min(width, height) * (0.2 + a.beatPulse * 0.3);
-    ctx.fillStyle = pal(0.7, 0.6 + a.bass * 0.4);
+    const size = (controls.size as number) / 100;
+    const radius = Math.min(width, height) * (size + beatPulse * 0.2);
+    ctx.fillStyle = palette(bass * 0.5);
     ctx.beginPath();
-    ctx.arc(width * 0.5, height * 0.5, radius, 0, Math.PI * 2);
+    ctx.arc(width / 2, height / 2, radius, 0, Math.PI * 2);
     ctx.fill();
   },
   { audio: true },
 );
 ```
 
-Build, validate, and install:
+Build it and send it to a running Hypercolor:
 
 ```bash
 bun run build
-bun run validate
 bun run ship:daemon
 ```
 
-## Three authoring paths
+## Ways to write an effect
 
-- **TypeScript canvas effects** via `canvas()`: declarative draw functions with full audio and palette access.
-- **GLSL shader effects** via `effect()`: fragment shaders with auto-mapped uniforms, including all audio bands.
-- **Raw LightScript HTML**: standalone HTML files with meta-tag metadata, for porting and one-offs.
+- **Canvas effects** with `canvas()`: draw each frame with the 2D canvas API.
+- **Shader effects** with `effect()`: a GLSL fragment shader. Controls and sound arrive as uniforms.
+- **Display faces** with `face()`: full-screen pages for devices with an LCD, such as pump caps. They can show sensors, the current track, network speed, and more.
+- **Plain HTML**: a single hand-written page with a few `<meta>` tags and no build step.
 
-## Authoring CLI
+## Command line
 
-Inside any scaffolded workspace, the `hypercolor` CLI drives the full loop:
+Inside a workspace, `bunx hypercolor` builds, checks, and installs effects:
 
 ```bash
-bunx hypercolor build --all    # compile every effect into dist/
-bunx hypercolor validate dist/*.html
-bunx hypercolor install dist/my-effect.html           # local filesystem copy
-bunx hypercolor install dist/my-effect.html --daemon  # upload via daemon API
-bunx hypercolor add ember --template canvas           # scaffold another effect
+bunx hypercolor build --all                           # write every effect to dist/
+bunx hypercolor validate dist/*.html                  # check the built files
+bunx hypercolor install dist/pulse.html --daemon      # upload to a running Hypercolor
+bunx hypercolor install dist/pulse.html               # copy into your effects folder (Linux)
 ```
 
-Scaffolded workspaces expose the same flow through `bun run build`, `bun run validate`, `bun run ship`, and `bun run ship:daemon`.
+`bunx hypercolor add` creates another effect from a template. It borrows the templates from the scaffolder, so install that first:
+
+```bash
+bun add -d create-hypercolor
+bunx hypercolor add ember --template canvas
+```
+
+The workspace scripts `bun run build`, `validate`, `ship`, and `ship:daemon` run the same commands.
 
 ## Documentation
 
-Full docs live at [the Hypercolor documentation site](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects). Highlights:
-
-- [Effects overview](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/_index.md): pick your authoring path
-- [Setup](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/setup.md): Bun, scaffolding, SDK spec recipes
-- [Dev workflow](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/dev-workflow.md): studio, build, validate, install
+- [Effects overview](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/_index.md)
+- [Setup](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/setup.md)
+- [Creating effects](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/creating-effects.md)
+- [Dev workflow](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/dev-workflow.md)
 - [TypeScript effects](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/typescript-effects.md)
 - [GLSL effects](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/glsl-effects.md)
+- [Display faces](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/display-faces.md)
 - [Raw HTML effects](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/raw-html.md)
 - [Controls](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/controls.md)
 - [Audio](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/audio.md)
 - [Palettes](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/palettes.md)
-- [Color science for RGB LEDs](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/color-science.md)
+- [Color science for LEDs](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/color-science.md)
+- [SDK API reference](https://github.com/hyperb1iss/hypercolor/tree/main/docs/content/effects/sdk-api-reference.md)
 
-## Prerequisites
+## Requirements and versions
 
-- Bun 1.4 or newer
-- Node 24 or newer if invoking the scaffolder's `create-hypercolor-effect` bin from a Node shell
+You need Bun 1.4 or newer.
 
-## Status
+The package has the same version number as the Hypercolor release it belongs to. Before 1.0, a minor release can change the API.
 
-Pre-1.0: the package version moves in lockstep with the Hypercolor engine, stamped by
-`just set-version`, and the API may change between minor versions. Install straight from
-npm:
-
-```bash
-bun add -d hypercolor
-```
-
-To develop against a local Hypercolor engine checkout instead, point the dependency at it
-with a `file:` spec:
+To work against a local Hypercolor checkout, point the dependency at it with a `file:` path:
 
 ```json
 {
@@ -114,16 +110,7 @@ with a `file:` spec:
 }
 ```
 
-The scaffolder's `--sdk-spec` flag and the `HYPERCOLOR_SDK_PACKAGE_SPEC` environment variable both accept this form.
-
-## Display faces
-
-The SDK also builds full-screen faces for LCD displays (pump screens, the
-Push 2 strip) via `face()` — DOM + canvas pages with display-shape
-variants, typed data sources (sensors, audio, media, net, lighting), and
-the shared cinematic atmosphere kit. The authoring guide lives at
-`docs/content/effects/display-faces.md`; `just face-dev <name>` runs the
-build-install-preview loop against both simulator form factors.
+The scaffolder accepts the same path as `--sdk-spec` or in `HYPERCOLOR_SDK_PACKAGE_SPEC`.
 
 ## License
 

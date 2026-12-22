@@ -1,162 +1,111 @@
 +++
 title = "Finding devices"
-description = "USB auto-discovery, mDNS network scanning, pairing network devices for credentials, identify, and udev permission fixes."
+description = "Get every light to show up: scan for devices, allow USB access on Linux, pair network lights, tell similar devices apart, and add them to your canvas."
 weight = 110
 +++
 
-Hypercolor discovers USB devices automatically the moment the daemon starts. Network devices (WLED, Philips Hue, Nanoleaf, Govee) are found over the local network, and the ones that require credentials need one additional `devices pair` step. This page covers all three paths plus the udev permission fix that solves the most common "device missing" problem on Linux.
+Hypercolor looks for your hardware by itself: when it starts, when you plug something in, and every few minutes after that. This page covers what to do when that isn't enough, and the two steps it leaves to you, which are pairing some network lights and adding new devices to your canvas.
 
-{{< img path="img/ui/ui-devices.webp" alt="Device discovery in the Hypercolor web UI" />}}
+## See what it found
 
-## Check what Hypercolor already found
+Open the **Devices** page, or run:
 
 ```bash
 hypercolor devices list
 ```
 
-The table view shows every device the daemon knows about, its driver, the backend route, LED count, status, and firmware version. A freshly started daemon scans for USB and network devices automatically, so this is usually the right first stop.
+{{< img path="img/ui/ui-devices.webp" alt="The Devices page of the web UI, with a card for each device and the Scan button in the header" />}}
 
-Filter options:
+The **Status** column tells you where each device stands:
+
+| Status | Meaning |
+|---|---|
+| `known` | Found, but not connected. It isn't in a zone yet, or it needs [pairing](#pair-network-lights) |
+| `connected` | Connected, and waiting for its first colors |
+| `active` | Lit and following your effects |
+| `reconnecting` | The connection dropped and Hypercolor is trying again |
+| `disabled` | You turned it off |
+
+To shorten a long list, filter it:
 
 ```bash
 hypercolor devices list --status connected
 hypercolor devices list --driver razer
-hypercolor devices list --backend-id usb
 ```
 
-## Trigger a scan
+## Scan again
 
-If you plugged in a device after the daemon started, or you want to re-probe the network, run a discovery scan manually:
+After you plug in a light or connect one to your Wi-Fi, press **Scan** on the Devices page, or run:
 
 ```bash
 hypercolor devices discover
 ```
 
-By default this scans all configured discovery targets with a 10-second timeout. Narrow it with `--target` to limit which transports are probed, and `--timeout` to adjust how long to wait:
+The scan runs in the background, so give it about ten seconds before you list your devices again. You can limit a scan to one kind of device, and give a slow network more time:
 
 ```bash
-# USB devices only
 hypercolor devices discover --target usb
-
-# WLED on the network, with a longer timeout for slow mDNS responses
 hypercolor devices discover --target wled --timeout 20
-
-# Hue bridge discovery
-hypercolor devices discover --target hue
 ```
 
-The daemon runs discovery automatically at startup and on a periodic schedule, so a manual `discover` is mainly useful for immediate feedback after a hardware change.
+Use `usb` or `smbus` for wired hardware, and the brand's driver name, such as `hue` or `wled`, for network lights. If a name isn't a target, the error lists the ones that are.
 
 ## USB devices
 
-USB-connected devices (Razer, Corsair, ASUS Aura, Lian Li, QMK keyboards, and others) are auto-discovered without any configuration. The daemon scans USB and HID buses at startup and connects devices it recognises from the [compatibility matrix](@/hardware/compatibility.md).
+On Windows and macOS, a supported USB device shows up when you plug it in, with nothing to set up.
 
-### Fix "device visible in `lsusb` but not in Hypercolor"
+On Linux, your system has to allow Hypercolor to use the device first. That permission comes from **udev rules**, small files that say who may use which hardware. The `.deb`, AUR, and NixOS packages install them. If you used the release installer, [copy them yourself](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access), then unplug the device and plug it back in. [USB devices](@/hardware/usb-devices.md) explains how to check that they work.
 
-The most common reason a USB device does not appear is missing udev rules. Udev rules grant your user session access to the raw HID and USB device nodes. Without them, the kernel hides the device from any process running without root privileges.
+Another lighting program can also keep a device to itself. Close it, then scan again. [Conflicting software](@/hardware/conflicting-software.md) lists the ones to look for.
 
-Install the rules:
+Memory, graphics cards, and many motherboards don't have their lighting on USB, and need [their own setup](@/hardware/smbus-i2c.md).
+
+## Network lights
+
+Most network lights show up once they're on the same network as Hypercolor. Some need a switch turned on in the maker's app first, such as **LAN Control** for Govee and Yeelight, and Philips Hue needs an Entertainment area. [Network devices](@/hardware/network-devices.md#before-you-scan) lists what each brand needs.
+
+A search only reaches your own network segment. If a light is on a guest network or a separate one for smart devices, give Hypercolor its address instead:
 
 ```bash
-just udev-install
+hypercolor config set drivers.wled.known_ips '["192.168.1.42"]'
 ```
 
-This copies both rules files (`udev/99-hypercolor.rules` for USB and hidraw access, `udev/70-hypercolor-input.rules` for input capture) to `/etc/udev/rules.d/`, reloads the udev database, and retriggers existing device events. After installation you must either re-plug the device or log out and back in for the session ACLs to take effect.
+The setting has a different name for some brands, so check [the brand's page](@/hardware/network-devices.md#how-each-vendor-is-found).
 
-The `.deb` and AUR packages install both rules files for you. The prebuilt
-one-liner does not because it never asks for `sudo`. Follow the
-[one-liner permissions steps](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access)
-to install the rules retained with the active release. Then re-plug the device
-or log out and back in.
+Pixel controllers and serial LED boards aren't searched for at all. You describe them in the config: see [Pixel controllers](@/hardware/pixel-controllers.md) and [Adalight serial](@/hardware/adalight.md).
 
-{% <callout type="warning"> %}
-If another RGB manager (openrazer daemon, Aura Sync, iCUE, or an OpenRGB you started yourself) is running and holding the same HID device, Hypercolor cannot connect to it even with correct udev rules. Stop the other tool before starting Hypercolor, or check whether the other tool's kernel module grabbed the device at boot. OpenRGB run through `hypercolor openrgb start` is not a conflict: it uses a Hypercolor-written configuration that skips natively owned devices, and it drives only what no native driver covers. See [OpenRGB fallback](@/hardware/openrgb-fallback.md).
-{% </callout> %}
+### Pair network lights
 
-If the device is visible to the OS but nothing claims it, `hypercolor devices unclaimed` lists it with its VID:PID, and [My device isn't supported](@/hardware/unsupported-devices.md) covers the OpenRGB bridge and the device-support request from there.
+Philips Hue and Nanoleaf want proof that you are near the device before they let a program in:
 
-## Network devices
+- **Philips Hue:** press the round button on the bridge, then pair within 30 seconds.
+- **Nanoleaf:** hold the power button on the controller for 5 to 7 seconds, then pair.
 
-WLED strips, Philips Hue bridges, Nanoleaf panels, and Govee lights are discovered over your local network. The daemon uses mDNS to find WLED (`_wled._tcp`), Hue (`_hue._tcp`), and Nanoleaf (`_nanoleafapi._tcp`) devices, and a UDP multicast scan (`239.255.255.250:4001`) for Govee.
-
-**Common reasons a network device is not found:**
-
-- The device is on a different subnet or VLAN, and mDNS does not cross the boundary.
-- Your router has AP isolation or multicast filtering enabled.
-- For Govee: LAN control is not enabled in the Govee Home app (it is off by default, per-device).
-- For Hue: the Bridge is on a different subnet from the daemon host.
-
-If auto-discovery does not find your device, the vendor-specific pages cover each protocol's pairing requirements in detail: [Hue](@/hardware/hue.md), [Nanoleaf](@/hardware/nanoleaf.md), [WLED](@/hardware/wled.md), [Govee](@/hardware/govee.md).
-
-**WLED and Govee addresses are remembered.** Once discovery has found one of those devices, the daemon records its address in `driver-inventory.json` under the machine-local state directory (`~/.local/state/hypercolor/` on Linux) and probes it directly at startup and on every later scan. A strip stays reachable through a quiet mDNS responder or a multicast-filtering router, and an unreadable inventory file is set aside rather than blocking startup. Deleting a device drops its entry, so a device you removed on purpose is not learned back on the next scan.
-
-## Pairing network devices that require credentials
-
-WLED devices that support DDP appear automatically once discovery finds them. Devices that require a credential exchange (Philips Hue with its link button, Nanoleaf with its power-button pairing mode) need one extra step: `devices pair`.
+To pair, click **Pair required** on the device's card, or run:
 
 ```bash
-hypercolor devices pair <device-name-or-id>
-```
-
-Replace `<device-name-or-id>` with the device name shown by `hypercolor devices list` or its device ID. The daemon sends an authentication request to the device and stores the returned credentials so future connections are automatic.
-
-**Philips Hue:** Press the physical link button on the Hue Bridge, then within 30 seconds run `hypercolor devices pair`. The daemon sends the pairing request to the Bridge and stores the API token.
-
-**Nanoleaf:** Hold the power button on the Nanoleaf controller for 5 to 7 seconds until it enters pairing mode, then run `hypercolor devices pair`.
-
-```bash
-# Pair and immediately activate the device
 hypercolor devices pair "Hue Bridge"
-
-# Pair but skip immediate activation (useful in scripts)
-hypercolor devices pair "Hue Bridge" --no-activate
 ```
 
-On success you will see a `paired` or `already_paired` status message. The credentials are persisted; you do not need to pair again unless you factory-reset the device.
+Hypercolor saves the key it gets, so you do this once.
 
-{% <callout type="info"> %}
-`devices pair` is the only supported way to store network credentials. The command POSTs to `/devices/{id}/pair` on the daemon and saves tokens through the device registry. There is no config-file credential field to fill in manually.
-{% </callout> %}
+## Tell devices apart
 
-## Inspect a device
-
-Once a device is listed, get its full detail:
+Two of the same fan hub look alike in a list. Make one flash to find out which it is:
 
 ```bash
-hypercolor devices info <device-name-or-id>
+hypercolor devices identify "Desk Strip"
+hypercolor devices identify "Desk Strip" --duration 10
 ```
 
-This shows the driver, backend route, transport, LED count, current status, and firmware version.
+Use the full name from the list. Capital letters don't matter. If two devices share a name, use the ID, which `hypercolor devices list --json` shows.
 
-## Identify a device physically
+## Add them to your canvas
 
-If you have several similar devices and need to tell them apart, flash a test pattern on one:
+A device you've just found stays dark until you give it a place. In **Studio**, click **+** on its card under **Unassigned**, then drag it to where it sits in real life. If it is a fan or strip controller, first [say what is plugged into each channel](@/studio/layouts.md#controller-channels). [Device assignment](@/studio/device-assignment.md) covers the rest.
 
-```bash
-hypercolor devices identify <device-name-or-id>
-```
+## Still missing?
 
-The device will flash for 5 seconds by default. Use `--duration` to adjust:
-
-```bash
-hypercolor devices identify "Corsair LL120" --duration 10
-```
-
-## Test solid-color output
-
-Lighting output belongs to the active scene, not to a device mutation. Activate
-the built-in solid-color effect to test the current scene's output path:
-
-```bash
-hypercolor effects activate "Solid Color" --param color=#ff00ff
-```
-
-Use zones when only part of the rig should receive the effect.
-
-## Still not finding your device?
-
-If a device appears in `lsusb` but not in `hypercolor devices list`, or a network device is on the same subnet but does not show up, the troubleshooting pages cover the full diagnostic flow:
-
-- [Devices not found](@/troubleshooting/devices-not-found.md): USB permission checks, udev verification, HID conflict diagnosis
-- [Network discovery](@/troubleshooting/network-discovery.md): mDNS, VLAN, AP isolation, Govee LAN control
-- [Hardware compatibility](@/hardware/compatibility.md): whether your specific model is supported
+- [Devices not found](@/troubleshooting/devices-not-found.md) works through USB, motherboard, and memory problems.
+- [Network device not discovered](@/troubleshooting/network-discovery.md) covers firewalls, Wi-Fi isolation, and separate networks.
+- [My device isn't supported](@/hardware/unsupported-devices.md) shows what to do when there is no driver.

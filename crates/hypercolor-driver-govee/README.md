@@ -7,8 +7,8 @@ primary path is local-area UDP using Govee's proprietary LAN control protocol (p
 select SKUs support a Govee/Razer-protocol high-speed streaming variant for higher frame
 rates. The secondary path is the Govee Developer API v1 (REST over HTTPS) used for device
 inventory enrichment and as a fallback for devices not reachable on the LAN. Discovery
-combines known-IP probing (tracking previously discovered MACs) with an optional cloud
-inventory fetch when an account API key is configured. Pairing involves entering a Govee
+combines a LAN multicast scan, probes of configured and previously seen addresses, and an
+optional cloud inventory fetch when an account API key is configured. Pairing involves entering a Govee
 API key from the Govee Home app; the key is validated against the cloud before being stored.
 A per-SKU capability database maps model numbers to LED counts, topology, and protocol flags.
 
@@ -18,7 +18,7 @@ A per-SKU capability database maps model numbers to LED counts, topology, and pr
   `hypercolor-types`, `anyhow`, `async-trait`, `base64`, `serde`,
   `serde_json`, `tokio`, `tracing`
 - Consumed by: `hypercolor-driver-builtin` (via the `govee` feature)
-- LAN discovery uses UDP broadcast; does not use mDNS
+- LAN discovery multicasts to `239.255.255.250:4001` and listens on UDP 4002; it does not use mDNS
 
 ## Key Public Surface
 

@@ -229,9 +229,10 @@ async fn portable_renderer_actual_frame_commits_with_scene_effect_and_device_wri
         "authority waits for aggregate publication"
     );
     assert!(state.scene_transactions.portable_restore_held());
+    let timing = RenderLoopSnapshot::on_time(&*state.render_loop.read().await, Instant::now());
     let _ = tokio::time::timeout(
         Duration::from_secs(2),
-        execute_frame(&state, &mut runtime, Instant::now(), SkipDecision::None),
+        execute_frame(&state, &mut runtime, timing, SkipDecision::None),
     )
     .await
     .expect("held frame never snapshots guarded authorities");

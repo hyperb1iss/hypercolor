@@ -72,6 +72,10 @@ impl VideoSource {
 }
 
 impl FrameSource for VideoSource {
+    fn delay_unit_us(&self) -> u64 {
+        1
+    }
+
     fn run_size(&self) -> Option<RunSize> {
         self.run_size
     }

@@ -437,6 +437,30 @@ fn moving_horizontal_gradient_repeats_each_ramp_and_advances() {
 }
 
 #[test]
+fn audio_pulse_cpu_output_matches_an_opaque_target() {
+    let mut renderer = AudioPulseRenderer::new();
+    let mut reference = AudioPulseRenderer::new();
+    let mut audio = AudioData::silence();
+    audio.rms_level = 0.125;
+    for (w, h) in [(1, 1), (16, 12), (17, 12), (16, 13), (17, 13)] {
+        for beat in [false, true, false] {
+            audio.beat_detected = beat;
+            let input = FrameInput {
+                audio: &audio,
+                ..frame_with_size(0.0, 0, w, h)
+            };
+            let canvas = renderer
+                .render_cpu_output(&input)
+                .expect("audio pulse output")
+                .into_cpu_canvas()
+                .expect("CPU canvas");
+            let opaque = reference.render_frame(&input).expect("opaque target");
+            assert_eq!(canvas.as_rgba_bytes(), opaque.as_rgba_bytes());
+        }
+    }
+}
+
+#[test]
 fn audio_pulse_mirrors_rings_across_odd_and_even_axes() {
     let mut audio = AudioData::silence();
     audio.beat_detected = true;
@@ -757,6 +781,40 @@ fn audio_pulse_responds_to_beat() {
     assert_ne!(
         center_no_beat, center_beat,
         "a beat should spawn a ring visible at the canvas center"
+    );
+}
+
+#[test]
+fn audio_pulse_can_widen_an_offscreen_ring_back_into_view() {
+    let mut renderer = AudioPulseRenderer::new();
+    let mut audio = AudioData::silence();
+    audio.rms_level = 0.125;
+    let floor = renderer
+        .render_frame(&frame_with_audio(0.0, &audio))
+        .expect("ambient floor");
+
+    // At radius 1.296 even the inner edge of the default ring is past the corners.
+    audio.beat_detected = true;
+    let beat = FrameInput {
+        delta_secs: 0.6,
+        ..frame_with_audio(0.6, &audio)
+    };
+    let mut canvas = renderer.render_frame(&beat).expect("offscreen ring");
+    assert_eq!(canvas.as_rgba_bytes(), floor.as_rgba_bytes());
+
+    renderer.apply_test_control("wave_width", &ControlValue::Float(0.5));
+    audio.beat_detected = false;
+    let paused = FrameInput {
+        delta_secs: 0.0,
+        ..frame_with_audio(0.6, &audio)
+    };
+    renderer
+        .render_into(&paused, &mut canvas)
+        .expect("wider ring");
+    assert_ne!(top_left(&canvas), top_left(&floor));
+    assert_eq!(
+        canvas.get_pixel(W / 2, H / 2),
+        floor.get_pixel(W / 2, H / 2)
     );
 }
 

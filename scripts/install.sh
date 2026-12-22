@@ -8,7 +8,7 @@ SKIP_SYSTEM_HOOKS=0
 ENABLE_SERVICE=1
 START_SERVICE=1
 
-PREFIX="${HOME}/.local"
+PREFIX="${HOME:?HOME must not be empty}/.local"
 BIN_DIR="${PREFIX}/bin"
 DATA_DIR="${PREFIX}/share/hypercolor"
 UI_DIR="${DATA_DIR}/ui"
@@ -216,6 +216,45 @@ install_icons() {
   fi
 }
 
+# A single-effect build writes to the same folder, and an interrupted one stops
+# partway, so look for every effect in the source tree and not just for any page.
+require_built_effects() {
+  local entry name
+  for entry in "${ROOT_DIR}"/sdk/src/{effects,faces}/*/main.ts; do
+    name="$(basename "$(dirname "${entry}")")"
+    [[ -s "${ROOT_DIR}/effects/hypercolor/${name}.html" ]] ||
+      die "effects/hypercolor/${name}.html is missing or empty; run 'just effects-build' first"
+  done
+}
+
+# The complete copy lands beside the target before the old directory moves, so
+# a failed copy leaves the installed files as they were.
+replace_dir() {
+  local source="$1" target="$2"
+  local previous="${target}.old" staged
+
+  install -d "$(dirname "${target}")"
+
+  # A run that stopped between the two moves below left the only installed copy here.
+  if [[ ! -e "${target}" && ! -L "${target}" && -e "${previous}" ]]; then
+    mv "${previous}" "${target}"
+  fi
+
+  staged="$(mktemp -d "${target}.new.XXXXXX")"
+  chmod 755 "${staged}"
+  if ! cp -R "${source}/." "${staged}/"; then
+    rm -rf "${staged}"
+    die "could not copy ${source}; ${target} is unchanged"
+  fi
+
+  rm -rf "${previous}"
+  if [[ -e "${target}" || -L "${target}" ]]; then
+    mv "${target}" "${previous}"
+  fi
+  mv "${staged}" "${target}"
+  rm -rf "${previous}"
+}
+
 install_user_files() {
   local artifact_dir
   artifact_dir="$(resolve_artifact_dir)"
@@ -224,6 +263,7 @@ install_user_files() {
   require_file "${artifact_dir}/hypercolor"
   require_file "${artifact_dir}/hypercolor-app"
   require_file "${ROOT_DIR}/crates/hypercolor-ui/dist/index.html"
+  require_built_effects
 
   info "using build artifacts from ${artifact_dir}"
 
@@ -248,15 +288,11 @@ install_user_files() {
     "${ROOT_DIR}/packaging/systemd/user/hypercolor.service" \
     "${SYSTEMD_USER_DIR}/hypercolor.service"
 
-  rm -rf "${UI_DIR}"
-  install -d "${UI_DIR}"
-  cp -R "${ROOT_DIR}/crates/hypercolor-ui/dist/." "${UI_DIR}/"
+  replace_dir "${ROOT_DIR}/crates/hypercolor-ui/dist" "${UI_DIR}"
 
-  # Bundled effects stay where they are installed; the daemon resolves them
-  # from the install tree rather than from a copy in the data directory.
-  if [[ ! -d "${ROOT_DIR}/effects/hypercolor" ]]; then
-    warn "no built effects found at effects/hypercolor/; run 'just effects-build' first"
-  fi
+  # The daemon looks for bundled effects in share/hypercolor/effects/bundled
+  # beside its own bin directory. Effects you installed yourself live elsewhere.
+  replace_dir "${ROOT_DIR}/effects/hypercolor" "${EFFECTS_DIR}"
 
   render_desktop_entry "${APP_DIR}/hypercolor.desktop"
   install_icons

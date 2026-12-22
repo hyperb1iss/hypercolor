@@ -1,44 +1,59 @@
 +++
 title = "Adding a network driver"
-description = "How to implement a Hypercolor network driver: the driver-api boundary, DDP/E1.31/HTTP pairing patterns, using WLED and Govee as reference."
+description = "How to implement a Hypercolor network driver: the driver-api boundary, sessions and frame delivery, discovery, pairing, bounded I/O, registration, and the conformance tests."
 weight = 40
 +++
 
 Network drivers live in their own crates behind the stable
-`hypercolor-driver-api` boundary. They depend on `hypercolor-driver-api` and
-`hypercolor-types`, never on `hypercolor-core` directly. Native drivers can
-also use `hypercolor-driver-support` for credentials, mDNS, control documents,
-pairing lifecycle, and endpoint validation. The `hypercolor-network` crate
-holds only the registry and capability-dispatch shell; protocol logic stays in
-each driver crate. This page walks through the full lifecycle of adding a new
-one, using WLED and Govee as concrete reference implementations.
+`hypercolor-driver-api` boundary. This page walks through a new one, from the
+descriptor to the tests that hold it to the shared contract.
+
+Read `crates/hypercolor-driver-wiz` next to it. It is the smallest complete
+driver: one UDP port, broadcast discovery, no pairing. For more, look at
+`hypercolor-driver-twinkly` (HTTP login plus UDP frames),
+`hypercolor-driver-nanoleaf` (pairing and touch input), or
+`hypercolor-driver-lifx` (a strict message budget).
+
+Two checks before you start:
+
+- If the device accepts sACN, Art-Net, or DDP, it already works through the
+  [pixel controller driver](@/hardware/pixel-controllers.md) with no new code.
+- USB, HID, and SMBus devices belong in `hypercolor-hal`; see
+  [Adding a driver](@/contributing/adding-a-driver.md).
+
+If a coding agent does the work, have it load the `network-driver-development`
+skill in `.agents/skills/`. It holds the edge cases and review lessons this page
+leaves out. If `docs/specs/` has nothing on the protocol yet, the
+`protocol-research` skill beside it covers finding, capturing, and writing down
+how a network light talks.
 
 ---
 
 ## The driver-api boundary
 
 `hypercolor-driver-api` defines every trait and type the daemon needs from a driver. The
-dependency rule is strict:
+dependency rule is strict. Each arrow points from a crate to one that depends on it:
 
 ```
 hypercolor-types ──▶ hypercolor-driver-api ──▶ hypercolor-driver-support
-                              │                         │
-                              ╰───────────┬─────────────╯
-                                          ▼
-                                  your-driver-crate
-                                          │
-                         ╭────────────────┴────────────────╮
-                         ▼                                 ▼
-             hypercolor-network (registry)   hypercolor-driver-builtin (bundle)
+                          │           │                     │
+                          │           ╰──────────┬──────────╯
+                          ▼                      ▼
+                 hypercolor-network       your-driver-crate
+                     (registry)                  │
+                          │                      │
+                          ╰──────────┬───────────╯
+                                     ▼
+                     hypercolor-driver-builtin (bundle)
 ```
 
 Never reach into `hypercolor-core` from a driver crate. Core depends on `driver-api`, not
-the reverse. The `hypercolor-network` crate is only the `DriverModuleRegistry` orchestration
-layer; it does not own any protocol logic.
-
-The API crate contains only capability contracts and shared wire values. The
-support crate owns concrete native behavior, so crypto, mDNS, filesystem I/O,
-and reusable driver policy never leak into the stable trait boundary.
+the reverse. The API crate contains only capability contracts and shared wire values. The
+support crate owns what drivers share at runtime: sessions, discovery bounds, mDNS, HTTP,
+framing, credentials, and control-surface helpers. `hypercolor-network` is only the
+`DriverModuleRegistry` and knows no driver by name; protocol logic stays in your crate.
+`hypercolor-driver-builtin` is the one place that depends on your crate and puts it in the
+registry.
 
 ### Key types at a glance
 
@@ -53,6 +68,7 @@ and reusable driver policy never leak into the stable trait boundary.
 | `PairingCapability` | `driver_api::pairing` | `auth_summary`, `pair`, `clear_credentials` |
 | `DriverControlProvider` | `driver_api::controls` | Driver-level and device-level control surfaces |
 | `DriverRuntimeCacheProvider` | `driver_api::module` | Persist discovery hints across daemon restarts |
+| `SessionTable`, `DeviceSession` | `hypercolor_driver_support` | One connection per device, with its opening, closing, and frame delivery |
 | `DriverModuleRegistry` | `hypercolor_network` | Host-side lookup and capability dispatch |
 
 ---
@@ -68,20 +84,24 @@ use hypercolor_driver_api::DriverDescriptor;
 use hypercolor_types::device::DriverTransportKind;
 
 pub static DESCRIPTOR: DriverDescriptor =
-    DriverDescriptor::new("acme", "Acme Lights", DriverTransportKind::Network, true, false);
+    DriverDescriptor::new("acme", "Acme Lights", DriverTransportKind::Network, true, false)
 //                         id      display_name    transport             discovery pairing
+        .experimental();
 ```
 
 Set `supports_discovery` to `true` if you implement `DiscoveryCapability`. Set
-`supports_pairing` to `true` if you implement `PairingCapability`. Govee does; WLED does not
-(no auth required).
+`supports_pairing` to `true` if you implement `PairingCapability`.
+
+`experimental()` tells users that nobody has run the driver on real hardware yet. Remove it once
+someone has. It changes the label and nothing else.
 
 ---
 
 ## Implementing DriverModule
 
-`DriverModule` is the capability root. Implement it on a struct that carries any
-compile-time configuration the module needs, for example whether mDNS browsing is enabled.
+`DriverModule` is the capability root. Most drivers need no state here, so the struct is empty.
+Settings arrive with each call instead: `build` and `discover` receive the current config, and
+`DiscoveryRequest` says whether mDNS is enabled and how long the scan may take.
 
 ```rust
 use std::sync::Arc;
@@ -93,9 +113,7 @@ use hypercolor_driver_api::{
 };
 use hypercolor_types::identity::BackendId;
 
-pub struct AcmeDriverModule {
-    mdns_enabled: bool,
-}
+pub struct AcmeDriverModule;
 
 impl DriverModule for AcmeDriverModule {
     fn descriptor(&self) -> &'static DriverDescriptor {
@@ -125,7 +143,7 @@ impl DeviceBackendFactory for AcmeDriverModule {
         config: DriverConfigView<'_>,
     ) -> Result<Arc<dyn DeviceBackend>, DriverError> {
         let cfg = config.parse_settings::<AcmeConfig>()?;
-        Ok(Arc::new(AcmeBackend::new(cfg, self.mdns_enabled)))
+        Ok(Arc::new(AcmeBackend::new(cfg)))
     }
 }
 ```
@@ -153,12 +171,15 @@ The backend owns routes. Everything that lives and dies with one connection, the
 included, belongs in a `DeviceSession` kept in a `SessionTable`:
 
 ```rust
+use std::sync::Arc;
+
 use hypercolor_driver_api::{
     BackendInfo, DeviceBackend, DeviceFrameSink, DiscoveredDevice, Frame, OutputPolicy,
     SkipReason, Submission,
 };
 use hypercolor_driver_support::{DeviceSession, Session, SessionTable};
 use hypercolor_types::device::{DeviceError, DeviceId};
+use tokio::net::UdpSocket;
 
 struct AcmeSession {
     device_id: DeviceId,
@@ -287,10 +308,9 @@ like Hue's Entertainment API.
 
 ### WLED: mDNS + HTTP enrichment
 
-WLED discovers via mDNS service type `_wled._tcp.local.` and then enriches each result with
-a `GET http://<ip>/json/info` call that returns firmware version, LED count, RGBW flag, and
-max FPS. It also probes a list of known IPs for controllers that do not advertise via mDNS,
-which is common on networks with multicast filtering.
+WLED discovers via mDNS service type `_wled._tcp.local.` and then asks each controller for
+`/json/info` (name, LED count, RGBW flag, firmware) and `/json/cfg` (its physical outputs). It
+also probes a list of known IPs, for networks that filter multicast.
 
 The `DiscoveryCapability` implementation loads cached probe targets from the previous run via
 `DriverHost::discovery_state().load_cached_json(...)`, merges them with the current config
@@ -306,13 +326,15 @@ impl DiscoveryCapability for WledDriverModule {
         config: DriverConfigView<'_>,
     ) -> Result<DiscoveryBatch, DriverError> {
         let config = config.parse_settings::<WledConfig>()?;
-        let tracked = host.discovery_state().tracked_devices(DESCRIPTOR.id).await;
+        let tracked_devices = host.discovery_state().tracked_devices(DESCRIPTOR.id).await;
+        let cached_probe_ips = load_cached_probe_ips(host).map_err(DriverError::discovery)?;
+        let cached_targets = load_cached_probe_targets(host).map_err(DriverError::discovery)?;
         let known_targets = resolve_wled_probe_targets_from_sources(
-            &config, &tracked, &cached_probe_ips, &cached_targets,
+            &config, &tracked_devices, &cached_probe_ips, &cached_targets,
         );
-        let mut scanner = WledScanner::with_known_targets(
-            known_targets, request.mdns_enabled, request.timeout,
-        );
+        let mdns = request.mdns_enabled.then_some(MdnsScope::Network);
+        let mut scanner = WledScanner::with_known_targets(known_targets, mdns, request.timeout)
+            .with_tracked(tracked_fingerprints_by_ip(&tracked_devices));
         scanner.scan().await.map_err(DriverError::discovery)
     }
 }
@@ -342,7 +364,7 @@ A scan returns observations plus coverage, and the host treats them differently:
 Bound what unsolicited replies can make a scan do with `hypercolor_driver_support::discovery`.
 `CandidateAdmission` caps retained candidates before any state grows and reserves room for
 configured and tracked targets. `probe_candidates` bounds concurrency under a deadline. Both
-hand back the gaps their bounds cost. Pass tracked targets to `MdnsBrowser::browse` so a flood
+hand back the gaps their bounds cost. Pass tracked hosts to `MdnsBrowser::scan` so a flood
 of advertisements cannot crowd them out.
 
 ### Govee: UDP multicast + optional cloud fallback
@@ -369,31 +391,39 @@ if let Some(api_key) = account_api_key(host).await? {
 The cloud call is best-effort: a failure logs a warning and does not fail the scan.
 
 {% <callout type="tip"> %}
-mDNS frequently fails on managed networks with multicast filtering, across VLANs, or when
-`systemd-resolved` is running as a stub. Always provide a `known_ips` config field as an
-escape hatch so users can add IPs manually. WLED, Hue, and Nanoleaf all follow this pattern.
+Multicast and broadcast stop at the router, and some access points filter them. Always give
+users a config list of addresses to probe directly. New drivers call it `device_ips`.
 {% </callout> %}
 
 ---
 
 ## Pairing
 
-Drivers that require credentials implement `PairingCapability`. Govee is the reference; WLED
-intentionally sets `supports_pairing: false` because it requires no authentication.
-
-The three methods:
+Drivers that need credentials implement `PairingCapability`. Nanoleaf is the reference for a
+button press on the device, Govee for a key the user pastes in.
 
 ```rust
+use hypercolor_driver_support::pairing::{activate_if_requested, disconnect_after_unpair};
+
 #[async_trait::async_trait]
-impl PairingCapability for GoveeDriverModule {
+impl PairingCapability for AcmeDriverModule {
     async fn auth_summary(
         &self,
         host: &dyn DriverHost,
-        device: &TrackedDeviceCtx<'_>,
+        _device: &TrackedDeviceCtx<'_>,
     ) -> Result<Option<DeviceAuthSummary>, DriverError> {
-        // Inspect host.credentials() and return the current auth state.
-        // Return None only if this driver cannot describe auth for this device at all.
-        todo!()
+        let stored = host
+            .credentials()
+            .get_json(DESCRIPTOR.id, "account")
+            .await
+            .map_err(DriverError::pairing)?;
+        let paired = stored.is_some();
+        Ok(Some(DeviceAuthSummary {
+            state: if paired { DeviceAuthState::Configured } else { DeviceAuthState::Required },
+            can_pair: !paired,
+            descriptor: (!paired).then(pairing_descriptor),
+            last_error: None,
+        }))
     }
 
     async fn pair(
@@ -402,29 +432,30 @@ impl PairingCapability for GoveeDriverModule {
         device: &TrackedDeviceCtx<'_>,
         request: &PairDeviceRequest,
     ) -> Result<PairDeviceOutcome, DriverError> {
-        // Validate the credential against the remote service, then store it.
-        let Some(api_key) = api_key_from_request(request) else {
+        let Some(api_key) = request.values.get("api_key").filter(|key| !key.trim().is_empty())
+        else {
             return Ok(PairDeviceOutcome {
                 status: PairDeviceStatus::InvalidInput,
-                message: "API key is required.".into(),
-                auth_state: DeviceAuthState::Open,
+                message: "Acme pairing requires an API key.".into(),
+                auth_state: DeviceAuthState::Required,
                 activated: false,
             });
         };
-        self.cloud_client(api_key.clone())
-            .map_err(DriverError::pairing)?
-            .list_v1_devices()
-            .await
-            .map_err(DriverError::pairing)?;
+        // Prove the credential works before storing it.
+        verify_key(api_key).await.map_err(DriverError::pairing)?;
         host.credentials()
             .set_json(DESCRIPTOR.id, "account", serde_json::json!({ "api_key": api_key }))
             .await
             .map_err(DriverError::pairing)?;
+        let activated = activate_if_requested(
+            host, request.activate_after_pair, device.device_id, DESCRIPTOR.id,
+        )
+        .await;
         Ok(PairDeviceOutcome {
             status: PairDeviceStatus::Paired,
             message: "API key validated and stored.".into(),
             auth_state: DeviceAuthState::Configured,
-            activated: false,
+            activated,
         })
     }
 
@@ -437,72 +468,49 @@ impl PairingCapability for GoveeDriverModule {
             .remove(DESCRIPTOR.id, "account")
             .await
             .map_err(DriverError::pairing)?;
+        let disconnected =
+            disconnect_after_unpair(host, device.device_id, DESCRIPTOR.id).await;
         Ok(ClearPairingOutcome {
             message: "Credentials removed.".into(),
-            auth_state: DeviceAuthState::Open,
-            disconnected: false,
+            auth_state: DeviceAuthState::Required,
+            disconnected,
         })
     }
 }
 ```
 
-Describe the pairing flow to the UI by returning a `PairingDescriptor` from `auth_summary`.
-Govee uses `PairingFlowKind::CredentialsForm` with step-by-step instructions:
+The store encrypts what you give it and keeps it apart from other drivers' entries. Keep secrets
+out of config, control surfaces, `Debug` output, and logs. If the device takes its token in the
+URL, treat the whole URL as a secret, path included, and name the call and the device's address in
+errors instead.
 
-```rust
-PairingDescriptor {
-    kind: PairingFlowKind::CredentialsForm,
-    title: "Pair Govee Account".into(),
-    instructions: vec![
-        "Open the Govee Home app.".into(),
-        "Go to Profile, Settings, Apply for API Key.".into(),
-        "Paste the API key here to validate it and unlock cloud fallback.".into(),
-    ],
-    action_label: "Validate API Key".into(),
-    fields: vec![PairingFieldDescriptor {
-        key: "api_key".into(),
-        label: "Govee API Key".into(),
-        secret: true,
-        optional: false,
-        placeholder: Some("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".into()),
-    }],
-}
-```
+A user who has not pressed the button yet is not an error. Return
+`PairDeviceStatus::ActionRequired` with a message that says what to do. The web UI offers pairing
+only while the state is `Required` or `Error`, so report `Required` whenever the device cannot
+work without credentials.
+
+Describe the pairing flow to the UI by returning a `PairingDescriptor` from `auth_summary`.
+Its `kind` decides what the user sees: `PairingFlowKind::PhysicalAction` shows the instructions
+and one button, and `PairingFlowKind::CredentialsForm` adds the `fields` you list. The strings are
+yours, so write them for someone standing in front of the device.
 
 ---
 
-## Streaming protocols
+## Talking to the device
 
-### DDP (WLED default)
+Packet encoders for DDP, E1.31, Art-Net, and DMX universe math already exist in
+`hypercolor-pixel-protocols`. Use them instead of writing another set. Put your own wire format in
+`src/protocol.rs` as pure functions, so tests can check bytes without a socket.
 
-DDP (Distributed Display Protocol) sends pixel data as a UDP datagram to port `4048`. The
-payload is capped at `1440` bytes to stay under the 1472-byte UDP MTU, limiting a single
-packet to 480 RGB pixels or 360 RGBW pixels. For longer strips the implementation segments
-across multiple packets using sequential push flags.
-
-DDP data types: `0x0B` for RGB24, `0x1B` for RGBW32. The WLED driver exposes a per-device
-protocol override so individual controllers can run E1.31 while the rest use DDP.
-
-### E1.31 / sACN
-
-E1.31 is the sACN (Streaming ACN) protocol used in professional lighting. It spreads pixels
-across DMX universes: one universe carries 512 channels, mapping to 170 RGB pixels or 127
-RGBW pixels. Use E1.31 only when integrating with an existing sACN workflow. For most
-setups, DDP is preferred; it is simpler and carries a full strip in fewer packets.
-
-### Govee LAN UDP
-
-Govee uses a JSON-over-UDP control protocol on port `4003`. For SKUs with the
-`RAZER_STREAMING` capability flag, the driver encodes pixel data as base64 frames at up to
-25 fps, with a cap of 255 LEDs per frame. Plain LAN devices without Razer streaming support
-run at up to 10 fps.
+Return an `OutputPolicy` that matches what the device can take. The host paces frames, repeats the
+last one when you ask with `with_replay_after`, and skips duplicates. Limits the protocol itself
+imposes, such as a message budget or a command quota, stay in your driver.
 
 ### Bounded HTTP and framing
 
 Every reply from a device is untrusted, so a driver never reads one without a limit. Drivers
-that make HTTP calls for pairing or discovery enrichment (WLED's `GET /json/info`, Govee's
-cloud API) use `hypercolor_driver_support::http` and do not depend on `reqwest` directly;
-`deny.toml` fails CI if one does.
+that make HTTP calls use `hypercolor_driver_support::http` and do not depend on `reqwest`
+directly; `deny.toml` fails CI if one does.
 
 A request cannot go out without a `ReadBudget`, which sets an absolute deadline for the whole
 exchange and a byte cap the body is held to as it arrives, whatever `Content-Length` claims.
@@ -559,13 +567,16 @@ Expose driver-level configuration via `DriverConfigProvider`. The `default_confi
 returns a `DriverConfigEntry::enabled(...)` with a `BTreeMap<String, serde_json::Value>` of
 default settings. `validate_config` parses and validates the config on user changes.
 
-WLED's driver-level config covers `known_ips`, `default_protocol`, `realtime_http_enabled`,
-and `dedup_threshold`. Per-device overrides (for example, an individual WLED controller using
-E1.31 while others use DDP) are exposed separately through
-`DriverControlProvider::device_surface`.
+Implement `DriverControlProvider` to describe the same settings as typed fields, plus read-only
+facts and actions for each device. The helpers in `hypercolor_driver_support::control_surface` and
+`control_apply` do most of the work. `hypercolor drivers controls <driver>` and
+`hypercolor devices controls <device>` print the result, and the web UI shows a device's editable
+fields and actions.
 
-`ApplyImpact` (in `hypercolor_types::controls`) tells the host what needs to happen when a
-field changes. All eight variants:
+A setting takes effect because the host rebuilds the backend when the driver's config entry
+changes, so read config in `build` and do not cache it anywhere else.
+
+`ApplyImpact` (in `hypercolor_types::controls`) tells the user what a change will disturb:
 
 | Variant | Meaning |
 |---|---|
@@ -582,13 +593,14 @@ field changes. All eight variants:
 
 ## Runtime cache
 
-Implement `DriverRuntimeCacheProvider` so discovered device addresses survive daemon
-restarts. The `snapshot` method serializes whatever you need into a
+Implement `DriverRuntimeCacheProvider` if finding a device again after a restart needs more than a
+fresh search, for example addresses learned on another subnet. Many drivers do not need it. The `snapshot` method serializes whatever you need into a
 `BTreeMap<String, serde_json::Value>`; the host writes it to disk and feeds it back via
 `DriverHost::discovery_state().load_cached_json(...)` on the next boot.
 
-WLED serializes `probe_ips` and `probe_targets`. Govee serializes `probe_devices`. Keep the
-cached data compact; it is loaded synchronously at discovery startup.
+Keep the cached data compact. It is a hint about where to look, never proof that a device is
+there. Implement `forget_device` as well: when a user forgets a device, remove its entries and
+keep every field you do not recognize, or the next start brings the device back.
 
 ```rust
 #[async_trait::async_trait]
@@ -611,71 +623,86 @@ impl DriverRuntimeCacheProvider for AcmeDriverModule {
 
 ## Registering in the bundle
 
-Add your crate as an optional feature-gated dependency of `hypercolor-driver-builtin` and
-register the module in `register_driver_modules`:
+`hypercolor-driver-builtin` is the list of drivers a build contains. To join it:
 
-```rust
-// In hypercolor-driver-builtin/src/lib.rs
+1. Add the crate to `[workspace.dependencies]` in the root `Cargo.toml`.
+2. In `crates/hypercolor-driver-builtin/Cargo.toml`, add it as an optional dependency, give it a
+   feature, and add that feature to `network`:
 
-#[cfg(feature = "acme")]
-use hypercolor_driver_acme::AcmeDriverModule;
+   ```toml
+   acme = ["dep:hypercolor-driver-acme"]
+   ```
 
-// Inside register_driver_modules():
-#[cfg(feature = "acme")]
-registry.register(AcmeDriverModule::new(config.discovery.mdns_enabled))?;
-```
+3. Add one row to `BUILTIN_DRIVERS` in `crates/hypercolor-driver-builtin/src/lib.rs`:
 
-Also add a `normalize_driver_config_entries` call so the driver's config entry is created on
-first run:
+   ```rust
+   #[cfg(feature = "acme")]
+   BuiltinDriver::new(&hypercolor_driver_acme::DESCRIPTOR, |registry, _| {
+       Ok(registry.register(AcmeDriverModule)?)
+   }),
+   ```
 
-```rust
-#[cfg(feature = "acme")]
-config
-    .drivers
-    .entry(hypercolor_driver_acme::DESCRIPTOR.id.to_owned())
-    .or_default();
-```
+   Registration and the default config entry both read this table. The closure's second argument
+   is the credential store, for modules that need it when they are built.
 
-`DriverModuleRegistry::register` verifies that your `DriverDescriptor::schema_version`
-matches `DRIVER_API_SCHEMA_VERSION`. A mismatch returns
-`DriverModuleRegistryError::SchemaVersionMismatch` and prevents the daemon from starting.
+4. Turn the driver off in the browser test fixture, `e2e/harness/browser-config.toml`, so test
+   runs never search a real network. A daemon startup test fails until you do:
+
+   ```toml
+   [drivers.acme]
+   enabled = false
+   ```
+
+5. Describe the hardware in `data/drivers/vendors/acme.toml`, then run `just compat` to
+   regenerate the [compatibility matrix](@/hardware/compatibility.md). The neighboring files show
+   the format.
+6. Write a page under `docs/content/hardware/` and link it from
+   [Network devices](@/hardware/network-devices.md).
+
+The registry compares `DriverDescriptor::schema_version` with `DRIVER_API_SCHEMA_VERSION`. A
+mismatch returns `DriverModuleRegistryError::SchemaVersionMismatch` and stops the daemon from
+starting.
 
 ---
 
 ## Tests
 
-Tests live in `crates/hypercolor-driver-<name>/tests/`, not inline `#[cfg(test)]` blocks.
-Name each file after the capability being tested: `discovery_tests.rs`, `pairing_tests.rs`,
-and so on.
+Tests live in `crates/hypercolor-driver-<name>/tests/` and are named after what they cover, such as
+`acme_protocol_tests.rs` and `acme_scanner_tests.rs`. A small `#[cfg(test)]` module is fine for
+private helpers.
 
-At minimum, cover:
+Build a fake device in `tests/support/mod.rs`. Write its replies by hand from the protocol
+documentation. A fake that reuses your encoder agrees with your bugs.
 
-- **Config round-trips**: `default_config` deserializes cleanly via `parse_settings`.
-- **Known-IP merging**: `resolve_*_probe_targets_from_sources` merges config, tracked
-  devices, and cache without duplicates.
-- **Fingerprint stability**: the same MAC address produces the same `DeviceId` across
-  independent calls.
-- **Pairing validation**: missing fields and empty credentials return
-  `PairDeviceStatus::InvalidInput`, not an error.
-- **The session contract**: implement `SessionRig` from `hypercolor-driver-conformance`
-  over your emulator and call `assert_session_contract`. Every driver runs this same test.
+Cover at least:
+
+- **The session contract.** Implement `SessionRig` from `hypercolor-driver-conformance` over your
+  fake and call `assert_session_contract`. Every driver runs this same test, and it checks
+  reconnects, retained sinks, retirement, and leaked tasks.
+  `crates/hypercolor-driver-lifx/tests/lifx_session_tests.rs` is a short example.
+- **Wire bytes** against examples from the documentation or a capture, not against your decoder.
+- **Hostile replies:** truncated, oversized, non-ASCII, and wrong types. None may panic or allocate
+  from an unchecked length.
+- **Discovery:** duplicate replies, a known device that stays silent, one that answers badly, and
+  more replies than you admit.
+- **Identity:** the same hardware ID gives the same `DeviceId` at a new address.
+- **Config:** `default_config` parses back, and `validate_config` rejects bad values.
+- **Pairing:** a missing field returns `PairDeviceStatus::InvalidInput`, and an unpressed button
+  returns `ActionRequired`. Neither is an error.
+
+Tests never touch the real network. Bind fakes to loopback on port 0, use `MdnsScope::Loopback` or
+no mDNS at all, and use `hypercolor_driver_support::testing::ClosedPort` when you need an address
+where nothing listens. `just test-hermeticity-check` catches the common mistakes.
 
 ```bash
 just test-crate hypercolor-driver-acme
+just verify
 ```
-
-{% <callout type="info"> %}
-`cargo check --workspace` does not cover `hypercolor-ui`, but it does cover your new driver
-crate as long as you add it to the workspace `Cargo.toml`. Run `just verify` (fmt + lint +
-test) before opening a PR.
-{% </callout> %}
 
 ---
 
-## Cross-links
+## Related pages
 
-- Network device ports and mDNS service types: [@/hardware/network-devices.md](@/hardware/network-devices.md)
-- WLED setup and streaming parameters: [@/hardware/wled.md](@/hardware/wled.md)
-- Govee setup, LAN ports, and cloud pairing: [@/hardware/govee.md](@/hardware/govee.md)
-- HAL (USB/HID/SMBus) driver contribution guide: [@/contributing/adding-a-driver.md](@/contributing/adding-a-driver.md)
-- Render pipeline and `BackendManager::write_frame`: [@/architecture/render-pipeline.md](@/architecture/render-pipeline.md)
+- [Network devices](@/hardware/network-devices.md): what users see, with the ports and settings of every driver
+- [Adding a driver](@/contributing/adding-a-driver.md): USB, HID, and SMBus drivers in the HAL
+- [Render pipeline](@/architecture/render-pipeline.md): where frames come from before they reach a backend

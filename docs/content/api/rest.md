@@ -17,17 +17,17 @@ default. The same daemon also speaks [WebSocket](@/api/websocket.md), the
 [CLI](@/api/cli.md), and an [MCP server](@/agents/_index.md); this page
 covers HTTP only.
 
-## Base URL and surfaces 🎯
+## Base URL 🎯
 
 ```
 http://localhost:9420
 ```
 
-Two paths sit outside the `/api/v1` tree:
+These paths sit outside the `/api/v1` tree:
 
 | Path | Purpose |
 | --- | --- |
-| `/health` | Liveness and readiness check. No authentication and no envelope. |
+| `/health` | Liveness and readiness check. No authentication, and a plain JSON object instead of the envelope. |
 | `/mcp` | MCP server (Streamable HTTP), mounted only when `mcp.enabled` is true. |
 
 Everything else lives under `/api/v1`. Path parameters use brace syntax, so a
@@ -42,7 +42,12 @@ device route is `/api/v1/devices/{id}`, not `:id`.
 - **Collections.** List routes put `items` and `total` under `data`, plus a
   `page` block on the routes that genuinely page. See
   [list responses](@/api/rest-envelope-and-errors.md#list-responses).
-- **Authentication.** Loopback clients need no key. Remote clients send
+- **Request bodies.** Send `Content-Type: application/json` with every JSON body.
+  Where a body is optional, a request without that header counts as having none.
+  See [always send the content type](@/api/rest-envelope-and-errors.md#always-send-the-content-type).
+- **Authentication.** Loopback clients need no key for ordinary control. Screen
+  capture, the audio source, host input, macOS media access, and a full config
+  reset need a control key even there. Remote clients send
   `Authorization: Bearer <key>`: `HYPERCOLOR_API_KEY` grants control and
   `HYPERCOLOR_READ_API_KEY` grants reads. See
   [auth & security](@/api/auth-and-security.md).
@@ -50,6 +55,9 @@ device route is `/api/v1/devices/{id}`, not `:id`.
   `If-Match`, so a stale write returns `412 Precondition Failed` instead of
   overwriting a concurrent edit. Control-value patches never use `If-Match`.
   See [Zone API and concurrency](@/studio/zone-api-and-concurrency.md#optimistic-concurrency).
+- **Daemon restarts.** Once startup is done, every response carries a
+  `hypercolor-run-epoch` header that changes when the daemon restarts. See
+  [the run epoch header](@/api/rest-envelope-and-errors.md#the-run-epoch-header).
 
 This reference covers 134 operations on 97 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
 
@@ -76,18 +84,24 @@ Daemon identity, health, and status.
 {% <api_endpoint method="GET" path="/health" id="health_check" summary="Run daemon health check"> %}
 Use this in your reconnect loop and readiness probes.
 
+`200` with `"status": "healthy"` means the daemon is ready. `503` with
+`"status": "degraded"` means it is up but a check failed: the render loop has
+stopped, or there are devices and no backend to drive them. `checks` says which.
+
 The daemon answers as soon as its port is bound, before startup finishes. While
-it is still starting, `/health` returns `503` with `"status": "starting"` and a
-`startup` block naming the current `phase`, a `sequence` counter that advances
+it is still starting, a request from the same machine gets `503` with
+`"status": "starting"` and a `startup` block naming the current `phase`, a
+`sequence` counter that advances
 each time startup completes a unit of work (a phase, or a step inside one such
 as loading one effect file or compiling one compositor pipeline), and, while a
 step is running, a `detail` naming it. Every other route returns
-`503 service_unavailable`. Only `200` means the daemon is ready.
+`503 service_unavailable` until startup is done, and so does `/health` for a
+request from another machine.
 
 ```json
 {
   "status": "starting",
-  "version": "0.6.2",
+  "version": "0.11.0",
   "uptime_seconds": 4,
   "checks": { "render_loop": "starting", "device_backends": "starting", "event_bus": "starting" },
   "startup": {
@@ -123,24 +137,25 @@ step is running, a `detail` naming it. Every other route returns
 `identity` is always present so discovery probes can verify the daemon.
 `status` is present for loopback clients and requests with a valid read or
 control key. Anonymous remote requests to a keyed daemon receive the public
-identity without the status block.
+identity without the status block. This answer is trimmed; the `SystemStatus`
+schema lists every field.
 
 ```json
 {
   "data": {
     "identity": {
-      "instance_id": "studio-daemon",
+      "instance_id": "0190f3c2-7a4e-7b21-9c83-2f6e1a4d5b90",
       "instance_name": "Studio",
-      "version": "0.3.2",
+      "version": "0.11.0",
       "device_count": 3,
       "auth_required": true
     },
     "status": {
       "running": true,
-      "version": "0.3.2",
+      "version": "0.11.0",
       "device_count": 3,
-      "effect_count": 59,
-      "active_effect": "borealis",
+      "effect_count": 60,
+      "active_effect": "Borealis",
       "global_brightness": 85,
       "audio_available": true,
       "screen_capture_capacity": {
@@ -493,24 +508,28 @@ masks every `drivers` entry.
 
 Tracked device inventory.
 
-{{< img path="img/ui/ui-devices.webp" alt="The devices panel in the web UI" />}}
-
 {% <api_endpoint method="GET" path="/api/v1/devices" id="list_devices" summary="List tracked devices"> %}
 This route genuinely pages: `limit` defaults to 50 and anything above 200 is
 rejected with `validation_error`. Follow `page.has_more`, advancing `offset` by
-the number of items you received, until it reads `false`. Add
-`?include=attachments` to embed each device's attachment profile in the same
-response.
+the number of items you received, until it reads `false`.
+
+- `status` keeps devices that are `known`, `connected`, `active`,
+  `reconnecting`, or `disabled`.
+- `driver` and `backend_id` match the origin fields, ignoring case.
+- `q` searches device names and vendors.
+- `include=attachments` adds each device's attachment profile.
 
 ```json
 {
   "data": {
     "items": [
       {
-        "id": "razer-blackwidow-v4-001",
-        "layout_device_id": "razer-blackwidow-v4-001",
+        "id": "0190f3c2-7a4e-7b21-9c83-2f6e1a4d5b90",
+        "layout_device_id": "razer:1532:0287:001-6-4-4",
         "name": "Razer BlackWidow V4",
-        "status": "connected",
+        "origin": { "driver_id": "razer", "backend_id": "usb", "transport": "usb" },
+        "presentation": { "label": "Razer" },
+        "status": "active",
         "brightness": 100,
         "total_leds": 126,
         "segments": []
@@ -530,6 +549,10 @@ response.
   }
 }
 ```
+
+A device has two identities. `id` addresses it under `/devices/{id}`.
+`layout_device_id` is what a layout output puts in its `device_id`, and it stays
+the same when the device is found again.
 
 **Parameters**
 
@@ -601,9 +624,12 @@ effective output state and disabled reason.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/devices/discover" id="discover_devices" summary="Start device discovery"> %}
-Runs a discovery scan across every backend and returns the newly found devices.
+Scans every enabled target, or only the ones in `targets`. The answer is `202`
+with a `scan_id` right away, and `device_discovery_completed` on the WebSocket
+says when the scan is done. Send `"wait": true` to hold the request open until
+then and get `200` with the result.
 
-Each entry in `scanners` has a `status` of `ok`, `partial`, or `error`. A
+Each entry in the result's `scanners` has a `status` of `ok`, `partial`, or `error`. A
 `partial` scanner may have missed devices and lists why in `gaps`. What it did
 see still applies. A gap that names one device holds only that device, and any
 other gap keeps all of that scanner's devices from being reported vanished.
@@ -686,7 +712,9 @@ and removals.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="GET" path="/api/v1/devices/{id}" id="get_device" summary="Get one device"> %}
-Segments, LED layout, firmware version, and attachment configuration.
+Segments, LED counts, firmware version, and how the device is connected. Every
+`/devices/{id}` route takes the device's ID or its exact name in any case. A name
+two devices share answers `409 conflict`.
 
 **Path parameters**: `id` (string).
 
@@ -904,7 +932,8 @@ Every field of [`IdentifyRequest`](@/api/rest-schemas.md#IdentifyRequest), plus:
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/devices/{id}/identify" id="identify_device" summary="Identify one device"> %}
-Flashes the device's LEDs so you can spot it physically.
+Flashes the device's LEDs so you can spot it physically. `duration_ms` runs from
+1 to 120000 and defaults to 3000; `color` is a hex color such as `80ffea`.
 
 **Path parameters**: `id` (string).
 
@@ -1223,36 +1252,32 @@ Unknown fields are rejected.
 
 Effect catalog and runtime control.
 
-{{< img path="img/ui/effects.webp" alt="Browsing the effect catalog in the web UI" />}}
-
 Live effect state belongs to `GET /scene`. Patch controls through the real
 layer id embedded in that document, and clear the show through
-`POST /scene/clear`. Spatial layout selection belongs to `scene.layout_id`;
-effects do not carry layout associations.
+`POST /scene/clear`.
 
 {% <api_endpoint method="GET" path="/api/v1/effects" id="list_effects" summary="List effects"> %}
-The catalog combines around a dozen native Rust built-ins with the HTML and
-GLSL effects discovered on disk. Don't hardcode the count; read `data.total`.
-The catalog answers complete, so it carries no `data.page` block.
+The catalog holds the native built-ins and every effect installed on the daemon.
+It answers complete, so it carries no `data.page` block.
 
 ```json
 {
   "data": {
     "items": [
       {
-        "id": "borealis",
+        "id": "0199c1f2-3a4b-7c5d-8e6f-0a1b2c3d4e5f",
         "name": "Borealis",
-        "description": "Aurora borealis with domain-warped fBm noise",
+        "description": "Aurora curtains ripple across a star-dusted polar sky.",
         "author": "Hypercolor",
-        "category": "ambient",
+        "category": "scenic",
         "source": "html",
         "runnable": true,
-        "tags": ["ambient", "shader"],
+        "tags": ["html", "scenic", "webgl"],
         "version": "1.0.0",
         "audio_reactive": false
       }
     ],
-    "total": 59
+    "total": 1
   },
   "meta": {
     "api_version": "1.0",
@@ -1474,6 +1499,9 @@ applied transition, and the output-wake outcome. A post-commit wake failure is
 reported inside a `200` response. Repair output through `PATCH /output` instead
 of retrying apply, because every apply creates another layer id.
 
+Send `Content-Type: application/json` with the body. Without it the daemon reads
+no body, so the effect goes to the primary zone with its default controls.
+
 **Parameters**
 
 | Name | In | Type | Required | Description |
@@ -1568,8 +1596,10 @@ Lists the bundled and saved presets available for this effect.
 
 {% <api_endpoint method="POST" path="/api/v1/effects/{id}/presets/{preset}/apply" id="apply_effect_preset" summary="Apply effect preset"> %}
 Applies the preset through the same stack-replacement contract as
-`POST /effects/{id}/apply`. Preset CRUD remains under `/library/presets`, but
-the library does not expose a second apply route.
+`POST /effects/{id}/apply`, content type included. `{id}` is the effect's ID or
+name, but `{preset}` is the preset's ID only, and a name is `404`. The IDs of
+bundled and saved presets are in `GET /effects/{id}/presets`. Preset CRUD remains
+under `/library/presets`, but the library does not expose a second apply route.
 
 **Parameters**
 
@@ -2056,7 +2086,7 @@ Unknown fields are rejected.
 
 {% <api_endpoint method="GET" path="/api/v1/displays/{id}/frame" id="get_display_frame" summary="Get display preview image"> %}
 A JPEG preview frame from the display. Live frame streaming runs over the
-`display_preview` WebSocket channel.
+`display_preview` [WebSocket topic](@/api/websocket.md#topics).
 
 A screen is an output of the zone that places it, and its face is a layer of
 that zone whose `scope` names the screen. Any layer source can be scoped to a
@@ -2250,8 +2280,8 @@ The latest composited frame from the simulated display.
 
 Physical attachment templates and bindings.
 
-Attachment templates describe physical accessories (keycaps, case panels,
-stands) that clip onto device slots and carry their own LED zones.
+Attachment templates describe the LED hardware you plug into a controller, such
+as strips and fans: how many LEDs it has and where they sit.
 
 {% <api_endpoint method="GET" path="/api/v1/attachments/templates" id="list_templates" summary="List attachment templates"> %}
 Lists built-in and user-defined templates. This route pages: `limit` defaults
@@ -2434,8 +2464,6 @@ stay the same whatever is on. A scene is what to show in them. It holds a look
 (layers, brightness, power) for each zone it covers, which may be the whole rig
 or one zone. Activating it changes the zones it covers and leaves the others as
 they are, so several scenes can be on at once, each in its own zones.
-
-{{< img path="img/ui/ui-scenes.webp" alt="The scenes panel in the web UI" />}}
 
 ### Stored scenes
 
@@ -2756,6 +2784,11 @@ to take every saved scene off at once, or off the zones in `zones`.
 }
 ```
 
+Send `Content-Type: application/json` with the body. Without it the daemon reads
+no body and ignores `zones`, which puts the scene on in every zone it covers. The
+same happens when `zones` is misspelled, because this route ignores fields it
+does not know.
+
 Send `{}` to use the scene's authored transition for all of its zones. The
 response reports the post-commit layout and brightness outcomes separately,
 because either side effect may fail after the scene switch has committed. A
@@ -2894,9 +2927,12 @@ Unknown fields are rejected.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/scene/clear" id="clear_scene" summary="Clear live scene layers"> %}
-Clears every lighting layer stack, or pass `{ "zone": "<zone_uuid>" }` to
-clear one zone. A screen's view remains owned by the display API, and a
-targeted clear of one is rejected. This is the canonical stop gesture. It
+Clears every lighting layer stack, or pass `{ "zone": "<zone_uuid>" }` with
+`Content-Type: application/json` to clear one zone. Without that header the daemon
+reads no body and clears them all.
+
+A screen's view remains owned by the display API, and a targeted clear of one is
+rejected. This is the canonical stop gesture. It
 removes whole-zone and scoped layers alike, with one exception: a layer whose
 scope reaches only screens is a face, not lighting, and stays. A zone whose
 scene is snapshot-locked answers `409 conflict`, and so does clearing every zone
@@ -3021,7 +3057,7 @@ Unknown fields are rejected.
 ### Scene zones
 
 Zones are flexible partitions of the rig. A zone keeps its id under every
-scene, so a client can hold on to it. Two kinds of edit go through these routes:
+scene, so a client can hold on to it. These routes make different kinds of edit:
 
 - What the zone is: its name, color, place in the order, members, and layout.
   These are true in every scene at once, and no scene's lock refuses them.
@@ -3036,8 +3072,6 @@ effect goes into the scene beneath.
 
 Fine-grained editing is live-tree-only under `/scene`; stored scenes use
 whole-document `PUT /scenes/{id}`.
-
-{{< img path="img/ui/ui-studio-zones.webp" alt="Building zones in Studio" />}}
 
 {% <api_endpoint method="POST" path="/api/v1/scene/members/edit" id="edit_live_scene_members" summary="Atomically edit live scene memberships"> %}
 Adds, moves, or removes outputs in one atomic transaction. Supply the active
@@ -3973,6 +4007,10 @@ with `validation_error`.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/layouts" id="create_layout" summary="Create layout"> %}
+A new layout starts without outputs. It has no size of its own: every layout
+renders at `daemon.canvas_width` by `daemon.canvas_height`. Names are unique,
+ignoring case, and a taken one answers `409 conflict`.
+
 **Request body** (`application/json`, required): [`CreateLayoutRequest`](@/api/rest-schemas.md#CreateLayoutRequest).
 
 | Field | Type | Required |
@@ -4025,8 +4063,9 @@ with `validation_error`.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="PUT" path="/api/v1/layouts/active/preview" id="preview_layout" summary="Preview active layout"> %}
-Returns the zone-to-LED mapping the layout would produce without applying it,
-so a UI can render it visually.
+Shows a layout on the real lights without saving it. The body is the whole
+layout. It stays until another layout goes live, such as one you apply or one a
+scene brings with it, or until the daemon restarts.
 
 **Request body** (`application/json`, required): [`SpatialLayout`](@/api/rest-schemas.md#SpatialLayout).
 
@@ -4059,7 +4098,8 @@ so a UI can render it visually.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="GET" path="/api/v1/layouts/{id}" id="get_layout" summary="Get layout"> %}
-Device outputs, positions, and LED mappings.
+Every `/layouts/{id}` route takes the layout's ID (such as `layout_0190f3c2-...`)
+or its exact name in any case.
 
 **Path parameters**: `id` (string).
 
@@ -4088,6 +4128,11 @@ Device outputs, positions, and LED mappings.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="PUT" path="/api/v1/layouts/{id}" id="update_layout" summary="Update layout"> %}
+Leave out `name` or `zones` to keep them. A `zones` list replaces every output in
+the layout, so send the full set. Send `description` again each time; leaving it
+out clears it. Changing the active layout this way does not move any lights until
+you apply it.
+
 **Path parameters**: `id` (string).
 
 **Request body** (`application/json`, required): [`UpdateLayoutRequest`](@/api/rest-schemas.md#UpdateLayoutRequest).
@@ -4118,6 +4163,9 @@ Device outputs, positions, and LED mappings.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="DELETE" path="/api/v1/layouts/{id}" id="delete_layout" summary="Delete layout"> %}
+Deleting the active layout switches to the first remaining one by name, or to an
+empty default when none is left.
+
 **Path parameters**: `id` (string).
 
 **Responses**
@@ -4140,7 +4188,8 @@ Device outputs, positions, and LED mappings.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/layouts/{id}/apply" id="apply_layout" summary="Apply layout"> %}
-Makes the layout the active spatial mapping.
+Makes this the active layout. `persistence_pending: true`, sent with a `202`,
+means the lights already follow it and saving the choice is still being retried.
 
 **Path parameters**: `id` (string).
 
@@ -4195,9 +4244,12 @@ favorites list is empty.
 {% <api_endpoint method="POST" path="/api/v1/library/favorites" id="add_favorite" summary="Add favorite effect"> %}
 ```json
 {
-  "effect_id": "borealis"
+  "effect": "Borealis"
 }
 ```
+
+Takes an effect ID or name. Adding a favorite again moves it to the front of the
+list, and the answer says `"created": false`.
 
 **Request body** (`application/json`, required): [`AddFavoriteRequest`](@/api/rest-schemas.md#AddFavoriteRequest).
 
@@ -4223,7 +4275,7 @@ favorites list is empty.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="DELETE" path="/api/v1/library/favorites/{effect}" id="remove_favorite" summary="Remove favorite effect"> %}
-The path key is the effect ID, not a favorite ID.
+The path takes the effect's ID or name. Favorites have no ID of their own.
 
 **Path parameters**: `effect` (string).
 
@@ -4250,6 +4302,10 @@ A preset is an effect plus a set of control values. Apply one through
 `POST /api/v1/effects/{effect}/presets/{preset}/apply`: the effect-scoped route
 is the only apply contract, and the library owns storage and CRUD.
 
+Every `/library/presets/{id}` route takes the preset's ID or its name in any
+case. The apply route takes only the ID, which every preset carries as `id`. The
+list starts with the most recently changed.
+
 {% <api_endpoint method="GET" path="/api/v1/library/presets" id="list_presets" summary="List presets"> %}
 **Responses**
 
@@ -4275,7 +4331,20 @@ is the only apply contract, and the library owns storage and CRUD.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/library/presets" id="create_preset" summary="Create preset"> %}
-Saves the current effect and controls as a named preset.
+Saves the effect and control values you send; it does not read what is playing.
+
+```json
+{
+  "name": "Warm Sweep",
+  "effect": "Borealis",
+  "controls": { "speed": 7.5 },
+  "tags": ["night"]
+}
+```
+
+Control values are plain JSON here: a number, `true` or `false`, text, or four
+numbers from 0 to 1 for a color with alpha. They are checked against the effect's
+controls. The answer carries them in the typed form the rest of the API uses.
 
 **Request body** (`application/json`, required): [`SavePresetRequest`](@/api/rest-schemas.md#SavePresetRequest).
 
@@ -4337,6 +4406,9 @@ Saves the current effect and controls as a named preset.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="PUT" path="/api/v1/library/presets/{id}" id="update_preset" summary="Update preset"> %}
+Replaces the whole preset, so send all of it. `name` and `effect` are required,
+and `description`, `controls`, and `tags` are cleared when you leave them out.
+
 **Path parameters**: `id` (string).
 
 **Request body** (`application/json`, required): [`SavePresetRequest`](@/api/rest-schemas.md#SavePresetRequest).
@@ -4394,6 +4466,10 @@ Saves the current effect and controls as a named preset.
 
 ### Playlists
 
+A playlist plays effects and presets one after another. Every
+`/library/playlists/{id}` route takes the playlist's ID or its name in any case.
+Changing or deleting the playlist that is playing stops it.
+
 {% <api_endpoint method="GET" path="/api/v1/library/playlists" id="list_playlists" summary="List playlists"> %}
 **Responses**
 
@@ -4418,7 +4494,19 @@ Saves the current effect and controls as a named preset.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/library/playlists" id="create_playlist" summary="Create playlist"> %}
-A playlist is a sequence of effects with transition timing.
+```json
+{
+  "name": "Night Rotation",
+  "loop_enabled": true,
+  "items": [
+    { "target": { "type": "effect", "effect": "Borealis" }, "duration_ms": 60000 },
+    { "target": { "type": "preset", "preset_id": "Warm Sweep" } }
+  ]
+}
+```
+
+An item without `duration_ms` plays for 30 seconds. `loop_enabled` defaults to
+`true`. `transition_ms` is stored but not used yet.
 
 **Request body** (`application/json`, required): [`SavePlaylistRequest`](@/api/rest-schemas.md#SavePlaylistRequest).
 
@@ -4452,7 +4540,7 @@ A playlist is a sequence of effects with transition timing.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="GET" path="/api/v1/library/playlists/active" id="get_active_playlist" summary="Get active playlist"> %}
-Answers with the running playlist, if any.
+Answers `404 playlist_not_found` when nothing is playing.
 
 **Responses**
 
@@ -4472,6 +4560,8 @@ Answers with the running playlist, if any.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/library/playlists/deactivate" id="deactivate_playlist" summary="Deactivate playlist"> %}
+Stops moving through the list. The effect that is on stays on.
+
 **Responses**
 
 | Status | Body | Meaning |
@@ -4515,6 +4605,10 @@ Answers with the running playlist, if any.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="PUT" path="/api/v1/library/playlists/{id}" id="update_playlist" summary="Update playlist"> %}
+Replaces the name, the description, and the whole item list, so send every item
+you want to keep. Leaving out `items`, or misspelling it, saves an empty playlist.
+Only `loop_enabled` keeps its value when you leave it out.
+
 **Path parameters**: `id` (string).
 
 **Request body** (`application/json`, required): [`SavePlaylistRequest`](@/api/rest-schemas.md#SavePlaylistRequest).
@@ -4569,7 +4663,8 @@ Answers with the running playlist, if any.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/library/playlists/{id}/activate" id="activate_playlist" summary="Activate playlist"> %}
-Effects cycle on the playlist's timing.
+Starts with the first item right away, in place of any playlist already playing.
+An empty playlist is a `422`.
 
 **Path parameters**: `id` (string).
 
@@ -4594,11 +4689,12 @@ Effects cycle on the playlist's timing.
 
 Protected host input and screen-capture actions.
 
-The four protected capture operations below require protected control: the
+The protected capture operations below require protected control: the
 control-tier `HYPERCOLOR_API_KEY`, the desktop app's session credential, or a
 trusted in-process connection. Every other caller receives `403 Forbidden`,
-including a keyless loopback client, a read key, and a credential from a
-downstream credential authority. Where the request comes from plays no part.
+including a keyless client on the same machine and a read key. Writing the config
+keys that start or redirect a capture needs it too; see
+[auth & security](@/api/auth-and-security.md#the-loopback-exemption).
 
 The system status response keeps the selected session source identifier only
 for a caller with protected control. Every other response replaces application
@@ -5052,9 +5148,9 @@ destination revision and relevant preferences for the subsequent apply.
 Daemon diagnostics.
 
 {% <api_endpoint method="POST" path="/api/v1/diagnose" id="run_diagnostics" summary="Run daemon diagnostics"> %}
-Checks device connectivity, audio capture, effect-engine health, memory, and
-configuration validity. Memory failures are reported as the named `memory`
-check in the same response. The `conflicts` check scans for competing RGB
+Runs the checks named in `checks`, or the standard set: `daemon`, `render`,
+`devices`, `conflicts`, `config`, `input`, `memory`, and `openrgb`.
+`macos_screen_parity` runs only when you name it. The `conflicts` check scans for competing RGB
 software before it reports, as `devices.competing_software`. On Windows the
 `devices` checks include `devices.smbus_broker`, which fails when the
 `HypercolorSmBus` broker is installed but not running. The `diagnose` CLI
@@ -5090,7 +5186,7 @@ command and MCP tool use this exact check vocabulary.
 Realtime WebSocket endpoint.
 
 {% <api_endpoint method="GET" path="/api/v1/ws" id="ws_handler" summary="Open realtime WebSocket stream"> %}
-Upgrades to the `hypercolor-v1` WebSocket subprotocol. Its channels, JSON
+Upgrades to the `hypercolor-v1` WebSocket subprotocol. Its topics, JSON
 messages, and binary frames are outside what OpenAPI can describe; the
 [WebSocket protocol](@/api/websocket.md) and
 [binary frame format](@/api/websocket-binary-frames.md) pages document them.
@@ -5111,4 +5207,5 @@ and REST-over-WebSocket), see the [WebSocket protocol](@/api/websocket.md). To
 drive the same surface from a shell or an agent, see the
 [CLI reference](@/api/cli.md) and the [Agents and MCP guide](@/agents/_index.md).
 The request and response types are defined once in `hypercolor-types::api` and
-shared by the daemon, both UIs, the CLI, and the generated Python client.
+shared by the daemon, the web UI, the TUI, the desktop app, the CLI, and the
+generated Python client.

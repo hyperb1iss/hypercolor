@@ -351,12 +351,24 @@ pub fn reap_capture_exact_runtimes<S, O, R, C>(
     if !shared.reap_owned_sources_if_current(session_authority) {
         return;
     }
-    let authority = shared.hub().map(|hub| hub.committed_state());
+    let hub = shared.hub();
     runtimes.retain(|runtime| {
-        authority
-            .as_ref()
-            .is_some_and(|authority| authority.owns_runtime_binding(runtime.binding()))
+        hub.as_ref()
+            .is_some_and(|hub| retain_runtime_binding(hub, runtime.binding()))
     });
+}
+
+fn retain_runtime_binding(hub: &ScreenPublicationHub, binding: &ScreenWorkerBinding) -> bool {
+    // A delayed reap can run between installation and commit of the next plan.
+    // Read the latch first. Commit publishes its state before activating or
+    // retiring bindings, so an earlier snapshot could miss the new owner.
+    match binding.state() {
+        ScreenWorkerBindingState::Prepared | ScreenWorkerBindingState::Armed => true,
+        ScreenWorkerBindingState::Aborted => false,
+        ScreenWorkerBindingState::Active | ScreenWorkerBindingState::Retired => {
+            hub.committed_state().owns_runtime_binding(binding)
+        }
+    }
 }
 
 pub fn bind_current_capture_exact_runtime<'a, R, C>(

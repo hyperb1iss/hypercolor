@@ -257,7 +257,12 @@ jobs:
             docs:
               - 'docs/**'
               - '.agents/**/*.md'
+              - 'skills/**/*.md'
               - 'AGENTS.md'
+              - 'README.md'
+              - 'CONTRIBUTING.md'
+              - 'python/README.md'
+              - 'sdk/packages/*/README.md'
               - 'crates/*/README.md'
               - 'data/drivers/vendors/**'
               - 'data/compat/**'

@@ -1,14 +1,17 @@
 use std::time::Instant;
 
+use tokio::sync::watch;
 use tracing::{debug, info};
 
-use crate::deadline::wait_until_deadline;
+use crate::deadline::{FrameDeadline, wait_until_deadline};
+use crate::output_power::OutputPowerState;
 use hypercolor_core::engine::RenderLoopState;
 
 use super::frame_executor::{execute_frame, service_scene_transactions};
-use super::frame_policy::SkipDecision;
+use super::frame_policy::{NextWake, SkipDecision};
 use super::output_gate::{RenderWakeReason, wait_for_output_demand};
 use super::pipeline_runtime::PipelineRuntime;
+use super::scene_snapshot::{RenderLoopSnapshot, retain_paused_zones};
 use super::supervision::RenderSupervision;
 use super::{RenderThreadState, u64_to_u32};
 
@@ -23,34 +26,51 @@ pub(crate) async fn run_pipeline(
     );
     clear_stale_park(&state).await;
     let mut skip_decision = SkipDecision::None;
-    let mut next_frame_at = Instant::now();
+    let mut deadline = FrameDeadline::new(Instant::now());
     let mut rebase_clock_on_resume = false;
     let mut observed_pause_generation = 0;
+    let mut power = state.power_state.clone();
+    let mut delayed = false;
 
     loop {
         if wait_for_scene_control(&state, &runtime, &supervision).await {
-            next_frame_at = Instant::now();
-            runtime.frame_loop.clock.rebase(next_frame_at);
+            deadline = FrameDeadline::new(Instant::now());
+            runtime.frame_loop.clock.rebase(deadline.at);
             skip_decision = SkipDecision::None;
         }
-        let scheduled_start = next_frame_at;
-        wait_until_deadline(scheduled_start).await;
+        if delayed {
+            deadline = wait_for_power_or_deadline(&mut power, deadline).await;
+        } else {
+            wait_until_deadline(deadline.at).await;
+        }
+        // A resume during this tick must interrupt any delay it schedules.
+        power.mark_unchanged();
         #[cfg(feature = "persistence-test-hooks")]
         raise_injected_fault(&supervision, &mut runtime);
 
-        let tick = {
+        let (tick, timing) = {
             let mut render_loop = state.render_loop.write().await;
-            RenderTickSnapshot {
+            let tick = RenderTickSnapshot {
                 should_render: render_loop.tick(),
                 state: render_loop.state(),
                 pause_generation: render_loop.pause_generation(),
+            };
+            if observe_render_tick(
+                &mut rebase_clock_on_resume,
+                &mut observed_pause_generation,
+                tick,
+            ) {
+                // A pause can begin and end between two ticks. An old deadline
+                // would charge the completed pause against the previous run.
+                deadline = FrameDeadline::new(Instant::now());
+                runtime.frame_loop.clock.rebase(deadline.at);
+                runtime.frame_loop.publication_cadence.resume_previews();
             }
+            (
+                tick,
+                RenderLoopSnapshot::capture(&render_loop, deadline, Instant::now()),
+            )
         };
-        let should_rebase_clock = observe_render_tick(
-            &mut rebase_clock_on_resume,
-            &mut observed_pause_generation,
-            tick,
-        );
 
         if !tick.should_render {
             if let Some(execution) =
@@ -58,7 +78,8 @@ pub(crate) async fn run_pipeline(
             {
                 let now = Instant::now();
                 supervision.heartbeat(now);
-                next_frame_at = execution.resolve_deadline(scheduled_start, now);
+                delayed = true;
+                deadline = execution.resolve_deadline(deadline, now);
                 continue;
             }
 
@@ -66,25 +87,40 @@ pub(crate) async fn run_pipeline(
             break;
         }
 
-        if should_rebase_clock {
-            runtime.frame_loop.clock.rebase(scheduled_start);
-        }
-        let frame = execute_frame(&state, &mut runtime, scheduled_start, skip_decision).await;
+        let frame = execute_frame(&state, &mut runtime, timing, skip_decision).await;
+        delayed = matches!(frame.next_wake, NextWake::Delay(_));
         if frame.parks() {
             let reason =
                 wait_for_output_demand(&state, &mut runtime.frame_loop, &supervision).await;
             resume_from_park(&state, &mut runtime, reason).await;
             skip_decision = SkipDecision::None;
-            next_frame_at = Instant::now();
+            deadline = FrameDeadline::new(Instant::now());
             continue;
         }
         let now = Instant::now();
         supervision.frame_completed(now);
         skip_decision = frame.next_skip_decision;
-        next_frame_at = frame.resolve_deadline(scheduled_start, now);
+        deadline = frame.resolve_deadline(deadline, now);
     }
 
     info!("render pipeline exited");
+}
+
+/// Keep the idle and sleep checks, but let a power change wake them early.
+/// Only regular frames need a precision timer.
+async fn wait_for_power_or_deadline(
+    power: &mut watch::Receiver<OutputPowerState>,
+    deadline: FrameDeadline,
+) -> FrameDeadline {
+    // Layout transactions request an immediate tick. A timer would round
+    // that up to the next scheduler tick.
+    if deadline.at <= Instant::now() {
+        return deadline;
+    }
+    tokio::select! {
+        Ok(()) = power.changed() => FrameDeadline::new(Instant::now()),
+        () = tokio::time::sleep_until(deadline.at.into()) => deadline,
+    }
 }
 
 /// Retained transactions cannot draw until their owner publishes a decision.
@@ -248,36 +284,74 @@ async fn handle_inactive_render_loop(
         return runtime.frame_policy.inactive_loop_execution(loop_state);
     }
     runtime.frame_loop.clear_input_demands();
-    clear_inactive_render_zones(state, runtime).await;
+    clear_inactive_render_zones(state, runtime);
     runtime.frame_policy.inactive_loop_execution(loop_state)
 }
 
-async fn clear_inactive_render_zones(state: &RenderThreadState, runtime: &mut PipelineRuntime) {
+fn clear_inactive_render_zones(state: &RenderThreadState, runtime: &mut PipelineRuntime) {
     // Prepared zone resources remain tied to the live effect-pool generation
     // until activation commits or aborts on a later tick.
     if runtime.render.pending_layout_activation.is_some() {
         return;
     }
 
-    let active_zone_count = {
-        let manager = state.scene_manager.snapshot().await;
-        manager
-            .resolved_zones()
-            .iter()
-            .filter(|zone| zone.enabled && zone.effect_ids().next().is_some())
-            .count()
-    };
-
-    if active_zone_count == 0 {
+    runtime.render.render_zone_runtime.release_live_streams();
+    if !retain_paused_zones(*state.power_state.borrow(), &state.scene_plan.load().zones) {
         runtime.render.clear_inactive_zones();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use hypercolor_core::engine::RenderLoopState;
 
-    use super::{RenderTickSnapshot, observe_render_tick};
+    use super::{
+        FrameDeadline, OutputPowerState, RenderTickSnapshot, observe_render_tick,
+        wait_for_power_or_deadline,
+    };
+    use crate::output_power::OutputOverride;
+
+    #[tokio::test]
+    async fn resume_during_or_before_a_sleep_wait_interrupts_the_delay() {
+        let paused = OutputPowerState {
+            output_override: OutputOverride::Paused,
+            ..OutputPowerState::default()
+        };
+        let (sender, mut power) = tokio::sync::watch::channel(paused);
+        let deadline = FrameDeadline::new(Instant::now() + Duration::from_secs(60));
+        sender.send_replace(OutputPowerState::default());
+        let early = wait_for_power_or_deadline(&mut power, deadline);
+        assert!(futures_util::poll!(std::pin::pin!(early)).is_ready());
+
+        sender.send_replace(paused);
+        power.mark_unchanged();
+        let mut waiting = std::pin::pin!(wait_for_power_or_deadline(&mut power, deadline));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        sender.send_replace(OutputPowerState::default());
+        let std::task::Poll::Ready(woke) = futures_util::poll!(&mut waiting) else {
+            panic!("resume should wake the waiting pipeline");
+        };
+        assert!(woke.at < deadline.at);
+    }
+
+    #[tokio::test]
+    async fn a_due_layout_tick_never_waits_on_the_timer() {
+        let (_sender, mut power) = tokio::sync::watch::channel(OutputPowerState::default());
+        let deadline = FrameDeadline::new(Instant::now());
+        let due = wait_for_power_or_deadline(&mut power, deadline);
+        assert!(futures_util::poll!(std::pin::pin!(due)).is_ready());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_power_updates_preserves_the_scheduled_check() {
+        let (_, mut power) = tokio::sync::watch::channel(OutputPowerState::default());
+        let deadline = FrameDeadline::new(Instant::now() + Duration::from_secs(60));
+        let mut waiting = std::pin::pin!(wait_for_power_or_deadline(&mut power, deadline));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert_eq!(waiting.await.at, deadline.at);
+    }
 
     #[test]
     fn paused_tick_keeps_rebase_pending_when_resume_follows_snapshot() {

@@ -1,144 +1,115 @@
 +++
 title = "Audio setup"
-description = "Make your lights react to music: pick the right monitor or loopback source on Linux, Windows, and macOS, and verify with the TUI spectrum strip."
+description = "Make your lights react to music or to sound in the room, on Linux, Windows, and macOS, and tune how they respond."
 weight = 120
 +++
 
-Choose **System Monitor** in Audio settings and play a track. Apply Iris, then watch its pupil close on each kick. To react to sound in the room, choose **Default Microphone** instead.
+Many effects move with sound. Hypercolor listens to what your computer is playing, works out the volume, the beat, and the balance of low and high notes, and hands all of that to the effect.
 
-## Auto-detection
-
-The default setting (`device = "default"`) listens to playback when an effect needs audio. If the output is unavailable, the lights receive silence. Run `hypercolor diagnose --check input` to check for `audio_loopback_unavailable`.
-
-**Upgrading from 0.10**? System Monitor no longer opens your microphone when it cannot find playback. If your lights used to follow room sound, select the microphone explicitly. Saved device names still work.
-
-## Linux: finding the right source name
-
-If auto-detection picks the wrong device (for example, you have multiple sound cards and the default sink is not the one your music plays through), you need to supply an explicit source name.
-
-List all sources your system exposes:
+To try it, play some music and apply an effect that listens:
 
 ```bash
-pactl list short sources
+hypercolor effects activate iris
 ```
 
-The output looks roughly like this:
+On Linux and Windows this usually works with no setup. On macOS the system asks for permission first. Hypercolor listens only while something asks for sound, which is usually an effect but can also be [the terminal interface or another program](@/guide/input-capture.md#when-capture-runs). To stop it for certain, turn off **Audio capture** in Settings.
 
-```
-0  alsa_output.pci-0000_00_1f.3.analog-stereo.monitor  PipeWire  s16le 2ch 48000Hz  IDLE
-1  alsa_input.pci-0000_00_1f.3.analog-stereo           PipeWire  s16le 2ch 48000Hz  SUSPENDED
-2  alsa_output.usb-Focusrite_Scarlett_2i2.monitor       PipeWire  s16le 2ch 48000Hz  IDLE
-```
+## Choose what to listen to
 
-Sources whose names end in `.monitor` are the loopback taps you want. Sources without `.monitor` are physical inputs (microphones, line-in). Use the full name of the monitor source that corresponds to your active output.
+Open **Settings** in the web UI and find **Audio**. **Audio source** has these choices:
 
-You can also ask the daemon what it already knows about:
+| Source | What it hears | Value in the config file |
+|---|---|---|
+| **System Monitor** (the default) | Whatever plays through your default speakers or headphones | `default` |
+| **Default Microphone** | Sound in the room, through your system's default input | `microphone` |
+| **Disabled** | Nothing. Audio effects get silence | `none` |
+| A named device | One specific input, such as a line-in, a virtual cable, or the monitor of a particular output | The device's ID |
+
+The line under the source is a live meter. It reads **Signal detected** when sound is arriving, **Idle** when Hypercolor isn't listening, and tells you what is wrong when there is a problem.
+
+System Monitor never opens a microphone. When there is nothing it can listen to, it stays silent and keeps trying, so your room is never recorded by surprise. If you want your lights to follow a conversation or a stereo across the desk, pick a microphone yourself.
+
+{% <callout type="info" title="The settings are locked?"> %}
+Turning audio on or off and choosing the source are protected settings, because they decide when a microphone opens. You can change them in the desktop app, but not from an ordinary browser tab. See [Protected settings](@/guide/configuration.md#protected-settings) for how to change them without the app.
+{% </callout> %}
+
+List the sources your machine offers from a terminal. The one in use is marked with a star:
 
 ```bash
 hypercolor audio devices
 ```
 
-This returns the sources the daemon has enumerated along with which one is currently active (marked with a star). The command works on every platform.
+## Linux
 
----
+Hypercolor listens through PulseAudio, or through PipeWire's PulseAudio service, which most current distributions run already. System Monitor follows your default output.
+
+If your music plays through a different output, either make that output the default in your sound settings or choose it by name. Every output has a matching source whose name ends in `.monitor`:
+
+```bash
+pactl list short sources
+```
+
+```text
+0  alsa_output.pci-0000_00_1f.3.analog-stereo.monitor  PipeWire  s16le 2ch 48000Hz  IDLE
+1  alsa_input.pci-0000_00_1f.3.analog-stereo           PipeWire  s16le 2ch 48000Hz  SUSPENDED
+2  alsa_output.usb-Example_Interface.monitor           PipeWire  s16le 2ch 48000Hz  IDLE
+```
+
+Sources without `.monitor` are microphones and line inputs. A system with plain ALSA and no PulseAudio service has no playback source for Hypercolor to find.
 
 <a id="windows-enable-a-loopback-device"></a>
 
-## Windows playback
+## Windows
 
-System Monitor captures the default playback endpoint through WASAPI loopback. Leave it selected for speakers or headphones. If you already route audio through Stereo Mix or a virtual cable, you can pick that input by name.
+System Monitor listens to the default playback device directly, so there is no driver or virtual cable to install. If you already route sound through Stereo Mix or a virtual cable, you can choose that input by name.
 
 <a id="macos-install-a-loopback-driver"></a>
 
 ## macOS playback and virtual inputs
 
-For an output-only device, System Monitor uses a Core Audio tap. Allow system audio recording when macOS asks. If you declined, check **System Settings > Privacy & Security > Screen & System Audio Recording**.
+System Monitor uses the system's own audio recording. Allow it when macOS asks. If you said no, turn Hypercolor on under **System Settings > Privacy & Security > Screen & System Audio Recording** and restart the app.
 
-Some USB interfaces and headsets expose playback and microphone channels on the same device. Hypercolor leaves these devices idle to avoid recording the microphone. To use one, install a virtual input such as [BlackHole](https://existential.audio/blackhole/), create a multi-output device with it and your speakers in Audio MIDI Setup, then select **BlackHole 2ch** in Hypercolor. Named inputs can require Microphone permission.
+Some USB interfaces and headsets put playback and a microphone on one device. Hypercolor leaves these alone, because it can't listen to the playback half without opening the microphone. To use one, install a virtual input such as [BlackHole](https://existential.audio/blackhole/), create a multi-output device in Audio MIDI Setup that contains both it and your speakers, and select **BlackHole 2ch** in Hypercolor. macOS may ask for Microphone permission for a named input.
 
-## Configuration
+## Keep one zone out of it
 
-Audio settings live in the `[audio]` section of `hypercolor.toml`. On Linux that file is at `~/.config/hypercolor/hypercolor.toml`; see [Configuration](@/guide/configuration.md) for the Windows and macOS locations. A minimal explicit configuration looks like this:
+Each [zone](@/studio/zones.md) can ignore the rig's audio while the rest keep reacting. In **Studio**, open the menu on the zone's tab and turn off **React to audio**. The choice belongs to the zone, so it stays when you change scenes.
+
+## Tune the reaction
+
+Under **Advanced** in the Audio settings, or in the `[audio]` section of [`hypercolor.toml`](@/guide/configuration.md#audio):
 
 ```toml
 [audio]
-enabled = true
-device  = "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
+enabled          = true
+device           = "default"
+fft_size         = 1024
+smoothing        = 0.8
+noise_gate       = 0.02
+beat_sensitivity = 1.2
 ```
-
-Replace the device value with the exact source name you found above. If you want to restore auto-detection, set it back to `"default"`.
 
 ### All audio config keys
 
 | Key | Default | What it does |
 |---|---|---|
-| `enabled` | `true` | Enable or disable the audio capture pipeline entirely. |
-| `device` | `"default"` | Source name, `"default"` for the auto-detected monitor, or `"microphone"` for the default input. |
-| `fft_size` | `1024` | Primary FFT window size. Larger = more bass resolution, more CPU. Valid: 256, 512, 1024, 2048, 4096. |
-| `smoothing` | `0.8` | Temporal smoothing on the falling edge (0.0 = instant, 1.0 = frozen). |
-| `noise_gate` | `0.02` | RMS level below which the pipeline emits silence. Raises to avoid flicker in quiet rooms. |
-| `beat_sensitivity` | `1.2` | Beat onset threshold multiplier. Higher = fewer, stronger beats; below `1.0` fires on held bass notes. |
+| `enabled` | `true` | Turns audio capture on or off. |
+| `device` | `"default"` | What to listen to: `"default"`, `"microphone"`, `"none"`, or a device ID from `hypercolor audio devices`. |
+| `fft_size` | `1024` | How many samples each analysis looks at: 256, 512, 1024, 2048, or 4096. Larger values separate low notes better and react a little later. |
+| `smoothing` | `0.8` | How slowly levels fall after a peak, from 0.0 (instantly) to 1.0 (never). |
+| `noise_gate` | `0.02` | Anything quieter than this counts as silence. |
+| `beat_sensitivity` | `1.2` | How strong a hit must be to count as a beat. Higher means fewer, stronger beats. |
 
-{% <callout type="info"> %}
-Internally the `device` key maps onto an audio source type: `"default"` selects the system monitor, `"microphone"` selects the default input device, and any other string becomes `AudioSourceType::Named(...)`, resolved against the platform's device list at startup and on every live reconfiguration.
-{% </callout> %}
-
----
-
-## Applying an audio-reactive effect
-
-Once the config is saved, restart the daemon (or let it hot-reload the config; `watch_config = true` is the default) and apply the built-in audio-pulse effect:
-
-```bash
-hypercolor effects activate audio-pulse
-```
-
-Music playing anywhere on your system should now drive your lights. To browse more audio-reactive effects, open the effects browser in the UI or TUI. If you want to author your own, the [@/effects/audio.md](@/effects/audio.md) reference documents the full `AudioData` surface effects receive each frame.
-
----
-
-## Verifying with the TUI spectrum strip
-
-The quickest way to confirm the audio pipeline is healthy is to open the TUI:
-
-```bash
-hypercolor tui
-```
-
-The bottom chrome of the TUI dashboard shows a real-time audio strip: a mini spectrum bar chart on the top row and a stats line below it with a level percentage, beat-confidence dots, and estimated BPM. If the bars are moving while music plays, the pipeline is alive.
-
-{{< img path="img/tui/tui-dashboard.png" alt="TUI dashboard showing the spectrum strip at the bottom" />}}
-
-If the strip shows "No audio", the daemon is not receiving samples. Work through the checklist below.
-
----
+A change made in Settings or with `hypercolor config set` applies right away. If you edit the file by hand, restart the daemon.
 
 ## Troubleshooting
 
-**Spectrum strip shows "No audio" / lights do not react**
+**The effect misses kicks, or flashes between them.** To catch more kicks, lower `beat_sensitivity` (**Beat Threshold** in Settings) to about `1.0`. If it pulses on held bass notes, raise it to about `1.5`. Going much higher mostly costs you kicks, because hats and other bright hits still get through.
 
-1. Run `hypercolor audio devices` and confirm the active device is a monitor or loopback source.
-2. On Linux, run `pactl list short sources` and check that the monitor source you configured actually exists. If you recently changed your audio hardware or switched PipeWire profiles, the source name may have changed.
-3. Check the selected playback device. On macOS, try a named virtual input if the device also has a microphone.
-4. Check that `enabled = true` in `[audio]`. After editing the file, restart the daemon (or rely on `watch_config = true`, the default, to hot-reload) so the change takes effect.
-5. On Linux, make sure nothing is preventing the daemon from connecting to the PulseAudio compatibility socket. On some minimal installs, `pipewire-pulse` is not running; start it with `systemctl --user start pipewire-pulse`.
+**The lights flicker when nothing is playing.** Raise `noise_gate` to `0.05` or `0.08`.
 
-**Lights react to room noise or voice instead of music**
+**Nothing reacts at all.** [Audio not reacting](@/troubleshooting/audio-not-reacting.md) starts from the level meter and leads you to the cause.
 
-Your `device` is pointing at a microphone input rather than a monitor source. Set it explicitly to the monitor or loopback source name for your platform.
+**You upgraded from 0.10 and the lights stopped following the room.** Older versions fell back to the microphone when they couldn't find playback. Choose **Default Microphone** to get that back.
 
-**Auto-detection picks the wrong card**
-
-Explicitly set `device` to the monitor source for your preferred output. On Linux, run `pactl list short sources` to confirm the name; elsewhere use `hypercolor audio devices`.
-
-**Beat-synced effects miss kicks or flash between them**
-
-If they miss kicks, lower `beat_sensitivity` in `[audio]` (try `1.0`). If they pulse on held bass notes between kicks, raise it (try `1.5`) and expect to lose some kicks. Raising it thins out flashes on hats and other bright hits only slowly, because part of the detector fires on them at almost any threshold, so going much past `1.5` mostly costs kicks.
-
-**Lights are flickering on silence / in a quiet room**
-
-Raise `noise_gate` (try `0.05` or `0.08`). This tells the pipeline to treat very low RMS levels as silence rather than feeding noisy near-zero data to effects.
-
----
-
-For deeper troubleshooting (daemon logs, audio pipeline diagnostics, PipeWire routing), see [@/troubleshooting/audio-not-reacting.md](@/troubleshooting/audio-not-reacting.md).
+To build an effect that listens, see the [audio effects reference](@/effects/audio.md).

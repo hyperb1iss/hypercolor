@@ -1,166 +1,73 @@
 +++
 title = "Multi-zone walkthrough"
-description = "Split your rig into zones step by step: start a scene, add zones, bring devices in, let the rig place them, give every zone its own look, and undo anything."
-weight = 90
+description = "Split your rig into zones step by step: start a scene, add a zone, bring devices in, give each zone its own look, and undo anything."
+weight = 25
 +++
 
-By the end of this walkthrough one scene runs three looks at once: the keyboard does its own thing, the desk strips do another, and everything else keeps the main look. You will start a scene, add zones from the tab strip, bring devices into them, let Studio place them from your rig, give each zone an effect, and tidy the zones up. Every step commits as you take it, and anything you change can be put back.
-
-{{< img path="img/ui/studio.webp" alt="Studio with three zone tabs, the Keyboard tab open, its device fitted to the canvas, and an effect rendering under it" />}}
-
-This is the end-to-end version of the focused pages. For the details behind each step, see [Zones](@/studio/zones.md), [Device assignment](@/studio/device-assignment.md), [Layouts](@/studio/layouts.md), and [Layers](@/studio/layers.md).
+In this walkthrough you split a rig so the keyboard plays one effect, the desk strips another, and everything else a third. Each step is saved as you take it, and you can undo any of them.
 
 {% <callout type="info"> %}
-A **zone** is a partition of your rig with its own canvas and its own set of device outputs. A **scene** is what your zones show. The zones you make here stay for every scene; the looks you put in them are saved in the scene this walkthrough starts.
+A **zone** is a part of your rig, and a **scene** is what your zones show. The zones you make here stay for every scene. What you play in them is saved in the scene you start in step 1.
 {% </callout> %}
 
 ## Before you start
 
-Open Studio in the web UI and check two things:
+- Add your devices to the **Main** zone, if you have not yet: click **+** on each card under **Unassigned**. See [Finding devices](@/guide/finding-devices.md) if one is missing.
+- Drag them on the canvas to roughly where they sit on your desk. Zones you make later place their devices from this arrangement.
 
-- More than one LED device (or one device with several channels) is connected, so there is something to split. See [Finding devices](@/guide/finding-devices.md) if your rig is empty.
-- Your devices sit roughly where they physically are on the **Main** tab's canvas. Zones place arriving devices from that arrangement, so a minute spent here pays off in every zone you build.
+## 1. Start a scene
 
-{% <callout type="tip"> %}
-While Main is your only zone, its canvas is your rig's layout. Arrange it there once and every zone you make later starts from it. See [Layouts](@/studio/layouts.md#where-a-canvas-edit-lands).
-{% </callout> %}
+A scene of its own keeps the looks you have now safe.
 
-## 1. Start a scene for it
+1. Open the **scene picker** at the right of the Studio header and choose **New scene**.
+2. Type a name, such as `Desk Session`.
+3. Leave **Duplicate current** selected and click **Create scene**.
 
-Build the new looks in their own scene, so the scene you have now keeps its own. The zones themselves are your rig's: the scene you came from will have them too, dark until you put something in them.
-
-1. Open the **scene picker** at the right of the Studio header.
-2. Choose **New scene**.
-3. Type a name, such as `Desk Session`.
-4. Leave **Duplicate current** selected. The new scene starts as a copy of what is on now.
-5. Click **Create scene**.
-
-Studio switches to the new scene. The header now shows `Desk Session`, and the tab strip shows one **Main** tab with a **+** after it.
-
-Choose **Blank** instead to start with no effects in any zone. See [Scenes](@/studio/scenes.md) for both.
+The header now shows `Desk Session`, and nothing on your desk has changed yet.
 
 ## 2. Add a zone
 
 Click **+** after the tabs. A tab named **New zone** opens with its name selected. Type `Keyboard` and press **Enter**.
 
-The new zone starts empty:
+The zone is empty, so its canvas reads **Drag devices here, or add them from Unassigned**, and its tab shows a warning triangle until you add a device. Everything is still in Main.
 
-- Its canvas reads **Drag devices here, or add them from Unassigned**.
-- Its tab carries a small warning triangle that means "no devices in this zone yet".
-- The device pane expands every other zone's row under **Other zones**, so the devices you can bring in are right there.
+## 3. Bring the keyboard in
 
-Your **Main** zone still holds everything. Making a zone never moves devices on its own; that is the next step.
+Under **Other zones**, find the keyboard in Main and drag it onto the canvas. If you would rather not drag, click it there and choose **Keyboard** from the menu.
 
-## 3. Bring devices in
-
-The keyboard is still in Main. Pick whichever route suits you; each one is a single move.
-
-- **Drag it.** Under **Other zones**, find the keyboard in the Main row and drag it onto the Keyboard canvas. It lands centered where you drop it.
-- **Use the menu.** Click the keyboard's row under **Other zones** to open **Move to**, then choose **Keyboard**.
-- **From the Main tab.** Open the keyboard's card, click **⋯**, then **Move to** and **Keyboard**. You can also drag the card straight onto the **Keyboard** tab. Hold it over the tab for about half a second and the tab springs open, so you can keep dragging onto its canvas.
-- **From Unassigned.** A device no zone claims has a **+** on its card that adds it to the open tab's zone.
+It arrives scaled to fill the canvas, so an effect will cover all of it. Bring in a mouse as well, and it lands beside the keyboard, as it does on your desk.
 
 {% <callout type="tip" title="Steps 2 and 3 in one move"> %}
-On the Main tab, open the keyboard card's **⋯** menu and choose **Move to**, then **A new zone**. Studio creates a zone named after the keyboard, moves the keyboard in, and opens the tab with the name selected so you can type over it. One `Ctrl+Z` takes the whole thing back.
+On the Main tab, open the keyboard's **⋯** menu and choose **Move to**, then **A new zone**. The new zone is named after the keyboard, and the name is ready to type over.
 {% </callout> %}
 
-Screen readers hear the move announced, for example "Moved Razer Huntsman V2 to Keyboard from Main", and a toast confirms it saved.
+## 4. Give it a look
 
-## 4. Check where it landed
+Click the now-playing chip at the left of the Stage header. It reads **Layers**, then **No layers** for a new zone. In the panel that opens, click **Add layer** and pick an effect, such as Borealis. It plays under the keyboard's box and on the keyboard itself.
 
-The keyboard arrives fitted to the Keyboard canvas: a zone's first devices scale up to fill it, keeping their physical arrangement, so the zone's effect covers them completely.
+You can tune it right there. See [Effects and controls](@/studio/effects-and-controls.md).
 
-Bring in a second device, a mouse or a headset stand, and it lands where it sits relative to the keyboard in your rig, carried onto the canvas at the same scale. Nothing piles up in a corner. (A later device your rig does not place lands at its own built-in footprint, or at the daemon's default spot; drag it where it belongs.)
-
-To tidy up by hand:
-
-- Drag a box to move it, or grab a corner handle to resize it. The change commits when you release.
-- Click **Fit** in the Stage header to scale and center everything in the zone to fill the canvas again.
-
-Every zone keeps its own canvas, so arranging the Keyboard zone never moves anything on the Main canvas. See [Layouts](@/studio/layouts.md) for the full editor.
-
-## 5. Give the zone its look
-
-With the **Keyboard** tab open, use either route:
-
-- **From the Stage chip.** Click the now-playing chip at the left of the Stage header. It reads **No layers** for a new zone. The composition panel opens; click **Add layer**, stay on the **Effect** tab, and pick an effect, such as Borealis. It renders under the keyboard's box right away.
-- **From the Effects page.** The Keyboard zone is now the app's target zone, and the preview's zone tabs show it selected. Click an effect card and it replaces the Keyboard zone's layers with that effect.
-
-Tune the effect from its controls in the composition panel. See [Effects and controls](@/studio/effects-and-controls.md) for live tuning and [Layers](@/studio/layers.md) for blend modes and stacking.
-
-## 6. Give every zone its own look
-
-Now repeat for the rest of the rig.
+## 5. Do the same for the strips
 
 1. Click **+** again and name the zone `Desk strips`.
-2. Bring the strips in. A controller can split, so you can move just the channel that drives them. Open the **Main** tab, find the controller's card (a Nollie, say), and drag its strip channel's row onto the **Desk strips** tab. Or open **Move to** from the card, pick that channel under **Move**, and choose **Desk strips**. The rest of the controller stays in Main, and its card there now shows a line such as `1 more output in Desk strips`.
-3. Open the **Desk strips** tab and give it an effect from its Stage chip.
-4. Open the **Main** tab and change its look too.
+2. Bring the strips in. If they hang on a controller that also runs your fans, move only their channel: open the **Main** tab and drag that channel's row from the controller's card onto the **Desk strips** tab. The rest of the controller stays in Main.
+3. Open the **Desk strips** tab and give it an effect.
+4. Open the **Main** tab and change its effect too.
 
-All three zones render at once, each from its own canvas. Use **[** and **]** to step between the tabs, or the arrow keys with a tab focused.
+All three now play at once. Press `[` and `]` to step between the tabs.
 
 {% <callout type="info"> %}
-Every zone shares the daemon's global audio, screen-capture, and sensor inputs. An audio-reactive effect in one zone and a static effect in another both read the same audio; the static one ignores it. Per-zone input routing (a zone capturing its own monitor) is future work.
+Every zone hears the same audio. To keep one still while the others follow the music, open its tab's menu and turn **React to audio** off.
 {% </callout> %}
 
-## 7. Rename, recolor, turn off, dim, and reorder
+## 6. Tidy up
 
-Every zone setting lives on its tab. Right-click a tab, or click the **⋯** on the open tab:
+Right-click a tab, or click **⋯** on the open one, to rename the zone, give it a color, turn it off, dim it, or move it along the strip. [Zones](@/studio/zones.md#zone-settings) covers each of these.
 
-- **Rename** turns the tab into a text field. Double-clicking the tab does the same.
-- **Color** gives the zone an identity dot. Zone colors label the zone in Studio and elsewhere; they never change what your LEDs show.
-- **Power** shows **On** or **Off** and switches the zone to the other. A zone that is off stops driving its devices while keeping its layers and canvas, and its tab shows a power-off glyph until you turn it on again.
-- **Brightness** opens a slider that dims this zone only. It multiplies with the global brightness, so the whole-rig slider still dims everything together.
-- **Move left** and **Move right** reorder the tabs. Dragging a tab along the strip works as well.
+If you took a wrong turn, press `Ctrl+Z` to step back and `Ctrl+Shift+Z` to go forward again. [Undo and redo](@/studio/workspace-tour.md#undo-and-redo) lists what it covers.
 
-The sidebar's Now Playing panel has the same power button and brightness slider for the selected zone, on every page. The global slider below them is labeled **All**.
+## What you have now
 
-## 8. Undo anything
+`Desk Session` covers all three zones, so choosing it in the scene picker brings all three looks back together. The scene you started from still has its own looks. Your devices are in their new zones in every scene, so the new zones may be dark in the older ones until you give them something to play there.
 
-Studio commits every step as you take it, so undo is how you back out.
-
-Press `Ctrl+Z`, or use the **Undo** arrow button in the Stage header, to take back the last step. `Ctrl+Shift+Z` or **Redo** puts it back. One history holds every step in the order you made it:
-
-- **Device moves:** each move, drop, Unassigned **+**, and **Remove from this zone**. Undoing a move puts the device back where it was, in its old zone.
-- **Canvas edits:** each drag, resize, field change, and **Fit**.
-- **Zone changes:** each new zone, rename, recolor, power change, and reorder, and each brightness drag or held arrow key as one step. A **Move to** ▸ **A new zone** is one step, zone and all, so one undo puts the device back and removes the zone. If a zone you made has gained devices or layers since, undo keeps it and says so, then carries on.
-- **Deleted zones:** a delete is a step like any other, and the **Deleted** bar's **Undo** button offers the same restore for eight seconds. The zone comes back with its name, color, layers, brightness, whether it was on, place among the tabs, and devices.
-
-Screen readers hear what each undo and redo did, such as "Undid: moved Razer Huntsman V2 back to Main" or "Redid: turned Main off".
-
-The undo history lasts while you stay in Studio, and leaving starts it fresh. It goes on when you switch scenes; a change to what a zone shows can be undone while the zone still shows the scene you made it in.
-
-## 9. Decide what unassigned hardware does
-
-Anything you leave in no zone shows under **Unassigned** at the bottom of the device pane, for example after you delete a zone or choose **Remove from this zone** on a card. The section's header sets what that hardware shows:
-
-- **Off**: unassigned outputs go dark. This is the default.
-- **Hold last colors**: they keep whatever they last showed.
-- **Follow** a zone: they mirror that zone's look.
-
-The policy is editable when the daemon advertises the `scene-unassigned-behavior-write` capability; otherwise it shows read-only. A device split across zones is handled per output: its claimed channels render from their zones, and its unclaimed channels follow the policy.
-
-## What you built
-
-One scene, three zones, three looks, and a defined fate for everything in between:
-
-{% <mermaid> %}
-graph TD
-    SCENE[Desk Session scene] --> Z1[Main<br/>case fans, RAM, the rest]
-    SCENE --> Z2[Keyboard zone]
-    SCENE --> Z3[Desk strips zone]
-    SCENE --> UN[Unassigned outputs]
-    Z1 --> E1[Main look]
-    Z2 --> E2[Keyboard look]
-    Z3 --> E3[Desk strips look]
-    UN --> POL[Unassigned policy:<br/>off / hold / follow a zone]
-{% </mermaid> %}
-
-All three zones render together, and `Desk Session` covers all of them, so they switch together when you put it on. Changing one zone's look never disturbs the others. To switch one zone by itself, open its tab and save its look as a scene of its own: **New scene**, then **Some zones**. See [scenes that cover some of your zones](@/studio/scenes.md#scenes-that-cover-some-of-your-zones). Switch back to the scene you started from with the scene picker any time; `Desk Session` waits in the list with the looks you gave it. The devices you moved stay in their new zones, so give those zones a look in your other scenes as well.
-
-## Where to go next
-
-- [Zones](@/studio/zones.md): the full zone lifecycle: add, rename, color, turn on or off, dim, reorder, and delete.
-- [Device assignment](@/studio/device-assignment.md): every way to move devices and channels, and where arrivals land.
-- [Scenes](@/studio/scenes.md): creating, duplicating, and switching scenes.
-- [Zone API and concurrency](@/studio/zone-api-and-concurrency.md): the REST routes and the single scene `revision` contract behind every move you just made.
+To save the look of a single zone, open its tab, choose **New scene**, and pick **Some zones**. Putting that scene on later changes only that zone. See [Which scene a zone shows](@/studio/scenes.md#which-scene-a-zone-shows).

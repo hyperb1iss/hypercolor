@@ -20,6 +20,7 @@ mod frame;
 mod macos;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 mod process;
+mod timing;
 #[cfg(target_os = "windows")]
 mod windows;
 

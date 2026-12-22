@@ -2,12 +2,9 @@
 
 ## Supported Versions
 
-Hypercolor is pre-1.0. Security fixes land on the latest release line only.
-
-| Version | Supported |
-| ------- | --------- |
-| 0.3.x   | yes       |
-| < 0.3   | no        |
+Hypercolor is pre-1.0. Security fixes land on the
+[latest release](https://github.com/hyperb1iss/hypercolor/releases/latest) only, so
+upgrading to it is how you receive them. Older release lines get no backports.
 
 ## Reporting a Vulnerability
 
@@ -39,15 +36,18 @@ box the daemon binds to `127.0.0.1:9420` with `network.access_mode = "local_only
 `network.allow_unauthenticated_remote_access = false`. Under those defaults it refuses to bind a
 non-loopback address unless `HYPERCOLOR_API_KEY` is set.
 
-Two supported settings lift that requirement, and either one exposes an unauthenticated control
-API to whoever can reach the bound address:
+Two supported settings let the daemon listen on the network without an API key:
 
-- `network.access_mode = "lan_trusted"` drops the API key requirement unconditionally.
-- `network.allow_unauthenticated_remote_access = true` drops it under the `local_only` and
-  `custom` access modes.
+- `network.access_mode = "lan_trusted"`
+- `network.allow_unauthenticated_remote_access = true`, under the `local_only` and `custom`
+  access modes
 
-Anyone who reaches the daemon under either setting gets full control of devices, scenes, and
-effects, so treat both as a deliberate trust decision about the surrounding network.
+A configured key still counts under both. If `HYPERCOLOR_API_KEY` or `HYPERCOLOR_READ_API_KEY`
+is set, every API request from the network has to present one. With no key set, anyone who can
+reach the address controls devices, scenes, effects, and every setting that is not protected. The
+[protected settings](docs/content/guide/configuration.md#protected-settings), which decide when
+audio, the screen, and input are captured, always need a control credential. Treat either setting
+as a deliberate trust decision about the surrounding network.
 
 The primary attack surface includes:
 
@@ -60,48 +60,47 @@ than remotely exploitable ones.
 
 ## Release verification
 
-Start with a Hypercolor checkout you have already authenticated, Python 3 and
-OpenSSL 3.5 or newer on PATH. The installer and `scripts/release-trust.py`
-are part of the trust boundary. An administrator can provision the ML-DSA-65
-SubjectPublicKeyInfo public key at `/etc/hypercolor/release-ml-dsa-65.pem`
-or point `HYPERCOLOR_RELEASE_PUBLIC_KEY` to a trusted PEM file. The checkout
-carries the approved key at `packaging/keys/release-ml-dsa-65.pem`.
-Compare its [SHA-256 fingerprint](https://hypercolor.lighting/keys/hypercolor-oss-release-ml-dsa-65.txt)
-before use. Keep the trust material outside the download directory.
+Every release file from v0.11.0 on ships with a detached ML-DSA-65 signature: a
+`.mldsa65` file with the same name beside it. The v0.10.0 archives, Windows installer
+and verifier script were signed after that release. Checking one needs Python 3,
+OpenSSL 3.5 or newer, and a Hypercolor checkout you trust, because
+`scripts/release-trust.py` and the public key both come from it. Ubuntu 24.04
+ships OpenSSL 3.0, which cannot check these signatures.
 
-For a direct Windows installer, Debian package, macOS disk image or binary
-archive, download the file and its matching `.mldsa65` from the release.
-Verify both against the tag you intended to install before opening the file.
+The checkout carries the release key at `packaging/keys/release-ml-dsa-65.pem`.
+Compare it with the
+[published SHA-256 fingerprint](https://hypercolor.lighting/keys/hypercolor-oss-release-ml-dsa-65.txt)
+before you rely on it. An administrator can install a key for the whole machine at
+`/etc/hypercolor/release-ml-dsa-65.pem`, and `HYPERCOLOR_RELEASE_PUBLIC_KEY` can
+name any other PEM file. The variable wins, then the system key, then the one in the
+checkout. Keep whichever you use outside the download directory.
+
+To check a Windows installer, Debian package, macOS disk image or archive, download
+the file and its `.mldsa65`, then verify both against the tag you meant to install
+before opening the file:
 
 ```sh
 python3 scripts/release-trust.py verify vX.Y.Z /path/to/downloaded-file
 ```
 
-A successful check prints the authenticated SHA-256 digest and exits zero.
-For raw installs, `bash scripts/install-release.sh --version vX.Y.Z` verifies
-both the archive and the tagged verifier before executing either. Supplying a
-tag also pins the version. Automatic selection trusts GitHub to identify the
-latest tag and cannot detect replay of an older signed release.
+A successful check prints the file's SHA-256 digest and exits zero.
 
-Releases through v0.10.0 originally shipped without signatures. The v0.10.0
-archives, Windows installer and tagged verifier have frozen digests in this
-checkout. A configured key always requires a signature for user installs,
-including explicit historical versions. With no public key
-configured, the default installer accepts only the newest stable tag already
-frozen in `packaging/release-digests.tsv` (v0.10.0). It rejects an older
-latest response or an unknown release. An explicit historical version uses
-the archive and verifier digests for that tag. These pins come from the published
-GitHub release asset records and the verifier in the corresponding Git tag.
-The transactional bootstrap supports v0.4.0 and later. Windows upgrade tests
-use frozen digests for pre-signature fixture installers. Existing
-installations can upgrade through their original package manager.
+`bash scripts/install-release.sh` runs the same check on the archive and on the
+release's own verifier script before it runs either. With no arguments it installs the
+release GitHub reports as latest, so it cannot detect an older signed release being
+replayed as the latest. Pass `--version vX.Y.Z` to pin the release you want.
+
+Releases before v0.10.0 have no signatures. While a release key is present, which is
+always the case in a current checkout, the installer refuses to install them. Their
+digests are frozen in `packaging/release-digests.tsv` for the release pipeline's
+upgrade tests. An existing installation can upgrade through the package manager that
+installed it.
 
 ### Release signing
 
-A release maintainer must provision an approved ML-DSA-65 key pair before
-the first signed release. Commit only the authenticated public PEM to
-`packaging/keys/release-ml-dsa-65.pem` and publish its SPKI fingerprint
-through a separate trusted channel. Store the matching PKCS#8 private PEM
+Release maintainers hold the ML-DSA-65 key pair. Only the public PEM is
+committed, at `packaging/keys/release-ml-dsa-65.pem`, and its SPKI fingerprint is
+published through a separate trusted channel. The matching PKCS#8 private PEM lives
 in the GitHub `release-signing` environment secret
 `HYPERCOLOR_RELEASE_SIGNING_KEY`. Restrict that environment to protected
 release tags and authorized maintainers. A missing or mismatched key stops

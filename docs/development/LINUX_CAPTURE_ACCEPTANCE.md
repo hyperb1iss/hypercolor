@@ -5,6 +5,10 @@ A synthetic PipeWire producer can exercise transport, synchronization and
 pixel accuracy. Only a desktop session can confirm the compositor's choice
 of modifiers, the portal picker, grant restoration and monitor changes.
 
+[Spec 73](../specs/73-input-capture-hardening.md) is the authority for the
+contracts below: T17 covers PipeWire decoding and worker lifetime, and T25
+covers physical acceptance.
+
 ## Capture paths
 
 - The portal selects the source. PipeWire delivers native frames. Checked
@@ -30,41 +34,28 @@ of modifiers, the portal picker, grant restoration and monitor changes.
 ## Coverage to record
 
 1. Record the compositor, portal backend, GPU, driver and negotiated transport.
-2. Spec 73 T17 remains the authority for chunk offset and size, signed stride,
-   crop metadata, all eight SPA D4 transforms, exact-once buffer requeue, stream
-   death, and reconnect acceptance.
-3. Record `data.status.screen_capture_capacity` from `/api/v1/system` in
-   every acceptance row, including `admission_enforced`.
-4. Branch-aware Wayland acquisition envelopes remain Sibyl task
-   `c292d05e-2aef-410b-b3c9-526a52a14549`. Native acquisition is the correct
-   fallback until that transaction is designed and verified.
-5. The broader Wayland admission task
-   `dc55c2cd-23f0-451d-ab83-c4ce069c5628` still carries unverified 16K,
-   repeated-restart, and shrink-rollback acceptance. Do not mark it complete
-   from the WSL fixture suite alone.
+2. Record chunk offset and size, signed stride, crop metadata, all eight SPA
+   transforms, buffer requeue, stream death, and reconnection against T17.
+3. Record `data.status.screen_capture_capacity` from `/api/v1/system` in every
+   acceptance row, including `admission_enforced`.
+4. 16K sources, repeated restarts, and rollback after a shrink have no physical
+   evidence yet. The synthetic suite alone does not prove them.
 
 Do not make a failing case pass by lowering capture FPS, monitor resolution,
 canvas size, preview cadence, or memory ceilings. Record the contended resource
-and fix the underlying path.
+and fix the underlying path. Do not remove or bypass the Wayland stack while
+diagnosing it.
 
 ## Linux baseline
 
-Start with a clean current tree:
-
-```bash
-git status --short --branch
-git fetch origin main
-git switch main
-git merge --ff-only origin/main
-git rev-parse HEAD
-```
-
-Record the host before testing:
+Start from a clean checkout of the commit you are testing, and record it with the
+host:
 
 ```bash
 mkdir -p /tmp/hypercolor-linux-acceptance
 {
   date --iso-8601=seconds
+  git rev-parse HEAD
   uname -a
   printf 'session=%s desktop=%s\n' "$XDG_SESSION_TYPE" "$XDG_CURRENT_DESKTOP"
   rustc --version
@@ -104,11 +95,19 @@ as failed or passed.
 
 ## Live bring-up
 
-Run the daemon manually in terminal A so the portal interaction and logs remain
-visible:
+Everything under `[capture]` is a
+[protected setting](../content/guide/configuration.md#protected-settings), so the
+daemon needs an API key and so does each client. Export the same key in both
+terminals:
 
 ```bash
-RUST_LOG=hypercolor_core::input::screen=trace,hypercolor_daemon=debug \
+export HYPERCOLOR_API_KEY=capture-acceptance
+```
+
+Run the daemon by hand in terminal A so the logs stay visible:
+
+```bash
+RUST_LOG=info,hypercolor_core::input::screen=trace,hypercolor_daemon=debug \
   just daemon 2>&1 | tee /tmp/hypercolor-linux-acceptance/daemon.log
 ```
 
@@ -118,22 +117,28 @@ In terminal B, confirm health and enable capture transactionally:
 curl -fsS http://127.0.0.1:9420/health
 just cli config get capture.enabled
 just cli config set capture.enabled true --live
-curl -fsS -X PUT http://127.0.0.1:9420/api/v1/capture/source
+just cli effects activate screen-cast
 ```
 
-Choose a display in the portal. Use `source = "auto"`; the portal restore token
-owns the persistent selection on Linux.
+Capture stays idle until something uses it, so the portal opens when Screen Cast
+starts. Choose a display. To open the picker again later, run
+`just cli access choose-screen-source`. Leave `capture.source` at `auto`; on Linux the
+portal's restore token remembers the choice.
 
-Capture baseline telemetry after frames begin moving:
+Capture baseline telemetry after frames begin moving. `just cli` prints build
+messages too, so call the binary it built when you save JSON:
 
 ```bash
-just cli status --json \
+${CARGO_TARGET_DIR:-target}/debug/hypercolor status --json \
   | tee /tmp/hypercolor-linux-acceptance/status-live.json
-just cli diagnose --system --json \
+${CARGO_TARGET_DIR:-target}/debug/hypercolor diagnose --system --json \
   --report /tmp/hypercolor-linux-acceptance/diagnose-live.json
+curl -fsS -H "Authorization: Bearer $HYPERCOLOR_API_KEY" \
+  http://127.0.0.1:9420/api/v1/system \
+  | tee /tmp/hypercolor-linux-acceptance/system-live.json
 ```
 
-In the status payload, find the source with `kind = "screen"`. A healthy active
+In the system payload, find the source with `kind = "screen"`. A healthy active
 capture should be configured and consented, have `source_id =
 "wayland_screen_capture"` with `backend = "pipewire"`, report `state = "live"`
 or an explained `degraded`, and remain `fresh` while demanded.
@@ -157,16 +162,17 @@ readback bytes per reduced frame. A native RGBA copy is 33,177,600 bytes.
 Other reductions can run at different cadences. Record each branch and
 count shared physical reductions once.
 
-For visual inspection, attach a screen preview through the web UI in a separate
-terminal:
+Look at what arrived:
 
 ```bash
-just ui-dev
+just cli effects capture --output /tmp/hypercolor-linux-acceptance/canvas.png
 ```
 
-Open `http://127.0.0.1:9430`, subscribe to the screen preview, and use a desktop
-test image with unique colors and labels in every corner. This makes rotation,
-reflection, crop, row-order, and channel-order defects immediately visible.
+For a live view, run `just ui-dev`, open `http://127.0.0.1:9430`, and open Screen
+Cast's controls: the frame picker shows the captured screen. A WebSocket client
+that subscribes to `screen_canvas` with a control key is a preview too, and needs
+no effect. Show a desktop test image with a unique color and label in every
+corner, so a rotated, mirrored, cropped, or channel-swapped frame is obvious.
 
 ## Acceptance matrix
 
@@ -206,8 +212,9 @@ just cli config set capture.letterbox false --live
 - With demand active, a live configuration change prepares a replacement
   source. Linux allows six seconds for the portal round trip and the first
   sample. If the replacement times out, verify that the previous stream
-  still publishes and record the portal outcome. If demand changed during
-  preparation, repeat the test with steady demand.
+  still publishes and record the portal outcome. A 409 means the
+  capture configuration or source graph changed during preparation; run the row
+  again.
 
 - Disable and re-enable capture live. The old worker must stop, admitted
   resources must retire, and the replacement must not publish under the old
@@ -255,9 +262,9 @@ just cli config set capture.letterbox false --live
 - Malformed or truncated buffers must drop with a typed reason. They must not
   read out of bounds, poison the last-good frame, or crash the callback thread.
 
-If the live portal cannot produce one of these cases, leave it unexecuted and use
-the T17 synthetic fixture seam later. Do not infer coverage from a normal
-full-frame desktop stream.
+If the live portal cannot produce one of these cases, mark it unexecuted and
+cover it with a synthetic fixture. A normal full-frame desktop stream does not
+prove it.
 
 ### 6. Failure and recovery
 
@@ -302,15 +309,12 @@ after the root cause is confirmed.
 
 ## Completion bar
 
-The Linux pass is complete only when every executed row has evidence, every
-unavailable hardware case is named as unexecuted, and reproduced failures have a
-separate task. A clean basic portal run is valuable evidence, but it does not by
-itself close T17 or T25.
+A pass is complete when every executed row has evidence, every case the hardware
+could not produce is named as unexecuted, and each reproduced failure has its own
+task. A clean basic portal run does not close T17 or T25 by itself.
 
-Primary references:
-
-- `docs/specs/73-input-capture-hardening.md`, especially the arbitrary-resolution
-  contract, T17, and T25.
-- `crates/hypercolor-core/src/input/screen/wayland.rs` and its tests.
-- `crates/hypercolor-daemon/src/startup/services.rs` for Linux capacity wiring.
-- `crates/hypercolor-daemon/src/api/system.rs` for current status telemetry.
+The code under test is `crates/hypercolor-core/src/input/screen/wayland.rs`,
+`crates/hypercolor-pipewire-interop`,
+`crates/hypercolor-linux-gpu-interop`, the capacity wiring in
+`crates/hypercolor-daemon/src/startup/services.rs`, and the live transaction in
+`crates/hypercolor-daemon/src/domain/input_configuration/capture.rs`.

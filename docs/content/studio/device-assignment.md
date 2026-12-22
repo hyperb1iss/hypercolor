@@ -1,145 +1,92 @@
 +++
 title = "Device assignment"
-description = "Bring devices into Studio zones and move them between zones by drag or Move to, read the device card, split single channels, and undo any move."
+description = "Put devices in zones and move them between zones by drag or menu, split a controller's channels across zones, and see where an arriving device lands."
 weight = 50
 +++
 
-Devices join zones from the Studio device pane. The pane is about the open tab: the open zone's devices first, then the other zones, then the hardware no zone claims. Every device is a card you can drag, and every drag has a menu twin, so a move is always one gesture or one menu choice away. This page walks the whole flow.
+The device pane at the left of Studio is where devices join and leave zones. The open zone's devices come first, then your other zones, then **Unassigned**.
 
-The unit that actually moves between zones is an **output**, not a whole device. An output is one device output or addressable segment. A single-segment strip has one output; a multi-channel controller contributes several. An output lives in exactly one zone at a time, so moving a device into a zone takes its outputs out of wherever they were.
+What moves is an **output**: one run of lights on a device, or its screen. A simple strip has one output, and a fan controller has one for each channel. An output is in one zone at a time, so putting it in a zone takes it out of the one it was in. A move holds in every scene.
+
+{{< img path="img/ui/ui-studio-zones.webp" alt="The Studio device pane: cards for the open zone's devices, rows for the other zones, and the Unassigned section" />}}
+
+## Adding a device to a zone
+
+Open the zone's tab, then:
+
+- **From Unassigned:** click **+** on the device's card.
+- **From another zone:** unfold that zone under **Other zones**, click the device, and choose where it should go.
+- **By dragging:** drag the card onto the canvas. It lands where you drop it.
+
+Hypercolor finds your hardware on its own, but it never puts a device in a zone for you. A new device waits in **Unassigned** until you add it, and its lights stay dark unless you choose otherwise in the [Unassigned menu](@/studio/zones.md#the-unassigned-section). A screen that is waiting can still show a face. Click its card to open the [face's settings](@/studio/layers.md#a-screen-that-is-not-on-the-canvas) without placing it.
+
+## Moving a device
+
+Every drag has a menu that does the same, so you can work with a mouse, the keyboard, or a screen reader.
+
+### By menu
+
+Open the card's **⋯** menu and choose **Move to**. You can also right-click the card or one of its channels. The menu lists your other zones, **Unassigned**, and **A new zone**, which makes a zone named after the device and moves it in.
+
+For a device with several channels, the menu first asks what to **Move**: **Whole device** or one channel.
+
+### By dragging
+
+Drag a card, a single channel, or a device listed under **Other zones**. A hint beside the pointer names what letting go will do.
+
+| Drop it on | What happens |
+| --- | --- |
+| The canvas | It joins the open zone where you drop it |
+| Another zone's tab | It moves to that zone |
+| A tab, held for half a second | The tab opens, and you can carry on to its canvas |
+| The **+** after the tabs | It gets a new zone of its own |
+| A zone's row under **Other zones** | It moves to that zone |
+| **Unassigned** | It leaves its zone |
+
+You can also drag a box off the canvas onto another tab. **Escape** cancels a drag. On a touchscreen, press and hold to pick a card up.
+
+### Splitting a controller
+
+Move one channel instead of the whole device, and the controller is split: one fan in `Desk`, another in `Shelf`. Its card then lists only the channels in the open zone, with a line such as `2 more outputs in Shelf`. Click the line to see them.
 
 {% <callout type="info"> %}
-New to the Scene, Zone, and Layout model? Read [Zones](@/studio/zones.md) first. Zones are partitions of your rig, each with its own canvas; scenes are what they show. A device you move is moved in every scene.
+When you move an output, a layer that applied only to that output [moves with it](@/studio/layers.md#choosing-what-a-layer-applies-to), as long as everything the layer applied to moves together.
 {% </callout> %}
-
-{{< img path="img/ui/studio.webp" alt="The Studio device pane: the open zone's device cards, the Other zones rows, and the Unassigned section" />}}
 
 ## The device card
 
-Every physical device in the open zone renders as a card. The card carries the device's brand identity and its live state:
+Each card names the device and shows how many lights it has and how it is connected. A screen's card shows its resolution and the face it is showing, or **No face**.
 
-- A **duotone accent strip** down the left edge, tinted to the vendor's brand colors.
-- The **vendor mark** (or a device-class icon when there is no mark to carry the identity).
-- The **device name**, wrapping to a second line before it truncates, then a meta line with the **LED count**, the transport (USB, Network, SMBus, Bridge, MIDI, or Serial), and a driver label when there is no vendor mark.
-- For a screen device, the card shows the real **resolution** (for example `2560 × 1440`) instead of an LED count, because a screen is a pixel grid rather than addressable LEDs.
+A device with several channels lists them underneath, each with its light count and what is plugged into it. A long list folds away behind a line you can click.
 
-Clicking the card body selects the device's outputs on the canvas, and hovering it previews them. The link runs the other way too: resting the pointer on a box on the canvas softly lights the card that owns it. A screen's card also names the face the screen shows, under its name.
+Click a card or a channel to select its boxes on the canvas. Point at a box on the canvas, and its card lights up.
 
-{{< img path="img/ui/ui-devices.webp" alt="Device discovery in the Hypercolor web UI" />}}
+The **eye** hides a device's boxes on the canvas, or one channel's, when a busy canvas gets in your way. The lights keep playing. Your browser remembers what you hid, for each scene and zone.
 
-### Channels and outputs
+The **⋯** menu holds:
 
-A device with more than one channel lists a **per-channel breakdown** beneath the card body. Each channel row shows:
-
-- The channel's **topology shape** (strip, ring, matrix) and its name.
-- A live **component badge** when something is wired to that channel, naming the attached component or a count like `3 components`. Hover the badge for the full per-component LED breakdown.
-- The channel's **LED count**.
-- An **eye** toggle that hides that one output on the canvas.
-
-The card shows each channel's effective name (your rename if you've set one, otherwise the device's own channel name), never a raw slot id. Clicking a channel row selects its box on the canvas.
-
-A device whose outputs are split across zones lists only the channels the open zone claims, followed by a line such as `2 more outputs in Push 2`. Clicking that line expands the other zone's row under **Other zones** and scrolls it into view.
-
-## Card actions
-
-A card in the open zone carries exactly two trailing icons:
-
-| Icon | What it does |
-| --- | --- |
-| Eye | Hides every output of the device on this zone's canvas, or shows them again |
-| **⋯** (Device options) | Opens the card's menu: **Identify**, **Move to**, and **Remove from this zone** |
-
-**Identify** flashes the device's LEDs through the daemon so you can match the card to a physical light, and a toast confirms the flash. **Move to** opens the move menu described below, hanging from the card's **⋯**. **Remove from this zone** sends the device's outputs in this zone to Unassigned.
-
-While Main is your only LED zone, it is your rig's layout. A device or screen you add there joins that layout and stays through restarts. A screen you remove leaves the layout the same way. A light you remove does not: it stays in your rig, so its device stays connected, and it comes back to Main the next time the zone is rebuilt from the layout (applying a layout, activating a scene that has one, a restart). Keeping a light out of your only zone for good is not supported yet; once there is a second zone, a removed light stays removed. See [Where a canvas edit lands](@/studio/layouts.md#where-a-canvas-edit-lands).
-
-**Hide** is a Studio view convenience, not a render change. A hidden output's box fades to a faint gray ghost that ignores clicks, which declutters a busy canvas; the output keeps rendering on your hardware. Hidden state is client-side, kept per scene and per zone in your browser, and it is not the daemon's discovery memory. Use a channel row's eye to hide one output, or the card's eye to hide them all.
-
-Cards in the **Unassigned** section look different. They carry a lightning **Identify** button and a **+** that adds the device to the open tab's zone; hover the **+** to see which zone that is. Their channels fold behind a `N channels` toggle until the device is in a zone.
-
-Screens start here. Hypercolor places your lights on the canvas as it finds them, but it leaves a screen in Unassigned until you place it, because where a screen's box sits decides what shows behind its face. An unassigned screen still shows its face, and its card says which. Click the card to open that face and its settings without placing the screen. **+** adds the screen to the open zone, with its face, and selects it there. A device with lights and a screen, such as a pump with a ring and an LCD, can have its lights in a zone while its screen waits in Unassigned as a row of its own; **+** on a device that is wholly unassigned brings both.
+- **Identify**, which flashes the device so you can tell which one it is.
+- **Add layer to this device**, for a [layer that plays there alone](@/studio/layers.md#choosing-what-a-layer-applies-to).
+- **Move to**.
+- **Hardware layout**, on devices that report how their own lights are arranged. It puts the boxes back in that arrangement.
+- **Remove from this zone**, which sends the device to **Unassigned**.
 
 ### Offline devices
 
-A device that is placed in the zone but not connected gathers in the **Offline** subsection at the bottom of the zone's devices, as a dimmed, dashed card. It shows a friendly vendor word (Razer, Corsair, Philips Hue) rather than its raw backend id, an **Offline** tag, and its LED count. Its **⋯** menu offers **Remove from this zone** and **Forget controller**, which removes the saved controller's attachments and outputs from every layout and scene after a confirmation. A device that is only temporarily unplugged keeps its placements, so forget a controller only when it is gone for good.
+A device that is in the zone but not connected waits under **Offline** and keeps its place, so you can unplug something and plug it back in later. If it is gone for good, choose **Forget controller** from its **⋯** menu. That removes it from every layout and scene, and asks first.
 
-## Bringing a device into a zone
+## Where a device lands
 
-The quickest route depends on where the device is now.
+Hypercolor remembers where your hardware sits, from the layout you arranged while Main was your only zone. Devices that join another zone are placed from it:
 
-- **From Unassigned:** click the **+** on its card. The device joins the open tab's zone.
-- **From another zone:** open its card's **⋯** menu and choose **Move to**, or expand that zone's row under **Other zones** and click the device's compact row to open the same menu.
-- **Anywhere:** drag the card to where it should go.
+- **A zone's first devices** are scaled together to fill the canvas, so an effect covers them completely.
+- **Later ones** keep their place relative to the devices already there. A fan that sits above the strip in your case lands above it on the canvas.
+- **A device you drop** on the canvas lands under the pointer.
 
-### Dragging
+A device Hypercolor has no position for lands at a default spot; drag it where it belongs. **Fit** in the Stage header scales the whole zone to fill the canvas again. See [Layouts](@/studio/layouts.md).
 
-Drag a device card, a single channel row, or a compact row under **Other zones**, and drop it on one of these targets. Only the targets that accept the drop light up as you move over them, a badge counts the outputs when more than one moves, and a hint under the dragged card names what releasing will do.
+## Removing a light from your only zone
 
-| Drop on | Result |
-| --- | --- |
-| The Stage canvas | The device joins the open zone, centered on the drop point. A device already in the open zone just moves to that point. |
-| Another zone's tab | The device moves to that zone without switching tabs. |
-| A zone's tab, held for about half a second | The tab springs open (a ring fills while you hold), and you keep dragging onto its canvas. |
-| The **+** after the tabs | A new zone named after the device is created, the device moves in, and its tab opens with the name ready to type over. |
-| Another zone's row under **Other zones** | The device moves to that zone. |
-| The **Unassigned** section | The device leaves its zone. |
+While Main is your only zone, its canvas is your rig's layout. A screen you remove stays out. A light you remove comes back the next time the zone is rebuilt from that layout, which happens when you restart Hypercolor, apply a layout, or put on a scene that names one. Add a second zone, even an empty one, and a removed light stays removed. To keep a light dark instead, put it in a zone of its own and turn that zone off.
 
-Boxes work the same way from the canvas: drag an output box off the canvas onto another zone's tab and that output moves there.
-
-Press **Escape** to cancel a drag. On a touchscreen, press and hold a card briefly to pick it up, so a quick swipe still scrolls the pane. The pane scrolls on its own while you drag near its top or bottom edge.
-
-### Move to: the menu twin
-
-Every drag has a menu equivalent, which works from the keyboard, with one pointer, or with a screen reader. Open **Move to** from any of these:
-
-- A device card's **⋯** menu, then **Move to**.
-- Right-clicking a device card, or pressing **Shift+F10** or the context-menu key on it.
-- Right-clicking a channel row, or pressing **Shift+F10** on it.
-- Clicking a compact row under **Other zones**, or pressing **Enter** on it.
-- The **Move to** button in the canvas properties panel, for the selected outputs.
-
-The menu lists every other LED zone with its identity dot, then **Unassigned**, then **A new zone** (screen readers hear "Move to a new zone"). **A new zone** creates a zone named after the device, moves the device in, and opens the new tab with the name selected so you can type over it.
-
-### What moves: a whole device or one channel
-
-The **Move to** menu for a multi-channel device starts by asking what moves. Under **Move**, choose **Whole device** or any one of its channels by name; then pick the destination under **Move to**. Opening the menu from a channel row preselects that channel. Dragging a channel row moves just that channel.
-
-This is how one controller splits across zones: one fan ring in `Desk`, another in `Shelf`, the Push 2's pads in their own zone while its white buttons stay in Main. The split shows up on the cards as the `more outputs in` line.
-
-{% <callout type="warning"> %}
-Each output belongs to exactly one zone at a time. Moving an output into a zone always takes it out of its previous zone. There is no "copy an output into two zones"; exclusivity is what keeps each zone's output correct.
-{% </callout> %}
-
-## Where an arriving device lands
-
-Every zone keeps its own canvas, and an arriving device is placed from your rig, the active named layout that records where your hardware physically sits:
-
-- **A zone's first devices** fit the canvas together, keeping their physical arrangement, so an effect covers them completely.
-- **Later arrivals** keep their physical relation to the devices already in the zone: a fan that sits above the strip in your case lands above it on the canvas.
-- **A drop on the canvas** centers the arrival on the drop point instead.
-- **A device your rig does not place** still joins the fit when it is among a zone's first devices. Arriving later, it takes the device's own built-in footprint when it has one (a Push 2 does), and otherwise the daemon's default placement. One moved from another zone keeps the spot it had.
-
-To rescale everything afterward, click **Fit** in the Stage header. See [Layouts](@/studio/layouts.md) for placement and the canvas editor.
-
-## Undo and announcements
-
-Every move is one step in Studio's undo history: a menu choice, a drop, an Unassigned card's **+**, or a **Remove from this zone**. An **A new zone** move is one step too, zone and all: undoing it puts the device back and removes the zone. Press `Ctrl+Z` to undo and `Ctrl+Shift+Z` to redo, or use the **Undo** and **Redo** arrow buttons in the Stage header. Undo puts the outputs back in their old zone at the placement they had, unless you have moved them on that canvas since. Device moves, canvas edits, and zone changes share the one history, in the order you made them. It belongs to the current Studio visit: it goes on when you switch scenes and resets when you leave Studio.
-
-Moves save as you make them, and a toast confirms each one. While a move is saving, the canvas holds still for a moment so the next edit lands on the updated zone.
-
-Screen readers hear every move announced by name and place, for example "Moved Razer Huntsman V2 to Keyboard from Main", or "Moved Razer Huntsman V2 to a new zone from Main". A drag that ends without a move announces "Move cancelled", and a tab that springs open under a drag announces the zone it opened. Undo and redo announce what they did, such as "Undid: moved Razer Huntsman V2 back to Main". After a move from a menu, focus returns to the control that opened it.
-
-{% <callout type="info"> %}
-Every assignment carries the active scene's revision as a precondition. If another client or the CLI changed the scene while you were working, the move is rejected cleanly, the scene reloads, and a toast asks you to try again. Your edit is never silently clobbered. See [Zone API and concurrency](@/studio/zone-api-and-concurrency.md) for the mechanics.
-{% </callout> %}
-
-## Where devices go from here
-
-Once a device is in a zone, arrange it on the zone's canvas in the [layout editor](@/studio/layouts.md), then stack effects and other inputs on the zone in the [layer stack](@/studio/layers.md). For a full multi-zone build from scratch, follow the [multi-zone walkthrough](@/studio/multi-zone-walkthrough.md).
-
-## Related pages
-
-- [Zones](@/studio/zones.md): add, color, and manage the zones devices live in
-- [Scenes](@/studio/scenes.md): what your zones show
-- [Layouts](@/studio/layouts.md): arrange a zone's outputs on its canvas
-- [Finding devices](@/guide/finding-devices.md): get hardware discovered before you assign it
+Every move is one step of [undo](@/studio/workspace-tour.md#undo-and-redo).

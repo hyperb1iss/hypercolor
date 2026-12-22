@@ -30,19 +30,19 @@ scrims and VJ lighting consoles, the interface defers to the RGB effects it
 controls. Restrained chrome provides the stage; the effects, previewed live on
 canvas, provide the drama.
 
-Four principles govern every decision in this system.
+These principles govern every decision in this system.
 
 **1. The light is the star.** UI chrome is neutral and recessive. Saturated
-color enters the interface through three doors only: live effect previews,
-category semantics, and ambient reactivity. It does not enter through decorative
+color enters the interface only through live effect previews, category
+semantics, and ambient reactivity. It does not enter through decorative
 UI elements. If a surface competes with the canvas for attention, the surface is
 wrong.
 
 **2. Depth through luminance, not shadow.** Higher elevation means a brighter
 surface, not a darker drop shadow. On a near-black canvas there is nowhere
 darker to go. Layers separate through luminance steps and hairline borders.
-Box-shadow is reserved for two jobs: the single page-header elevation exception
-(§6.3) and colored *glows*, which communicate energy rather than depth.
+Box-shadow is reserved for the page-header elevation exception (§6.3) and
+colored *glows*, which communicate energy rather than depth.
 
 **3. The UI breathes.** The active effect's dominant hue feeds local
 `--ambient-hue` bindings on scrollbars and preview halos. The
@@ -58,8 +58,8 @@ sidebar. Spend drama where it lands; never spray it across every hover.
 
 ## 2. System Anatomy
 
-Luminary is a CSS-first token system processed by Tailwind v4. There are three
-files and one build hook.
+Luminary is a CSS-first token system processed by Tailwind v4: token files, a
+component stylesheet, and a build hook.
 
 ```
 crates/hypercolor-ui/
@@ -79,7 +79,7 @@ classes: declare `--color-surface-base` and `bg-surface-base` exists.
 Tailwind v4 ignores it unless a CSS file opts in with `@config`, and none does.
 Never wire a token there expecting it to work; put it in `tokens/`.
 
-### The three tiers
+### The Tiers
 
 ```
 Tier 1  Primitive   Raw OKLCH values. Never referenced by components.
@@ -100,7 +100,7 @@ Raw values in OKLCH, declared under `@theme` in `primitives.css`. OKLCH is
 non-negotiable: its perceptual uniformity makes contrast predictable and lets
 light mode be derived rather than hand-tuned.
 
-**Neutrals.** Two scales, both carrying a violet undertone (hue 280) so the
+**Neutrals.** The neutral scales carry a violet undertone (hue 280) so the
 chrome never reads as dead gray. `void` is the dark-mode surface ramp; `cloud`
 is the light-mode ramp.
 
@@ -131,8 +131,8 @@ Interactive chrome and status components consume it through semantic tokens.
 
 The hex column is the palette's SilkCircuit lineage value and the exact numeric
 triplet the `--glow-rgb` system uses (§4.2). It is **not** a preview of the
-OKLCH beside it. The tokens were re-tuned from those hexes and none of the
-seven round-trip: purple renders `#d91dfc`, cyan `#00fdd1`, coral `#ff5cb8`,
+OKLCH beside it. The tokens were re-tuned from those hexes and none of them
+round-trip: purple renders `#d91dfc`, cyan `#00fdd1`, coral `#ff5cb8`,
 yellow `#f7ed6c`, green `#00f68b`, red `#ff4c4d`, blue `#78a5ef`. Cyan, coral,
 green, and red sit outside sRGB and clip on the way out, cyan worst of all.
 Read the two columns as two related systems, never as one value written twice.
@@ -161,11 +161,14 @@ the hue itself distinguishes one series from another.
 
 Intent-mapped tokens in `semantic.css`. Components reference these, never Tier 1.
 Dark mode lives under `:root, [data-theme="dark"]`; light under
-`[data-theme="light"]`. Each token is defined in both blocks, and that symmetry
-is what makes a theme swap a single attribute flip.
+`[data-theme="light"]`. A token whose value depends on the theme is defined in
+both, which is what makes a theme swap a single attribute flip. The few that do
+not (`--glass-blur`, `--glass-saturate`, `--ambient-hue`, and the brand-stage
+colors) are set once, in the dark block.
 
 **Surfaces** map the neutral ramps to elevation intent. In dark mode each step is
-brighter than the last; in light mode each step is darker.
+brighter than the last. In light mode each step is darker, except cards, which
+are white.
 
 | Token | Dark | Light | Use |
 | ----- | ---- | ----- | --- |
@@ -192,7 +195,7 @@ light mode is black at 10%, 16%, and 24%. `--border-focus` is cyan in dark,
 purple in light.
 
 **Accent:** `--accent`, `--accent-hover`, `--accent-muted`, `--accent-subtle`.
-The two washes differ per theme: 12% and 6% in dark, 10% and 5% in light. Light
+The muted and subtle washes differ per theme: 12% and 6% in dark, 10% and 5% in light. Light
 mode also desaturates and darkens the accent so it does not vibrate against
 bright surfaces.
 
@@ -202,7 +205,11 @@ mode. Light mode substitutes independently darkened values rather than
 re-tinting the same ones, and shifts warning toward amber
 (`oklch(0.58 0.14 85)` against the dark `oklch(0.93 0.15 105)`).
 
-Glows and ambient tokens are covered in §4 and §9.
+**Glows:** `--glow-accent` with its `-50`, `-70`, and `-80` alpha steps,
+`--glow-focus`, and `--glow-focus-soft`. `--selection-bg` colors selected text.
+
+**Glass:** `--glass-bg`, `--glass-bg-dense`, `--glass-border` (§7). Ambient tokens
+are covered in §9.
 
 ### 3.3 Theme Switching
 
@@ -242,6 +249,12 @@ resolve. There is no bare `text-fg`, no `text-muted`, no `text-dim`, and no
 exists, and `primitives.css` declares none of those. Writing one produces a
 class that renders nothing.
 
+**Aliases resolve at the document root.** `text-fg-primary` always takes the
+page's theme. The preview cabinet and the layout canvas are dark in both themes,
+so an overlay on them sets `data-theme="dark"` and reads the semantic variables
+directly, as in `text-[var(--text-primary)]`. An alias there turns near-black in
+the light theme and disappears.
+
 ---
 
 ## 4. Color and Accent Discipline
@@ -280,7 +293,7 @@ Effect categories map to a badge style and an accent RGB triplet via
 | `display` | Coral | `255, 106, 193` |
 
 The triplet feeds the `--glow-rgb` system below. The category set is not open:
-it is fixed by the ten `EffectCategory` variants in
+it is fixed by the `EffectCategory` variants in
 `crates/hypercolor-types/src/effect.rs`, and `category_style()` carries exactly
 one arm per variant plus a fallback. Adding a category means adding the variant
 first, then the arm, then this row.
@@ -323,7 +336,7 @@ colors, every session: identity without a stored palette.
 than Inter, tighter metrics, and an excellent weight range. It reads as
 *designed*. **JetBrains Mono** carries every number, metric, hex value, and code
 fragment. **Sora** is the display face and does one job, the page title (§5.2).
-Satoshi loads from Fontshare and the other two from Bunny Fonts (both
+Satoshi loads from Fontshare and the others from Bunny Fonts (both
 privacy-respecting, no Google tracking); they are the only faces the app
 fetches.
 
@@ -357,12 +370,12 @@ The shipped page title is `.page-title`: 21px, weight 500, +0.02em, in Sora
 
 ### 5.2 Display Faces
 
-Exactly three families load in `index.html`: **Satoshi** (the variable
+These families load in `index.html`: **Satoshi** (the variable
 face, weight axis 300 to 900, upright and italic, from Fontshare, which is the
 only CDN that carries it; Bunny Fonts does not, and a request there returns no
 faces), **JetBrains Mono** (400/500/600 plus 400 italic, from Bunny), and
 **Sora** (400/500/600, from Bunny). Nothing else is fetched, so any face named
-in a stack without one of those three behind it silently falls back. Because
+in a stack without one of those behind it silently falls back. Because
 Satoshi is variable, every weight the type scale asks for (including 600)
 renders as a true instance rather than a synthesized one.
 
@@ -406,24 +419,27 @@ ambient-reactive halo (§9).
 `.modal-glow` and `.dropdown-glow` are the floating-element variants. These
 glows read as *energy*, not depth.
 
-### 6.3 The One Shadow Exception
+### 6.3 Where Shadows Are Allowed
 
-`.page-header-elevation` uses real layered `box-shadow` (and a lighter pair in
-light mode) to lift the page header above scrolling content. This is the single
-sanctioned drop shadow in the product, and it exists because a hairline alone
-could not separate a sticky header from content moving beneath it. It is an
-exception by design. If you find yourself adding a second one, the answer is
-almost always a luminance step or a border instead.
+A brighter surface and a hairline cannot separate something from content that
+moves or changes behind it. Those elements get a real black shadow:
+
+- **The page header**, which content scrolls beneath. `.page-header-elevation`
+  carries a layered shadow, lighter in light mode.
+- **Elements that float over the page**: dropdowns (`.dropdown-glow`), the color
+  picker (`.color-picker-popover`), and toasts.
+
+Cards, panels, and everything else in the page's own flow get none. If you are
+about to add one there, use a luminance step or a border.
 
 ---
 
 ## 7. Glass (Prism)
 
-Prism is the layered-glass treatment for **floating elements only**: command
-palette, dropdowns, popovers, tooltips, the expanded color picker, toasts. Never
-for primary surfaces.
+Prism is the layered-glass treatment for **floating elements only**, such as the
+command palette, toasts, and the phone tab bar. Never for primary surfaces.
 
-The system ships three classes, and only one is literal glass:
+Only `.glass` is literal glass:
 
 - **`.glass`** is true translucency: `var(--glass-bg)` plus
   `backdrop-filter: blur(12px) saturate(1.15)` and a 1px `--glass-border`.
@@ -440,15 +456,14 @@ translucency genuinely communicates layering. Under `prefers-reduced-motion`,
 
 ## 8. Motion
 
-Motion is purposeful, never decorative. Every animation communicates one of
-three things: an entrance, a state change, or feedback. Spring easing
+Motion is purposeful, never decorative. Every animation communicates an
+entrance, a state change, or feedback. Spring easing
 (`--ease-spring`) is for interactive elements that should feel physical: buttons,
 toggles, thumbs. Silk easing (`--ease-silk`) is for transitions and reveals.
 
 ### 8.1 Entrance Animations
 
-Seven entrance keyframes, each with an `.animate-enter-*` utility class. Pair
-them with `.stagger-1` through `.stagger-12` (30ms steps) for the one
+Each entrance keyframe has an `.animate-enter-*` utility class. Pair them with `.stagger-1` through `.stagger-12` (30ms steps) for the one
 orchestrated cascade per navigation.
 
 | Class | Keyframe | Duration | Easing |
@@ -460,22 +475,35 @@ orchestrated cascade per navigation.
 | `.animate-enter-scale` | `enter-scale` | 250ms | spring |
 | `.animate-enter-pop` | `enter-pop` | 350ms | spring |
 | `.animate-enter-down` | `enter-down` | 300ms | silk |
+| `.animate-enter-sheet` | `enter-sheet` | 280ms | silk |
 
 The `enter-*` prefix is the convention; new entrance animations join it.
+`.animate-swap-in` (220ms) covers content that replaces other content in place.
+
+**Entrances use `backwards` fill, not `both`.** The first frame holds through the
+stagger delay, and then the element returns to its own styles. A finished `both`
+animation keeps its transform, which holds a compositor layer and makes the
+element the containing block for anything fixed inside it. The bottom sheet has no
+fill at all, because the drag moves it with an inline transform.
+
+**Keyframes fade, scale, and lift. They never position.** Centering an element
+inside its entrance shifts it away from where its own style puts it.
 
 ### 8.2 Micro-Interactions
 
 Reusable interaction classes, all tuned to feel like physical light:
 
-- `.card-hover`: **no lift.** The border brightens, an ambient glow emanates, and
-  `brightness(1.06)` warms the surface; pressing squishes to `scale(0.97)`. Cards
-  used to translate upward; they no longer do.
+- `.card-hover`: **no lift.** The border brightens, a glow emanates, and
+  `brightness(1.06)` warms the surface; pressing squishes to `scale(0.97)`.
 - `.btn-press`: brightens on hover, presses down to `scale(0.92)`.
 - `.chip-interactive`: scales up with a glow halo.
 - `.nav-item-hover`: inner glow, no translation.
 - `.player-btn`: scale plus glow.
 - `.toolbar-action`: a surface wash and brighter text, with no glow and no
   growth, so a row of them stays quiet.
+
+Every `:hover` rule sits inside `@media (hover: hover)`. Without it, a tap leaves
+the control stuck in its hover look.
 
 ### 8.3 Continuous and Ambient
 
@@ -584,7 +612,9 @@ Panel and settings cards sit on `--surface-overlay` with a 1px
 `--border-subtle` edge and `rounded-xl`. The effect card keeps that border and
 radius but supplies its own background: a radial gradient built from the
 category triplet, with a cached thumbnail and then a curated cover image
-painted over it when either is available.
+painted over it when either is available. Its accent comes from the thumbnail's
+own palette, so the glow matches the picture, and falls back to the category
+color until there is one.
 
 Hover is `.card-hover`: the border brightens to `--accent-muted`, a
 `--glow-rgb` bloom emanates, and the whole card goes to `brightness(1.06)`.
@@ -598,22 +628,25 @@ belongs to decoration such as an empty panel's halo, never to a card with text.
 ### 12.2 Sidebar
 
 Surface `--surface-raised`. Brand mark on top, a Search button that opens the
-command palette, nav items (icon plus label), a spacer, the ambient-tinted "Now
-Playing" block, and a collapse toggle. Active nav item: a 3px left bar in
-`--accent` carrying its own accent glow, and the label lifts to
-`--text-primary`. There is no background wash on the active item. Inactive items
-sit at `--text-tertiary` and take a `--surface-hover` wash plus a 24px inner glow
-on hover, with no translation.
+command palette, nav items (icon plus label), a spacer, the "Now Playing" block,
+and a collapse toggle. Now Playing takes its tint from a palette sampled off the
+running effect, bound as `--np-primary` and `--np-secondary` on the block itself.
+Active nav item: a 3px left bar in `--accent` carrying its own accent glow, and
+the label lifts to `--text-primary`. There is no background wash on the active
+item. Inactive items sit at `--text-tertiary` and take a `--surface-hover` wash
+plus a 24px inner glow on hover, with no translation.
 
 The sidebar is a 224px column or a 56px icon rail. A window narrower than 1120px
 starts on the rail and a wider one on the full column; a choice made in either
 band is remembered for that band only. The rail has no room for extension footer
 widgets, so it links to the `mobile_only` pages those widgets lead to.
 
-The player carries two levels, and each says what it moves: the selected zone's
-brightness beside its name, and "All zones" for the whole rig. Previous, next,
-and random sit with the live picture, where their result shows: on the page's
-own preview, or beside the player's thumbnail on a page without one.
+The player carries a level for the whole rig and, with several zones, one for the
+selected zone. Each says what it moves: the zone's name beside its own, and "All
+zones" beside the rig's. Previous, next, and random sit with the live picture,
+where their result shows: on the page's own preview, or beside the player's
+thumbnail on a page without one. The rail keeps the pause button, plus those three
+on a page without a preview.
 
 In light mode the logo sits on `--gradient-brand-stage`, because the wordmark is
 drawn for dark.
@@ -639,29 +672,55 @@ drawn for dark.
 - **Toggle.** The track fills with the accent when on (`.toggle-track-on`) and
   the thumb springs across. Neither glows.
 - **Color picker.** A glowing swatch button expands into a floating
-  `.color-picker-popover` (hex input, preview, quick-pick grid, RGB channels).
+  `.color-picker-popover`.
 - **Select.** `SilkSelect` (`src/components/silk_select.rs`) is the canonical
   dropdown: a trigger button plus a *portaled* option panel, with click-outside
   dismissal, scroll-close, Escape, arrow/Home/End keyboard navigation, and
   `listbox`/`option` ARIA. It exists because a native `<option>` popup cannot
   be themed on Linux and Firefox, and because cards are `overflow-hidden`, so
-  an in-card dropdown must portal or it gets clipped. `.select-silk` styles a
-  bare native `<select>` (custom chevron, `--surface-sunken` background, accent
-  focus) and is only for the few places a native control is genuinely wanted.
+  an in-card dropdown must portal or it gets clipped. Give it an `aria-label`.
+  Custom dropdowns share its look through `.select-silk-trigger`.
+- **Filter chip.** `filter_chips()` in `src/style_utils.rs` builds the pill
+  filters on Effects, Devices, and Media. Each chip sets `--glow-rgb`, and
+  `.filter-chip-active` and `.filter-chip-inactive` tint from it.
+- **Toast.** Call `toast_success`, `toast_error`, or `toast_info` from
+  `src/toasts.rs`. The look is set on `.toast-host`, not on `:root`, because the
+  toast library writes its own defaults to `:root` after our stylesheet.
 
 ### 12.4 Focus
 
 Focus is a **glow ring, never a browser outline.** `:focus-visible` applies a 2px
-ring plus a 12px soft bloom in `--glow-focus` (cyan in dark, purple in light).
+ring in `--glow-focus` and a 12px bloom in `--glow-focus-soft` (cyan in dark,
+purple in light).
 `.glow-ring` pulses once on focus, then holds. This is universal: every focusable
 element gets it for free from the base reset.
+
+### 12.5 Phones and Touch
+
+Below 768px (Tailwind's `md`, `48rem`) a bottom tab bar replaces the sidebar, and
+a now-playing strip docks above it. Dialogs become a `BottomSheet`
+(`src/components/bottom_sheet.rs`).
+
+- **Clear the bottom edge.** Anything fixed there adds `--phone-nav-h`,
+  `--phone-strip-h`, `--phone-strip-gap`, and `env(safe-area-inset-bottom)`.
+- **Show what hover would reveal.** A control that appears on hover takes
+  `touch-reveal`. An invisible control still responds to taps.
+- **Give fingers room.** `touch-hit` grows a small control's target on every side,
+  `touch-hit-y` only up and down for chips and tabs that sit side by side, and
+  `touch-grab` widens a drag handle. None of them moves the layout.
+- **One scroller owns the page.** It takes `page-scroll`. Scrollers inside it
+  hand the swipe on to the page at their end; overlays do not.
+- **Text fields are 16px**, or iOS zooms the page when one is focused.
 
 ---
 
 ## 13. Accessibility
 
-- **Contrast.** Every text-on-surface pairing meets WCAG 2.1 AA (4.5:1 body,
-  3:1 large). OKLCH's perceptual uniformity makes this guarantee tractable.
+- **Contrast.** `--text-primary`, `--text-secondary`, and `--text-tertiary` meet
+  WCAG 2.1 AA for body text (4.5:1) on every solid surface in both themes (§3.2).
+  Tertiary has little to spare on `--surface-active`: an `--accent-muted` wash over
+  it takes tertiary to about 4:1, so text on a tinted active row uses
+  `--text-secondary`.
 - **Focus.** The glow ring (§12.4) is visible on every surface level, in both
   themes.
 - **Reduced motion.** `prefers-reduced-motion` suppresses animation, ambient
@@ -684,17 +743,17 @@ as the checklist.
 2. **Stay on the scales.** Corners are `--radius-sm/md/lg/xl` (2/4/6/8px), pills
    `999px`, circles `50%`, nothing between. Spacing is the `--spacing-*` ramp
    (4/8/16/24/32px).
-3. **Depth is luminance and borders.** No new `box-shadow` for elevation. The
-   page header (§6.3) is the only exception. Glows are color, not depth, and are
-   fine.
+3. **Depth is luminance and borders.** No `box-shadow` for elevation, apart from
+   the page header and floating elements (§6.3). Glows are color, not depth, and
+   are fine.
 4. **Colored glows go through `--glow-rgb`.** Set it with an `.accent-*` class,
    or inline from a `category_style()` triplet for dynamic color. Never spray raw
    `rgba()` triplets.
 5. **Glass is for floating elements only.** Primary surfaces are solid. Default
    to `.glass-dense` or `.glass-subtle` (both solid); use real `.glass` only when
    translucency earns its cost.
-6. **Both themes, every time.** Never assume dark. Verify `[data-theme="light"]`
-   before a surface is done.
+6. **Both themes and a phone, every time.** Verify `[data-theme="light"]` and a
+   width under 768px before a surface is done.
 7. **Motion is rationed and optional.** One orchestrated entrance per view. Add
    every new continuous or entrance animation to the `prefers-reduced-motion`
    block (§8.5).
@@ -708,13 +767,10 @@ as the checklist.
 When this guide and the shipped CSS disagree, the CSS is authoritative, and
 fixing this guide is part of the task.
 
-> **Where rules 1 and 4 stand today.** They are the target, not a description
-> of the current tree. `crates/hypercolor-ui/src/` holds 414 raw `rgba()`
-> triplets, 317 of them a color other than pure black or white, plus 72
-> six-digit hex literals outside `vendors.rs`. The accent purple triplet
-> `225, 53, 255` is hardcoded in 31 files under `src/`. Treat the two rules as
-> the standard new code is held to; the size and priority of the migration
-> backlog is an open call for the design system's owner.
+> **Where rules 1 and 4 stand today.** They are the target, not a description of
+> the current tree. Raw `rgba()` triplets, hex literals, and the hardcoded accent
+> triplet `225, 53, 255` are still common under `crates/hypercolor-ui/src/`; list
+> them with `rg 'rgba\(' crates/hypercolor-ui/src`. New code follows the rules.
 
 ---
 

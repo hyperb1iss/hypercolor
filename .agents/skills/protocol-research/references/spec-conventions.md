@@ -1,76 +1,147 @@
-# Spec Document Conventions
+# Driver Spec Conventions
 
-Hypercolor specs live in `docs/specs/`, numbered. Numbers are assigned in rough order but are not guaranteed unique: `76-internal-api-unification.md` and `76-macos-screen-capture-and-host-input.md` both exist today. Before claiming a number, `ls docs/specs/` and take one nothing else is using.
+Specs live in `docs/specs/NN-short-name.md`. Pick the next free number from
+`ls docs/specs`, and check open pull requests and branches for one in flight.
 
-## Naming
-
-`NN-short-descriptive-name.md` — e.g., `19-lian-li-uni-hub-driver.md`, `24-asus-aura-protocol-driver.md`
-
-## Document Shape
-
-Every driver spec opens with a title line, a one-paragraph blockquote summary, a metadata block, and a numbered table of contents. Copy this header verbatim and fill it in:
+## Header
 
 ```markdown
-# 17 -- Razer Protocol Driver
+# NN -- Vendor Family Driver
 
-> Native USB HID driver for Razer Chroma peripherals. Byte-level packet formats,
-> protocol generation dispatch, matrix addressing, and clean-room integration
-> with the HAL.
+> What the device is, its USB IDs or ports, and the shape of the protocol in a few
+> sentences. Link the issue that asked for it.
 
 **Status:** Draft
 **Crate:** `hypercolor-hal`
-**Module path:** `hypercolor_hal::drivers::razer`
+**Module path:** `hypercolor_hal::drivers::<family>`
 **Author:** Nova
-**Date:** 2026-03-04
+**Date:** YYYY-MM-DD
 
 ---
 
 ## Table of Contents
 ```
 
-Sections are numbered `## N. Title` and the table of contents links to their anchors. A closing `## References` section is unnumbered.
+A driver with its own crate changes two lines and adds one:
 
-## Required Sections
+```markdown
+**Crate:** `hypercolor-driver-<name>`
+**Module path:** `hypercolor_driver_<name>`
+**Feature flag:** `hypercolor-driver-builtin/<name>`, part of the default `network` bundle
+```
 
-The three protocol driver specs (17, 19, 24) do not share a rigid section list, because a single-protocol device and a seven-protocol vendor need different shapes. What they do share is this skeleton, and every new driver spec should hit all of it:
+A serial driver's flag belongs to the `serial` bundle instead.
 
-1. **`## 1. Overview`** — device family, supported product lines, why this driver exists, and what the implementation was derived from. Always section 1.
-2. **Device registry or packet format** — section 2 is either `Device Registry` (a full VID/PID/variant table, as in 19 and 24) or `Packet Format` (the byte layout, as in 17 where every device shares one packet). Pick whichever carries more information for the device.
-3. **Protocol families, generations, or architecture** — how many wire protocols this vendor actually has and what selects between them. Spec 17 calls it `Protocol Generations`, 19 calls it `Protocol Families`, 24 calls it `Protocol Architecture`.
-4. **One section per wire protocol** — byte-by-byte layouts, command vocabulary, color encoding, timing. Spec 19 splits ENE-over-HID, ENE-over-libusb, and TL Fan into three sections; spec 24 splits into four.
-5. **`## N. HAL Integration`** — descriptors, transport intent, protocol factory wiring, and where the code lands. Spec 17 §7, spec 19 §12, spec 24 §8.
-6. **`## N. Testing Strategy`** — what is asserted without hardware. Spec 17 §9, spec 19 §14, spec 24 §10.
-7. **`## References`** — sources, captures, and community documentation used.
+Status tells the truth about hardware:
 
-Beyond the skeleton, cover these wherever they naturally land:
+| Status | Meaning |
+| --- | --- |
+| `Draft` | Research only |
+| `Implemented, awaiting hardware confirmation` | Code merged, nobody has reported a result |
+| `Implemented` | Someone ran it. Say who, on what, in the validation section |
 
-- **Variant matrix** — which PID + firmware maps to which protocol, and which descriptor is the predicate-free fallback
-- **Wire format tables** — one row per field:
+Add a `**Revised:**` line when facts change, and say what changed.
 
-  ```
-  | Offset | Size | Field | Value | Description |
-  |--------|------|-------|-------|-------------|
-  | 0 | 1 | Report ID | 0xE0 | ENE HID report identifier |
-  | 1 | 1 | Command | 0x10 | Activate command |
-  | 2 | 1 | Port | 0-7 | Target fan port |
-  | 3-64 | 62 | Padding | 0x00 | Unused |
-  ```
+## Sections for a wired device
 
-- **Color encoding** — byte order (RGB, RBG, BGR), max LEDs per packet, interleaved vs component-separated, padding behavior
-- **Timing** — inter-packet delays, frame interval, response timeouts, init sequence timing
-- **Topology** — per-variant zone layouts, LED counts, addressing schemes, and whether zone counts are firmware-reported or hardcoded
-- **Implementation notes** — platform quirks, firmware-specific branches, known issues
+Number them. The set depends on the device, and these recur:
 
-## Existing Specs as Templates
+1. **Overview.** Products covered and not covered, and a source table: project,
+   commit, license, what was taken from it, and how much it proves.
+2. **Device Registry.** VID, PID, product string, release, interface, usage,
+   report lengths. Say which rows come from a dump.
+3. **Protocol generations or families**, when more than one wire format exists,
+   and what selects between them.
+4. **Wire format**, one section per protocol, one row per field:
 
-| Spec                               | Best Template For                                                    |
-| ---------------------------------- | -------------------------------------------------------------------- |
-| `17-razer-protocol-driver.md`      | Multi-version protocols, CRC algorithms                              |
-| `19-lian-li-uni-hub-driver.md`     | Multi-variant devices, dual transport types, firmware disambiguation |
-| `24-asus-aura-protocol-driver.md`  | Runtime topology discovery, large device databases, SMBus            |
-| `16-hardware-abstraction-layer.md` | Overall HAL architecture reference                                   |
-| `62-zerocopy-protocol-structs.md`  | The zerocopy packet-struct pattern every driver follows              |
+   ```markdown
+   | Offset | Size | Field | Value | Notes |
+   | --- | --- | --- | --- | --- |
+   | 0 | 1 | Report ID | `0xE0` | |
+   | 1 | 1 | Command | `0x10` | Activate |
+   | 2 | 1 | Port | 0 to 7 | |
+   | 3 | 62 | Padding | `0x00` | |
+   ```
 
-## Quality Bar
+5. **Session model.** Connect, settle times, replies and their timeouts,
+   volunteered reports, keepalive, shutdown.
+6. **Topology.** LED order and count per model, and which of it is reported.
+7. **HAL Integration.** Descriptors, transport, predicates, what a revision you
+   have never seen will get and why that is safe, udev grant, stability label,
+   commands deliberately left out.
+8. **Open Questions and Risks.** Numbered. Each names the symptom if the guess is
+   wrong.
+9. **Testing Strategy.** What is asserted without hardware.
+10. **Field Test Plan.** Copy-paste steps for the person with the device: identity
+    check, competing software closed, a debug log, then what to look at and what
+    each wrong result would mean.
 
-A spec is complete when an agent can implement the entire driver from the spec alone. Every byte position, every timing requirement, every variant branch should be documented.
+End with an unnumbered `## References`: repository, commit, files read, license,
+and "Read as a reference; nothing copied" where true.
+
+## Sections for a network device
+
+1. **Overview.** Products covered and not covered, one light or many pixels per
+   device, and the sources with their licenses.
+2. **Prerequisites.** What the user switches on in the vendor app, and which
+   models or firmware lost the option.
+3. **Discovery.** The exact search bytes, the address and port, the reply, how
+   many replies to accept, and what a unicast probe to a known address looks like.
+4. **Identity.** The hardware ID every message is checked against.
+5. **Pairing and credentials**, if any. The steps, the lifetime, where the secret
+   travels, and what a rejected one looks like.
+6. **Wire format.** One table per message, as above. For JSON or HTTP, one row per
+   method or path with the exact bytes the driver sends.
+7. **Session.** Connect, start of live control, upkeep, another client taking
+   over, disconnect, and what the light shows afterwards.
+8. **Timing.** The documented limit or "undocumented", the rate the driver uses
+   and why, message budget per frame, and how often to refresh a still picture.
+9. **Topology and color.** Pixel order and positions, conversion, white channels.
+10. **Driver Integration.** Config keys with defaults, driver ID, controls, the
+    stability label, commands deliberately left out.
+11. **Testing Strategy.** The fake device, and which documented bytes it was
+    written from.
+12. **Risks and Open Questions**, and **Field Test Plan**, as for a wired device.
+    Always include: discovery on the owner's network, a hard strobe for rate, the
+    vendor app opened during streaming, a power cut, and a daemon stop.
+
+End with the same `## References`.
+
+## Templates
+
+For a wired device:
+
+| Spec | Read it for |
+| --- | --- |
+| `96-thermalright-hid-lcd-driver.md` | Session model, a dangerous firmware variant, open questions, field test plan |
+| `90-wooting-protocol-driver.md` | Input safety, udev, several generations, source licensing, known gaps |
+| `84-lian-li-universal-screen-driver.md` | A bulk LCD and its hardware validation plan |
+| `83-razer-kraken-protocol-driver.md` | A second protocol inside an existing family |
+| `39-nzxt-protocol-driver.md` | A large vendor shipped in phases, with a gap register |
+| `53-corsair-peripheral-protocol-driver.md` | Many products, input interfaces, topology tables |
+| `24-asus-aura-protocol-driver.md` | Topology discovery and SMBus |
+| `19-lian-li-uni-hub-driver.md` | One USB ID with several protocols |
+
+`16-hardware-abstraction-layer.md` covers the layer itself and
+`62-zerocopy-protocol-structs.md` the packet structs.
+
+For a network device:
+
+| Spec | Read it for |
+| --- | --- |
+| `93-wiz-driver.md` | The smallest complete one. No vendor documentation, so every fact names its source and license |
+| `94-yeelight-driver.md` | A prerequisite in the app, a command quota, and a light that connects back to the host |
+| `92-twinkly-driver.md` | Login, a token only one client can hold, giving way to the vendor app, LED positions |
+| `88-lifx-lan-driver.md` | A binary protocol with vendor documentation, a message budget, matrix topology, an emulator run |
+| `87-pixel-protocols-driver.md` | Open standards, universe math, and a list for the first hardware run |
+| `91-adalight-serial-driver.md` | A serial board that gets its own crate |
+
+None of these has a full field test plan. Take that from spec 96.
+
+Older specs in both lists predate the current traits, so take structure from them
+and signatures from the source.
+
+## Done when
+
+Someone can implement the driver from the spec alone, can tell a measured fact
+from a borrowed one, and knows which commands never to send.

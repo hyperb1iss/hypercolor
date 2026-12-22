@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/dashboard.png" alt="Hypercolor dashboard running the Neon City effect" width="800">
+  <img src="docs/images/dashboard.png" alt="Hypercolor dashboard with a live effect preview, zone tabs and favorites" width="800">
 </p>
 
 <p align="center">
@@ -50,8 +50,8 @@ Windows-only, and behind a subscription.
 **Hypercolor is the fix.**
 
 One app. Every RGB device you own. Motherboards, keyboards, mice, LED strips, smart lights,
-case fans, all driven by the same engine at up to 60fps. Effects aren't hardcoded routines.
-They're web pages, rendered by an embedded Servo browser and sampled onto your physical LED
+case fans and the little LCDs on your cooler, all driven by the same engine at up to 60fps.
+Effects are web pages, rendered by an embedded Servo browser and sampled onto your physical LED
 layout every frame. And it runs on Linux, Windows, and macOS.
 
 ## ⚡ How It Works
@@ -61,7 +61,7 @@ graph LR
     subgraph Input
         A[Audio FFT]
         B[Screen Capture]
-        C[Keyboard / MIDI]
+        C[Keys / Pointer / Touch]
     end
 
     subgraph Engine
@@ -72,9 +72,9 @@ graph LR
     end
 
     subgraph Hardware
-        G[Razer · Corsair · ASUS<br><i>USB / HID / I2C</i>]
-        H[WLED · Hue · Nanoleaf<br><i>UDP / REST / mDNS</i>]
-        I[QMK · Push 2<br><i>USB HID · USB MIDI</i>]
+        G[Keyboards · hubs · fans · RAM<br><i>USB / HID / SMBus / serial</i>]
+        H[Smart lights · WLED · panels<br><i>your local network</i>]
+        I[LCD screens<br><i>display faces</i>]
     end
 
     A & B & C --> D
@@ -84,13 +84,28 @@ graph LR
 
 Effects render to a virtual RGBA canvas, 640×480 by default and configurable.
 **SparkleFlinger**, the GPU compositor (wgpu, with a CPU fallback), latches the newest
-surface from each producer every frame and blends them into one canonical canvas, and the
-spatial engine samples it at each LED's physical position. Effects use normalized
-coordinates, so they stay resolution-independent. Audio, screen capture, and keyboard input
-feed every frame. One effect paints the whole room: your keyboard, LED strip, and case fans
-all draw from the same source.
+surface from each producer every frame and blends them together, and the spatial engine samples
+the result at each LED's physical position. Effects use normalized coordinates, so they stay
+resolution-independent. Audio, screen capture, and key presses feed every frame.
+
+One effect can paint the whole rig, with your keyboard, LED strip, and case fans all drawing from
+the same picture. Or split the rig into zones and give each its own.
 
 ## 🌈 Features
+
+### 🎭 Zones, Scenes, and Layers
+
+A **zone** is a set of devices that share a picture: the desk, the shelf behind it, the theater
+strips. Each zone has its own effect, brightness, power switch, and layout, and can ignore the
+music while the rest of the rig dances to it.
+
+A **scene** is a saved look for some or all of your zones. Put a movie scene on the theater and
+the desk keeps doing what it was doing. Take the scene off and what was underneath comes back.
+
+**Layers** stack inside a zone. Drop a key-press ripple over an ambient effect, or a sensor face
+over the pump LCD, each with its own blend mode and opacity.
+
+[Zones](docs/content/studio/zones.md) and [scenes](docs/content/studio/scenes.md) cover the details.
 
 ### 🔌 Supported Hardware
 
@@ -160,26 +175,28 @@ troubleshooting.
 ### 🖥️ Dual Render Path
 
 - **Servo:** an embedded browser rendering HTML Canvas, WebGL, and GLSL shaders headless at
-  60fps. Existing community effects work unmodified.
-- **Native Rust:** compiled-in CPU renderers for the built-in effects, with no browser in the
-  frame path.
+  60fps. HTML effects written for other RGB engines can load too.
+- **Native Rust:** compiled-in CPU renderers for media playback, screen casting, and simple
+  fallback effects, with no browser in the frame path.
 
-### 🎨 63 Built-In Effects
+### 🎨 Built-In Effects
 
-Hypercolor ships 63 built-in effects across ambient, audio-reactive, shader, generative, and
-interactive styles, plus 7 display faces for devices with LCD panels. Keystrike lights up
-under your keystrokes, and Touch Ripple throws light from wherever you touch a ROLI Lightpad
-or an Ableton Push 2. Fracture, Interference, Overdrive, and Stir are input overlays: dark
-until you press something, so they stack over any other effect in a zone. Every effect is
-open source and built to be forked, with curated cover art and tuned presets.
+Ambient, scenic, particle, generative, audio-reactive, and interactive effects ship in the box,
+with cover art and tuned presets, plus display faces for devices with LCD panels. Keystrike lights
+up under your keystrokes, and Touch Ripple throws light from wherever you touch a ROLI Lightpad or
+an Ableton Push 2. Fracture, Interference, Overdrive, and Stir are input overlays: dark until you
+press something, so they stack over any other effect in a zone. Every effect is open source and
+built to be forked.
 
-|               |                   |               |               |
-| ------------- | ----------------- | ------------- | ------------- |
-| Borealis      | Neon City         | Hyperspace    | Cymatics      |
-| Synth Horizon | Fractalux         | Iris          | Arc Storm     |
-| Voidweaver    | Lava Lamp         | Ink Tide      | Wormhole      |
-| Nebula Drift  | Frequency Cascade | Spectral Fire | Cyber Descent |
-| Bubble Garden | Nyan Dash         | Deep Current  | Breakthrough  |
+|               |                   |               |                 |
+| ------------- | ----------------- | ------------- | --------------- |
+| Borealis      | Neon City         | Hyperspace    | Cymatics        |
+| Synth Horizon | Fractalux         | Iris          | Arc Storm       |
+| Voidweaver    | Lava Lamp         | Ink Tide      | Einstein Bridge |
+| Nebula Drift  | Frequency Cascade | Spectral Fire | Cyber Descent   |
+| Bubble Garden | Nyan Dash         | Deep Current  | Breakthrough    |
+
+The [effect catalog](docs/content/effects/catalog.md) has the rest.
 
 ### 🗺️ Spatial Layout Engine
 
@@ -189,9 +206,9 @@ average, or Gaussian sampling at every position.
 
 ### 🎧 Audio-Reactive Pipeline
 
-FFT with beat detection, mel-band analysis, chromagram, and spectral features. Effects react
-to bass hits, BPM, spectral centroid, or the full 200-bin spectrum. Lock-free buffering keeps
-the render loop from ever blocking on audio.
+Hypercolor listens to whatever your computer is playing and hands effects beats, tempo, pitch,
+mel bands, and the full 200-bin spectrum. Lock-free buffering keeps the render loop from ever
+blocking on audio.
 
 ### ⌨️ Interactive Effects
 
@@ -201,8 +218,8 @@ Hypercolor opens input devices only while an interactive effect is running. The
 
 ### 🌊 And More
 
-- **Scene engine** with priority stacking, Oklab cross-fades, and automation rules
 - **Display faces** for LCD-equipped devices: clocks, sensor dashboards, now-playing panels
+- **Media layers:** play images, GIFs, video, and Lottie files on your lights
 - **Screen capture** input for ambient backlighting
 - **Portable device identity**: devices keep their identity across cable moves, IP churn,
   and BIOS renumbering, and layouts can be rebound after hardware swaps
@@ -210,38 +227,50 @@ Hypercolor opens input devices only while an interactive effect is running. The
   [PyPI](https://pypi.org/project/hypercolor/), and a
   [stability policy](docs/content/api/stability.md) that says which interfaces
   semantic versioning covers
-- **MCP server** for AI assistant integration (Claude Code, Cursor, and friends)
-- **CLI tool** (`hypercolor`) with table/JSON output and shell completions
-- **Hot-reload** on effect changes, no restart required
+- **MCP server and agent skills**, so Claude Code, Codex, Cursor, and friends can drive your
+  lights, write effects, and map your rig
+- **CLI tool** (`hypercolor`) with table and JSON output and shell completions
+- **Hot reload** when an effect file changes, no restart required
 - **Session and power awareness**: lights go dark when the machine sleeps and come back on
   resume, and screen lock can dim or turn them off too
 
 ## 💎 The UI
 
 The web UI is built right in: open `http://localhost:9420` and everything is there, no
-separate install. Browse effects, tweak controls live, manage devices, and design spatial
-layouts from any browser. The whole thing is responsive, so your phone works as a remote
-control for the rig.
+separate install. Browse effects, tweak controls live, compose zones and layers in Studio, and
+manage devices from your browser. The whole thing is responsive, so once you
+[allow network access](docs/content/guide/configuration.md) your phone is a remote control for the
+rig.
 
 <table>
   <tr>
     <td align="center">
-      <img src="docs/images/effects-browser.png" alt="Effects Browser" width="400"><br>
-      <sub>Effects browser with live preview</sub>
+      <img src="docs/images/layout-editor.png" alt="Studio with every output of a zone placed over a live effect" width="400"><br>
+      <sub>Studio: every output placed on one live canvas</sub>
     </td>
     <td align="center">
-      <img src="docs/images/effect-controls.png" alt="Effect Controls" width="400"><br>
-      <sub>Control panel with canvas preview</sub>
+      <img src="docs/images/studio-zones.png" alt="Studio showing the Theater zone with its own effect" width="400"><br>
+      <sub>A second zone running its own effect</sub>
     </td>
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/images/layout-editor.png" alt="Layout Editor" width="400"><br>
-      <sub>Drag-and-drop spatial layout editor</sub>
+      <img src="docs/images/effects-browser.png" alt="Effects page with effect cards beside the live preview" width="400"><br>
+      <sub>Effects, with live preview and presets</sub>
     </td>
     <td align="center">
-      <img src="docs/images/devices.png" alt="Devices" width="400"><br>
-      <sub>Device management</sub>
+      <img src="docs/images/effect-controls.png" alt="Effect controls with color pickers and sliders" width="400"><br>
+      <sub>Controls generated from effect metadata</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/devices.png" alt="Devices page with a card for each connected device" width="400"><br>
+      <sub>Every device, with live frame rates</sub>
+    </td>
+    <td align="center">
+      <img src="docs/images/scenes.png" alt="Scene picker open over the dashboard" width="400"><br>
+      <sub>Put scenes on, save them, take them off</sub>
     </td>
   </tr>
   <tr>
@@ -250,19 +279,21 @@ control for the rig.
       <sub>Fullscreen canvas: Bubble Garden</sub>
     </td>
     <td align="center">
-      <img src="docs/images/canvas-fullscreen-cymatics.png" alt="Cymatics on the fullscreen canvas" width="400"><br>
-      <sub>Fullscreen canvas: Cymatics, audio-reactive</sub>
+      <img src="docs/images/phone.png" alt="Dashboard and Studio at phone size" width="400"><br>
+      <sub>On your phone</sub>
     </td>
   </tr>
 </table>
 
-- **Effects browser:** search, filter by category, favorites, audio-reactive tags
-- **Live canvas preview:** the active effect streams in the sidebar and control panel
+- **Studio:** drag outputs into place, split the rig into zones, stack layers, and put faces on
+  screens, all over a live preview with undo
+- **Effects browser:** search, filter, favorites, and presets
 - **Auto-generated controls:** sliders, dropdowns, color pickers, and toggles derived from
   effect metadata
-- **Spatial layout editor:** drag-and-drop device placement on a 2D canvas
+- **Zone controls everywhere:** power and brightness for each zone in the sidebar, next to the
+  master slider
 - **Ambient reactivity:** the UI tints its edges to match the active effect
-- **Command palette** (⌘K) for keyboard-driven navigation
+- **Command palette** (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd>) for effects and scenes
 
 ## 🖥️ The TUI
 
@@ -282,70 +313,67 @@ Runs wherever you have a terminal.
   </tr>
 </table>
 
-- **Live effect preview** rendered in true-color half-block characters
+- **Live effect preview**, in real pixels where the terminal supports Kitty graphics or Sixel, and
+  in true-color block characters everywhere else
 - **Fullscreen mode** (`z`) fills the entire terminal with the active effect
 - **Audio spectrum** with level meter and beat indicators
-- **Quick actions:** number keys for instant effect switching
+- **Zone control:** `[` and `]` pick a zone, `{` and `}` step its brightness, `x` switches it off
+- **Quick actions:** number keys apply a favorite, `c` opens the scene picker
 
 ## 🎯 Get Started
 
 Every tagged release ships Linux, Windows, and macOS installers on the
 [GitHub releases page](https://github.com/hyperb1iss/hypercolor/releases), and the
-[download page](https://hyperb1iss.github.io/hypercolor/download/) walks through every install
-path. Hue, WLED, Nanoleaf, and Govee work out of the box on every platform. USB-HID lighting
-(Razer, Corsair, Lian Li, and friends) does too on Windows and macOS, and on Linux it needs
-the udev rules covered below.
+[installation guide](https://hyperb1iss.github.io/hypercolor/guide/installation/) walks through
+every install path. Smart lights and WLED controllers turn up on their own on every platform. So do
+USB devices on Windows and macOS. On Linux, USB lighting needs the udev rules covered below.
 
 ### Install on Linux
 
-The release installer downloads the right tarball, authenticates the archive and verifier, and sets up the
-systemd user service:
-
-Run the installer from a trusted Hypercolor checkout with Python 3. The
-checkout pins v0.10.0 for installations transitioning from unsigned releases. Signed releases require
-OpenSSL 3.5 or newer and the authenticated release public key. [Release trust and key setup](SECURITY.md#release-verification).
-
-```bash
-bash scripts/install-release.sh
-```
-
-Device permissions are a separate step. The
-[udev rules guide](docs/content/guide/installation.md#linux-udev-rules-usb-and-input-device-access)
-has the commands for this installer, and a source checkout runs `just udev-install`. The
-`.deb` from the releases page and
-[`hypercolor-bin`](https://aur.archlinux.org/packages/hypercolor-bin) from the AUR ship the
-rules themselves, so they skip this step. Homebrew works on Linux too
-(`brew install hyperb1iss/tap/hypercolor`), and NixOS users get a flake with a
-`services.hypercolor` module; `nix run github:hyperb1iss/hypercolor` tries the CLI without
-installing anything.
-
-Building from source instead:
+On Debian 13, Ubuntu 24.04, or newer, use the `.deb` from the releases page. On Arch, install
+`hypercolor-bin` from the AUR. Anywhere else, the release installer downloads the latest build for
+your machine, checks its signature, and sets up the systemd user service. It needs glibc 2.38,
+Python 3, and OpenSSL 3.5 or newer:
 
 ```bash
 git clone https://github.com/hyperb1iss/hypercolor.git
 cd hypercolor
-cargo install just
-just setup
+bash scripts/install-release.sh
+```
+
+[Release verification](SECURITY.md#release-verification) explains what gets checked and how to
+check a direct download yourself.
+
+That installer leaves device permissions to you, and the
+[installation guide](docs/content/guide/installation.md) has the commands. The packages set them
+up for you. Homebrew works on Linux too (`brew install hyperb1iss/tap/hypercolor`), and NixOS
+users get a flake with a `services.hypercolor` module.
+
+Building from source instead, from the same checkout:
+
+```bash
+./scripts/setup.sh --with-servo
 just install
 ```
 
-`just setup` installs the Rust toolchain, system packages, Bun, Trunk, cargo-deny, and
-frontend dependencies. `just install` builds the daemon, CLI, TUI, web UI, and bundled
-effects, installs the systemd user service and the USB udev rules, and persists `i2c-dev` so
-SMBus RGB devices survive reboot. Interactive effects also need the input rules from
-`just udev-install`.
+The setup script asks before it installs Rust or system packages, then installs `just`, Bun, Trunk,
+and the other development tools without asking again. `just install` builds everything, installs it
+under `~/.local` with the bundled effects, starts a systemd user service, and adds the USB rules.
+Effects that react to your keyboard also need the input rules from `just udev-install`.
 
 ### Install on Windows
 
 Grab `Hypercolor_<version>_x64-setup.exe` from the releases page. The install is
-per-machine, so expect one UAC prompt. When it detects compatible hardware, that same
-elevated pass offers the optional [PawnIO](https://github.com/namazso/PawnIO) driver for
-motherboard and DRAM SMBus lighting. Native SMBus support covers ASUS Aura today, and other
+per-machine, so expect one UAC prompt. That same elevated pass installs the
+[PawnIO](https://github.com/namazso/PawnIO) driver, which motherboard and DRAM SMBus lighting
+needs. PawnIO stays if you uninstall Hypercolor, because other programs may use it, and has its own
+entry in the Windows app list. Native SMBus support covers ASUS Aura today, and other
 vendors may work through the [OpenRGB bridge](docs/content/hardware/openrgb-fallback.md).
-Tested on Windows 10 22H2 and Windows 11 23H2/24H2, x64.
+Needs 64-bit Windows 10 22H2 or Windows 11.
 
-> Windows builds are not code-signed yet, so SmartScreen will warn on first run.
-> Choose **More info**, then **Run anyway**.
+> The installer does not carry a Windows code signature yet, so SmartScreen warns on first run.
+> Choose **More info**, then **Run anyway**. The release signature beside it on the releases page
+> lets you [check the download](SECURITY.md#release-verification) first.
 
 ### Install on macOS
 
@@ -358,9 +386,8 @@ brew install --cask hyperb1iss/tap/hypercolor-app
 ```
 
 The plain `hypercolor` formula (`brew install hyperb1iss/tap/hypercolor`) skips the app
-bundle and installs the daemon, CLI, TUI, and web UI. Hypercolor asks for Microphone,
-Screen Recording, or Input Monitoring access only when you turn on the audio, screen, or
-keyboard feature that needs it.
+bundle and installs the daemon, CLI, TUI, and web UI. Hypercolor asks for audio,
+screen, or Input Monitoring access only when you turn on the feature that needs it.
 
 ### What works where
 
@@ -368,15 +395,16 @@ keyboard feature that needs it.
 | --- | --- | --- | --- |
 | Effects, devices, web UI, TUI, CLI | ✓ | ✓ | ✓ |
 | Audio-reactive (microphone) | ✓ | ✓ | ✓ |
-| Audio-reactive (system audio) | ✓ native monitor | loopback device¹ | loopback device¹ |
+| Audio-reactive (system audio) | ✓ | ✓ | ✓¹ |
 | Screen capture | Wayland portal, opt-in | Desktop Duplication, default on | ScreenCaptureKit system picker |
 | Keyboard/mouse input | evdev | Raw Input² | Core Graphics event tap³ |
 | Motherboard / DRAM RGB (SMBus) | `i2c-dev` | PawnIO helper | not available |
 | Session and power integration | logind + screensaver | power + session lock | NSWorkspace + IOKit |
 | Background service | systemd user service | Windows service⁴ | launchd agent |
 
-¹ System-audio reactivity needs a loopback input the OS exposes: Stereo Mix or a virtual
-cable on Windows, BlackHole or Loopback on macOS.
+¹ macOS asks for system audio recording permission. A headset or interface whose playback and
+microphone share one device needs a virtual input such as BlackHole. See
+[audio setup](docs/content/guide/audio-setup.md).
 ² A daemon installed as a Windows service cannot see host input across the session
 boundary; run it in your session for interactive effects.
 ³ Keyboard listening needs Input Monitoring. Pointer-only effects do not.
@@ -385,44 +413,47 @@ boundary; run it in your session for interactive effects.
 ### Run
 
 Installed the desktop app? Just launch **Hypercolor** and you're done: it starts the
-engine, sits in your tray, and opens the UI. The terminal route works everywhere too:
+engine, sits in your tray, and opens the UI. Linux installs and the Homebrew formula also give you
+the terminal route:
 
 ```bash
-# Start the engine (serves the UI at http://localhost:9420)
-hypercolor-daemon
+# Start the engine on Linux, now and at every login (it serves the UI at http://localhost:9420)
+# With Homebrew: brew services start hypercolor
+systemctl --user enable --now hypercolor.service
 
 # Control from the command line
 hypercolor effects list
 hypercolor effects activate "Neon City"
 hypercolor devices list
 
-# Or drop into the interactive terminal dashboard (auto-starts a local daemon)
+# Or drop into the interactive terminal dashboard
 hypercolor tui
 ```
 
-### 🪄 Set Up Your Rig with an Agent
+### 🪄 Hand It to Your Agent
 
-Tell your agent which case you own and where the fans, strips, and controllers sit.
-Hypercolor's **rig-setup** skill reads the connected hardware, researches the case's
-dimensions, asks about your wiring, and generates a spatial layout and scene. You check
-the preview together, then watch the real LEDs to dial in chain order and orientation.
+Hypercolor is built to be driven by agents. The daemon has an MCP server for structured lighting
+tools, the CLI speaks JSON, and the bundled skills teach an agent to use both without the source
+tree:
 
-You need an agent that can read local skills and run commands, with Hypercolor running and
-Python 3 installed. Copy the whole `rig-setup` and `hypercolor-control` folders, scripts and
-references included, from the release bundle's `share/hypercolor/skills/` (or from
-[skills/](skills/)) into your agent's skill directory. Then ask:
+- **rig-setup** maps your PC. Tell your agent which case you own and what is plugged in where. It
+  reads the connected hardware, researches the case's dimensions, asks about your wiring, builds
+  the layout, and shows you a preview before anything changes. Then you watch the real LEDs
+  together to dial in chain order and orientation.
+- **effect-livecoding** writes effects. The agent installs a page, looks at what it renders, reads
+  its script errors, and hot swaps new versions while your lights run it.
+- **hypercolor-control** handles everyday requests: save this look, dim the shelf, find out why a
+  strip is dark.
+
+Copy the folders you want from the release bundle's `share/hypercolor/skills/` (or from
+[skills/](skills/)) into your agent's skill directory, start Hypercolor, and ask:
 
 > Use rig-setup to map my PC in Hypercolor. I have an O11D EVO RGB with three
 > bottom fans, three side fans, and a top radiator. Check device coverage, ask me
 > what is plugged into each controller port, and show me the layout before applying it.
 
-The skill saves your wiring and verified orientation in a reusable rig spec, so a
-controller swap does not mean rebuilding the layout by hand. The **hypercolor-control**
-skill handles everyday requests such as saving a scene, adjusting an effect, or
-diagnosing a dark strip. Agents can use the CLI and REST API directly; MCP is an
-optional connection for structured lighting tools. See
-[agent rig setup](docs/content/agents/rig-setup.md), the [user skills](skills/README.md),
-and [MCP setup](docs/content/agents/mcp-setup.md).
+[Agents and MCP](docs/content/agents/_index.md) covers setup for each client, every tool, and
+worked examples.
 
 ### Development
 
@@ -433,15 +464,13 @@ workflows.
 just daemon          # Run daemon locally
 just tui             # Run the TUI
 just ui-dev          # Leptos UI dev server on :9430
-just sdk-dev         # SDK dev server with HMR
+just sdk-dev         # Rebuild the SDK packages on change
 just verify          # fmt + lint + test
 ```
 
-`just verify` covers the Rust workspace. Use the focused gates for surfaces outside
-that workspace: `just ui-test && just ui-build` for the Leptos UI, `just sdk-lint
-&& just sdk-check && just sdk-build` for the TypeScript SDK, `just python-verify`
-for the Python client, `just compat-check` for device data, and `just docs-build`
-for documentation.
+`just verify` covers the Rust workspace. The web UI, the TypeScript SDK, the Python client, device
+data, and these docs each have their own gate, listed in
+[CONTRIBUTING.md](CONTRIBUTING.md#verification-gates).
 
 ## ✦ The Effect SDK
 
@@ -467,7 +496,7 @@ export default effect(
 );
 ```
 
-Four tiers, pick the one that fits: **GLSL** (single file, zero JS), **`effect()`** (one-liner
+Pick the tier that fits: **GLSL** (single file, zero JS), **`effect()`** (one-liner
 shader binding), **`canvas()`** (Canvas 2D draw functions), and **full OOP** (class-based with
 lifecycle hooks).
 
@@ -481,76 +510,48 @@ The SDK is on npm as [`hypercolor`](https://www.npmjs.com/package/hypercolor), a
 ```mermaid
 graph TD
     subgraph vocab [Shared Vocabulary]
-        CK[hypercolor-color<br><i>pixel types · conversions · blending</i>]
+        CK[hypercolor-color<br><i>pixels · conversions · blending</i>]
         T[hypercolor-types<br><i>devices · scenes · effects · API contracts</i>]
-        GF[hypercolor-gpu-frame<br><i>imported GPU frame vocabulary</i>]
     end
 
-    subgraph hal [hypercolor-hal]
-        H[USB/HID Drivers<br><i>Razer · Corsair · ASUS · Nollie · QMK · ...</i>]
-    end
-
-    subgraph platform [Platform Interop]
-        LGI[linux-gpu-interop<br><i>GL→wgpu import</i>]
-        MGI[macos-gpu-interop<br><i>IOSurface import</i>]
-        WGI[windows-gpu-interop<br><i>ANGLE/D3D11 import</i>]
-        WCA[windows-capture<br><i>Desktop Duplication</i>]
-        WIN[windows-input<br><i>Raw Input</i>]
-        WPI[windows-pawnio<br><i>SMBus via PawnIO</i>]
-        WT[windows-telemetry<br><i>WMI sensors · board identity</i>]
-    end
-
-    subgraph core [hypercolor-core]
-        C[Engine<br><i>render loop · spatial · audio · effects</i>]
-    end
-
-    subgraph drivers [Network Drivers]
-        API[driver-api]
+    subgraph hardware [Hardware]
+        H[hypercolor-hal<br><i>USB · HID · SMBus · serial · MIDI</i>]
+        API[driver-api<br><i>the driver contract</i>]
+        N[driver-*<br><i>smart lights · pixel controllers · bridges</i>]
         DB[driver-builtin<br><i>compile-time bundle</i>]
-        API --> HUE[Hue]
-        API --> NL[Nanoleaf]
-        API --> WL[WLED]
-        API --> GV[Govee]
-        HUE & NL & WL & GV --> DB
     end
 
-    subgraph daemon [hypercolor-daemon]
-        D[REST API · WebSocket · MCP<br><i>Axum on :9420</i>]
+    subgraph platform [Platform crates]
+        P[linux-* · macos-* · windows-*<br><i>GPU import · screen capture<br>host input · session events</i>]
     end
+
+    C[hypercolor-core<br><i>render loop · effects · spatial · audio · scenes</i>]
+    D[hypercolor-daemon<br><i>compositor · REST · WebSocket · MCP on :9420</i>]
 
     subgraph clients [Clients]
-        CLI[CLI<br><i>hypercolor</i>]
-        TUI[TUI<br><i>Ratatui</i>]
         UI[Web UI<br><i>Leptos WASM</i>]
-        DT[Desktop<br><i>Tauri</i>]
-        TR[Tray<br><i>System applet</i>]
-        APP[app<br><i>unified shell</i>]
+        TUI[TUI<br><i>Ratatui</i>]
+        CLI[CLI<br><i>hypercolor</i>]
+        APP[Desktop app<br><i>Tauri · tray</i>]
     end
 
     CK --> T
-    CK & T --> H & C & D & CLI & TUI & UI
-    T --> API & DB & APP & WIN & WT
-    GF --> C & D & LGI & MGI & WGI
-    WPI --> H & WT
+    T --> H & API & P & C
+    API --> N --> DB
     H --> C & DB
-    LGI & MGI & WGI & WCA & WIN & WT --> C
-    MGI & WGI & WCA --> D
-    API --> C & DB & D
-    C --> D & CLI & TUI & APP
-    DB --> D
-    D -. serves .-> CLI & TUI & UI
-    APP -. owns .-> DT & TR
+    P --> C
+    C & DB --> D
+    D -. serves .-> UI & TUI & CLI
     APP -. supervises .-> D
 ```
 
-Solid arrows are Cargo dependencies, pointing from the dependency to the crate that
-consumes it; dashed arrows are runtime relationships, not build edges. `hypercolor-color`
-and `hypercolor-types` reach nearly every crate in the workspace, so only the structural
-edges are drawn here. The full graph is in [AGENTS.md](AGENTS.md).
+Solid arrows are Cargo dependencies, pointing from the dependency to the crate that consumes it;
+dashed arrows are runtime relationships. Only the structural edges are drawn. The full crate list
+and graph are in [AGENTS.md](AGENTS.md).
 
 It's Rust all the way down: the daemon, CLI, TUI, desktop app, and HAL drivers are Rust,
 the web UI is Rust compiled to WASM via Leptos, and even the embedded browser is Servo. The
-only non-Rust code is the TypeScript effect SDK and the GLSL shaders it compiles.
+main exceptions are the TypeScript effect SDK, the GLSL shaders it compiles, and the Python client.
 
 The render loop runs on a dedicated thread with adaptive FPS, shifting across five tiers
 from 10 to 60 based on measured frame budget. SparkleFlinger takes a zero-copy fast path
@@ -558,22 +559,20 @@ when a single full-opacity layer is active. The event bus uses lock-free
 `tokio::sync::watch` channels for high-frequency frame data and `broadcast` for discrete
 events, and `zerocopy` structs encode device wire formats with no per-frame allocation.
 
-Workspace lints forbid `unsafe` outside the audited platform crates (GPU surface import,
-screen capture, host input on macOS and Windows, session and power monitors, macOS
-now-playing media, the PawnIO SMBus broker, the signed Windows helper, and filesystem glue)
-and the desktop app shell.
+Workspace lints forbid `unsafe` outside the audited platform crates and the desktop app shell.
 Each opts out explicitly and denies undocumented unsafe blocks. Edition 2024, Rust 1.95+.
 
 ## 📡 Status
 
-Hypercolor is in active development. The core engine, effect SDK, web UI, TUI, and 12
-shipping driver families work today on Linux, Windows, and macOS, and every screenshot in
-this README was captured from a live instance on real hardware.
+Hypercolor is pre-1.0 and moving fast. The engine, effect SDK, web UI, TUI, desktop app, and native
+drivers work today on Linux, Windows, and macOS, and every screenshot in this README was captured
+from a live instance on real hardware. The [roadmap](ROADMAP.md) says what we're working on, the
+[changelog](CHANGELOG.md) says what shipped, and the
+[stability policy](docs/content/api/stability.md) says which interfaces you can build on.
 
-**Coming soon:** effect marketplace, Wasmtime plugin system for community backends, Wooting
-analog keyboards, and driver families for Cooler Master, NZXT, and Logitech. See the
-[full compatibility matrix](docs/content/hardware/compatibility.md) for researched hardware
-waiting on implementation.
+Own something that isn't supported yet? The
+[compatibility matrix](docs/content/hardware/compatibility.md) lists researched hardware waiting
+on an implementation.
 
 ## Security And Conduct
 

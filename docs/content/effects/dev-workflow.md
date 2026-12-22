@@ -1,213 +1,195 @@
 +++
 title = "Dev workflow"
-description = "The authoring loop from code to LEDs: build standalone HTML, validate it, ship it to the running daemon, preview on real hardware."
+description = "Build, install, look, adjust: how to iterate on an effect against a running Hypercolor, read its errors, and judge it at LED resolution."
 weight = 120
 template = "page.html"
 +++
 
-Edit, build, ship, see light. That is the whole loop. Every scaffolded workspace turns your effect source into a self-contained HTML artifact, validates it before it reaches the engine, installs it into the real runtime, and lets you preview the result on actual LEDs. There is no fake browser shell in the middle, so what you preview is what ships.
+You work on an effect in short rounds: change the source, build it, send it to Hypercolor, and look at the result. There is no separate preview server. Hypercolor itself is the preview, so you see your effect with the renderer, controls, and audio that everyone else will get.
 
-## The loop at a glance
+This page assumes you have a [workspace](@/effects/setup.md) with at least one effect in it.
 
-```bash
-bun run build            # compile every effect → dist/*.html
-bun run validate         # check render surface, metadata, scripts
-bun run ship             # install locally (filesystem copy)
-bun run ship:daemon      # install through the running daemon API
-```
-
-Each `bun run` script is a thin alias over the authoring CLI that ships inside `hypercolor`. The underlying commands work anywhere in the workspace:
+## The loop
 
 ```bash
-bunx hypercolor build --all
-bunx hypercolor validate dist/*.html
-bunx hypercolor install dist/*.html
-bunx hypercolor install dist/*.html --daemon
+bun run build            # effects/<id>/main.ts → dist/<id>.html
+bun run ship:daemon      # upload dist/*.html to the running Hypercolor
 ```
 
-{% <callout type="info"> %}
-This is the **authoring** CLI: `bunx hypercolor`, run inside a workspace, resolved through the `hypercolor` dependency. It builds and installs artifacts. Do not confuse it with the **system** CLI (`hypercolor`, installed alongside the daemon) that talks to the running daemon to list, activate, and patch effects. Both are covered below.
+Then apply the effect once, from the Effects page or the terminal:
+
+```bash
+hypercolor effects activate aurora
+```
+
+From here on, building and uploading again is enough. The upload replaces the installed effect of the same file name, and every layer that runs it switches to the new version by itself. Applying it again would work too, but that resets its controls to their defaults.
+
+Each new version starts from the beginning: time, particles, and anything else your script keeps in memory are gone. Control values stay.
+
+{% <callout type="info" title="Two commands with the same name"> %}
+`bunx hypercolor` is the authoring tool from your workspace. It builds, checks, and installs effects, and the `bun run` scripts call it. The `hypercolor` command that comes with the app controls the running system. This page uses both; the [SDK CLI reference](@/effects/sdk-cli-reference.md) covers the first and the [CLI reference](@/api/cli.md) the second.
 {% </callout> %}
 
-## The real iteration loop
+## Reload on every save
 
-There is no synthetic preview server. The authoring CLI has four commands (`build`, `validate`, `install`, `add`), and `hypercolor dev` just takes the unknown-command path: `Unknown command "dev".`, the usage banner, exit `1`. The source of truth is the daemon and the desktop app runtime, so the recommended loop is:
+You can skip the upload step altogether. Tell Hypercolor to load effects straight from your workspace: in **Settings**, open **Developer** and add your `dist` folder to **Extra Effect Directories**, or put it in the [config file](@/guide/configuration.md):
 
-1. Edit the effect source.
-2. `bun run build`.
-3. `bun run ship:daemon` if a daemon is already running, or `bun run ship` plus `hypercolor effects rescan` for a plain filesystem install.
-4. Preview the result in the app and on real hardware.
-
-That loop is a little slower than a browser shell, but it exercises the behavior that actually matters: audio wiring, metadata parsing, HTML loading, Servo rendering, and effect registration. A fake preview hides exactly the parts that break.
-
-## Building artifacts
-
-```bash
-bun run build
+```toml
+[effect_engine]
+extra_effect_dirs = ["/home/you/my-effects/dist"]
 ```
 
-This compiles every effect under your workspace `effects/` directory into a standalone HTML file in `dist/`. Each artifact inlines all of its JavaScript (bundled as an IIFE), shader source (loaded as text via the `.glsl` import), palette tables, and metadata into a single file. Display-face font controls can load selected Google Fonts at runtime unless capture mode disables remote fonts.
-
-Build a single effect by passing its entry path:
-
-```bash
-bunx hypercolor build effects/aurora/main.ts
-```
-
-Rebuild on every save:
+Build once so the folder exists, then restart Hypercolor, because it picks up new folders only when it starts. After that, leave the build running:
 
 ```bash
 bunx hypercolor build --all --watch
 ```
 
-Minify for distribution:
+Every time you save a `.ts` or `.glsl` file, the build rewrites the HTML, Hypercolor notices the change, and your lights update. Press Ctrl+C to stop.
+
+Do not also install the same effect with `ship` or `ship:daemon`. Hypercolor would list it twice.
+
+## Read what your effect printed
+
+Effects run inside Hypercolor, so `console.log` output and script errors do not show up in a browser. Read them with:
 
 ```bash
-bunx hypercolor build --all --minify
+hypercolor effects console                 # everything recent
+hypercolor effects console --level warn    # warnings and errors only
 ```
 
-The full flag set on `build`: `--all` (auto-discover `effects/<id>/main.ts`), `--watch`, `--minify`, `--out <dir>` (default `dist`), `--entry-root <dir>` (repeatable, default `effects`), `--workspace-root <dir>`, and `--sdk-alias-path <path>`.
+Check it whenever an effect is black, frozen, or half drawn. It is also the only place where GLSL compile errors appear, because the build does not compile shaders.
 
-{% <callout type="tip"> %}
-A successful build prints one line per artifact, for example `✓ aurora → dist/aurora.html (38.2 KB)`. Faces print a 💎 instead of a checkmark. If nothing prints, the build found no entrypoints; check that your effect lives at `effects/<id>/main.ts` or that you passed an explicit path.
-{% </callout> %}
+Line numbers refer to the built file in `dist/`, not to your TypeScript. Unless you build with `--minify`, that file is readable, and searching it for the line leads you back to the source.
 
-## Validating artifacts
+Hypercolor keeps the last 512 messages. To see only what came after a certain point, pass the cursor that the previous call printed: `--after <N>`.
+
+## Look at a frame
+
+Save what Hypercolor is rendering right now as an image:
 
 ```bash
-bun run validate
+hypercolor effects capture -o aurora.png
+hypercolor effects capture -o aurora.png --frames 4 --interval-ms 250
 ```
 
-The validator parses the built HTML and confirms the artifact will actually load in the engine. It checks that a render surface exists (`<canvas id="exCanvas">` for canvas and shader effects, or a `<div id="faceContainer">` for faces), that the document carries a title and at least one `<script>`, and that the metadata is well-formed.
+The second form writes a short series, which helps you judge motion. The image shows the full canvas, before it is reduced to one color per LED.
 
-A passing run reports per file:
+## Adjust controls while it runs
+
+A control change reaches the running effect without a restart, so it is the quickest way to tune speed, size, or color:
+
+```bash
+hypercolor effects patch --param speed=7 --param palette=Ember
+```
+
+Use the control's key from your source (`trailLength`), not its label (`Trail Length`). Once you like the values, copy them into your defaults or a preset.
+
+## Build
+
+`bun run build` turns every `effects/<id>/main.ts` into one HTML file in `dist/`, with the code, shaders, palettes, and embedded images inside it. It prints a line per effect:
 
 ```text
-dist/aurora.html
-
-PASS  Render surface + title + script
-
-Result: PASS
+✓ aurora → /home/you/my-effects/dist/aurora.html (39.2 KB)
+💎 clocky → /home/you/my-effects/dist/clocky.html (56.9 KB)
 ```
 
-A failure swaps in `FAIL` lines with the specific problem, and any non-fatal issues surface as `WARN`. Two flags shape the exit code: `--strict` treats warnings as failures, and `--json` emits the structured result instead of the human report. Validation also runs automatically inside both install paths, so a broken artifact never lands in the catalog. Running it directly is most useful when you are iterating on raw HTML or porting a foreign effect.
-
-For the catalog of build-time errors the metadata extractor can throw (missing `audio: true`, shader uniform mismatch, "no effect definitions were registered"), see the effect-build troubleshooting notes in this section.
-
-## Installing to the daemon
-
-There are two install paths with different tradeoffs. Both validate the artifact first and reject anything that fails.
-
-### Local install
+The diamond marks a display face.
 
 ```bash
-bun run ship
+bunx hypercolor build effects/aurora/main.ts    # just one
+bunx hypercolor build --all --minify            # smaller files
+bunx hypercolor build --all --prune             # also delete dist files whose source is gone
 ```
 
-This copies validated artifacts into the user effects directory at `$XDG_DATA_HOME/hypercolor/effects/user/`, falling back to `~/.local/share/hypercolor/effects/user/` when `XDG_DATA_HOME` is unset. If a file with the same name already exists, the installer dedupes by appending a numeric suffix rather than overwriting. The daemon picks the new artifact up on its next startup, or live with:
+The build stops when an effect reads audio or input without declaring it, or when a shader has no uniform for a control. [Troubleshooting](@/effects/troubleshooting.md) covers those errors. It does not check types; run `bunx tsc --noEmit` for that ([setup](@/effects/setup.md#type-checking)).
+
+## Validate
+
+`bun run validate` checks the built files: a surface to draw on, a title, a script, and sensible controls and presets. Both install commands run the same check first, so you rarely need it on its own. It is useful in CI, and with `--strict` before you [share an effect](@/effects/publishing.md).
+
+## Install
+
+There are two ways to install, and they treat an existing effect differently:
+
+| | `bun run ship:daemon` | `bun run ship` |
+|---|---|---|
+| How | Uploads to a running Hypercolor | Copies into your user effects folder |
+| Needs Hypercolor running | Yes | No |
+| Same name already installed | Replaces it, and running layers switch over | Adds a second copy, such as `aurora-2.html` |
+| Platforms | All | Linux. On macOS and Windows it copies to a folder Hypercolor does not read |
+
+Use `ship:daemon` while you work. Either way the effect stays installed after a restart. After your very first `ship`, run `hypercolor effects rescan`: Hypercolor watches the user effects folder, but not one that was created after it started.
+
+`ship:daemon` talks to `http://127.0.0.1:9420`. To use another address, pass `--daemon-url` or set `HYPERCOLOR_DAEMON_URL`:
 
 ```bash
-hypercolor effects rescan
+bunx hypercolor install dist/aurora.html --daemon --daemon-url http://192.168.1.50:9420
 ```
 
-Reach for the local path when the daemon is not running yet, when you are iterating fast, or when you want the artifact on disk without a network round trip.
-
-### Daemon install
+The authoring tool does not send an API key. If the other machine [requires one](@/api/auth-and-security.md), upload with the system command:
 
 ```bash
-bun run ship:daemon
+hypercolor --host 192.168.1.50 --api-key "$KEY" effects install dist/aurora.html
 ```
 
-This uploads the artifact through `POST /api/v1/effects/install` (a multipart form upload) to a running daemon. The daemon validates, deduplicates against existing user effects, and registers the new effect in the catalog immediately. No rescan needed. The success line reports the installed name and control count, for example `✓ dist/aurora.html → .../aurora.html (Aurora, 4 controls)`.
+`hypercolor effects install` also takes `--activate`, which applies the effect right after installing it.
 
-The default daemon URL is `http://127.0.0.1:9420`. Override it with the `--daemon-url` flag or the `HYPERCOLOR_DAEMON_URL` environment variable when your daemon lives elsewhere:
+## Judge it at LED resolution
+
+A canvas looks far more detailed than a keyboard or a strip can show. The Hypercolor repository has a tool that renders an effect at several moments and shows each one three ways: the raw canvas, the canvas blended over another layer, and the canvas reduced to a grid of LEDs. Judge the effect by the last row.
+
+You need a clone of the repository with its SDK dependencies installed, and Chromium or Chrome. The tool accepts any built HTML file:
 
 ```bash
-bunx hypercolor install dist/aurora.html --daemon --daemon-url http://some-host:9420
+cd hypercolor/sdk
+bun scripts/effect-sheet.ts ~/my-effects/dist/aurora.html -o aurora-sheet.png
+bun scripts/effect-sheet.ts ~/my-effects/dist/aurora.html --device huntsman --set speed=8 -o keys.png
 ```
 
-Reach for the daemon path when the daemon is already running and you want the effect live without restarting anything.
-
-{% <mermaid> %}
-graph LR
-  A[edit source] --> B[bun run build]
-  B --> C{daemon running?}
-  C -->|yes| D[bun run ship:daemon]
-  C -->|no| E[bun run ship]
-  E --> F[hypercolor effects rescan]
-  D --> G[preview on hardware]
-  F --> G
-{% </mermaid> %}
-
-## The face dev loop
-
-Display faces (full-screen HTML for LCD pump caps, Push 2 strips, and similar) get their own zero-friction loop that handles simulators for you:
-
-```bash
-just face-dev system-pulse
-```
-
-This builds the named face, installs it into the running daemon, ensures the two canonical simulator displays exist (a 480×480 round panel and a 960×160 strip), assigns the face to both, opens the Devices page (where display management lives; override the URL with `HYPERCOLOR_UI_URL`), then rebuilds and reinstalls on every save. The target is save-to-preview in under five seconds, with no physical display attached. It expects a daemon on `http://127.0.0.1:9420` (override with `HYPERCOLOR_URL`); start one with `just daemon` if nothing is reachable.
-
-Because a face ships only when it is intentional on both a round panel and a wide strip, the dual-simulator setup is the quality gate, not just a convenience. See the display-faces authoring guide in this section for the `face()` contract, the Servo CSS matrix, and the data sources a face can read.
+`--device` gives the canvas the shape and LED grid of a real device, such as a full-size keyboard or a small touch pad. The tool also plays scripted key presses, clicks, and touches, so you can test an interactive effect without the hardware: `--pattern typing` types, `--pattern pads` taps pads, and `--scenario` takes a JSON file with events of your own. Run it without arguments to see every option. It does not simulate sound, so judge audio effects with real music.
 
 ## Adding more effects to a workspace
 
-One workspace holds as many effects as you like. Add another without starting over:
+One workspace holds as many effects as you like. `hypercolor add` creates another from a template. It borrows the templates from the scaffolder package, so install that once per workspace:
+
+```bash
+bun add -d create-hypercolor
+```
 
 ```bash
 bunx hypercolor add ember --template canvas
 bunx hypercolor add skyline --template shader --audio
-bunx hypercolor add aurora-face --template face
-bunx hypercolor add flicker --template html
+bunx hypercolor add status --template face
 ```
 
-The four templates are `canvas`, `shader`, `face`, and `html`. Pass `--audio` to scaffold an audio-reactive starter. Each new effect lands in `effects/<id>/` (or `effects/<id>.html` for the raw HTML template) without touching your existing effects. Run `add` with no arguments to get an interactive prompt instead.
+Each one gets a folder under `effects/`, joins the next build, and opens in your `$EDITOR` if you have one set. You can also just create `effects/<id>/main.ts` yourself.
 
-## The system CLI: list, activate, patch
+`--template html` writes a single file, `effects/<id>.html`. The scripts of a TypeScript workspace look only in `dist/`, so install that file by name: `bunx hypercolor install effects/flicker.html --daemon`.
 
-Once an effect is installed, the **system** CLI drives the running daemon to make it live. This is the `hypercolor` binary that ships with the daemon, not the `bunx hypercolor` authoring CLI.
+## Working with an agent
 
-A typical end-to-end loop once your daemon is running:
+An AI agent can run this whole loop: install, read the console, look at a capture, adjust, and repeat.
+
+- [Write an effect live](@/agents/workflows.md#workflow-c-write-an-effect-live) shows it over MCP.
+- The [effect-livecoding skill](https://github.com/hyperb1iss/hypercolor/tree/main/skills/effect-livecoding) teaches it to an agent, over MCP or the command line. It ships with Hypercolor and needs no source checkout.
+- The [prompt template](@/effects/ai-prompt-template.md) helps when you only want a model to write the code.
+
+## Inside the Hypercolor repository
+
+The effects and faces that ship with Hypercolor live in `sdk/src/effects/` and `sdk/src/faces/`. In a clone of the repository, `just` recipes take the place of the workspace scripts:
 
 ```bash
-cd my-effects
-bun run build
-bun run ship:daemon
-hypercolor effects list --search aurora
-hypercolor effects activate aurora
-hypercolor effects patch --param speed=7
+just effects-build                # build all effects and faces into effects/hypercolor/
+just effect-build borealis        # build one effect
+just face-build silkcircuit-hud   # build one face
+just effect-sheet fracture --device huntsman   # build one and render its LED sheet
+just face-dev system-pulse        # live loop for a face
+just sdk-dev                      # rebuild the SDK packages themselves on save
 ```
 
-{% <callout type="warning"> %}
-Live control values use the `--param name=value` form (for example `--param speed=7`), not bare `--speed` flags. The control name is the control's declaration key (`speed`, `trailLength`), not its display label. Check the [CLI reference](@/api/cli.md) for the authoritative flag set.
-{% </callout> %}
-
-The system CLI also splits three distinct top-level commands that are easy to confuse: `server` configures and talks to the daemon as an HTTP server, `servers` manages multiple known daemon connections, and `service` controls the OS-level background service (install, start, stop). They are not interchangeable. The [CLI reference](@/api/cli.md) covers the full surface, and the daemon's REST contract is enumerated in the [REST API reference](@/api/rest.md).
-
-## Driving the loop from an agent
-
-If you are building effects with an AI agent, the same loop composes over the daemon's control surfaces. The build-and-ship half lives in the authoring CLI above; the apply-and-verify half can run through either the system CLI (with JSON output for parsing) or the MCP server. The catalog discovery, effect application, and live-control patching an agent needs are all exposed there. See the agent CLI-scripting and MCP guides in the Agents section for the worked playbooks, including the cross from "build an effect" (authoring CLI) to "apply it" (MCP or system CLI).
-
-## Inside the Hypercolor monorepo
-
-If you are working inside a `hypercolor/` clone rather than a standalone workspace, the top-level `just` recipes wrap the same authoring core against the in-repo effect sources under `sdk/src/`:
-
-```bash
-just sdk-dev                 # watch-rebuild the SDK packages on change
-just effects-build           # build every SDK effect → effects/hypercolor/*.html
-just effect-build borealis   # build one effect by id
-just faces-build             # build every SDK face → effects/hypercolor/*.html
-just face-build silkcircuit-hud   # build one face by id
-just face-dev system-pulse   # the face authoring loop described above
-```
+`just face-dev` builds a face, installs it, shows it on a simulated round screen and a simulated strip, and does it again on every save. [Display faces](@/effects/display-faces.md#the-dev-loop) describes it.
 
 {% <callout type="danger"> %}
-`effects/hypercolor/` is generated, gitignored build output. Never hand-edit it and never commit it. The source lives in `sdk/src/effects/` and `sdk/src/faces/`; regenerate with the recipes above.
-{% </callout> %}
-
-Everything else in this guide works identically inside and outside the monorepo, because both routes call the same `build` / `validate` / `install` core.
-
-{% <callout type="info"> %}
-Scaffolded workspaces pull `hypercolor` from npm by default. When developing against a local engine checkout, the workspace uses a `file:` spec instead (set via `--sdk-spec` or `HYPERCOLOR_SDK_PACKAGE_SPEC`); Bun's `link:` is not a drop-in substitute. See the setup guide in this section for the pinning rules.
+`effects/hypercolor/` is build output and not tracked by git. Change the source under `sdk/src/` and build again.
 {% </callout> %}

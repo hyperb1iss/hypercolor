@@ -33,10 +33,12 @@ brightness, and a power state for each.
 A zone is the rig's. Its id, name, color, members, and layout are the same under
 every scene, so a client can keep a zone id across scene switches.
 
-What the zone shows belongs to the scene that owns it, the last one activated
-that covers it. Scenes stack: one that covers only the Theater zone goes on over
-the one that covers the whole rig, and taking it off gives the zone back. Every
-zone in the live document names its owner:
+What the zone shows belongs to the scene that owns it. Scenes stack, and a zone's
+owner is the highest one in the stack that covers it: a higher `priority` wins,
+and among equals the one activated last. A scene that covers only the Theater
+zone goes on over the one that covers the whole rig, and taking it off gives the
+zone back. Default covers every zone and is always at the bottom. Every zone in
+the live document names its owner:
 
 ```json
 "scene": {
@@ -51,10 +53,12 @@ request does under a `snapshot` owner:
 
 | Request | Under a locked scene |
 | --- | --- |
-| Name, color, order, members, layout, create, delete | Lands: it is about the rig |
+| Name, color, order, `audio`, members, layout, create, delete | Lands: it is about the rig |
 | `enabled`, `brightness` | Lands, kept beside the saved scene until it is activated again |
 | Apply an effect | Lands: the scene lets go of the zone and the effect goes in the scene beneath |
 | Layer writes, control patches, clear | `409 conflict` |
+| Renaming the scene through `PATCH /scene` | `409 conflict` |
+| `unassigned_behavior`, when the locked scene owns the primary zone | `409 conflict` |
 
 ## Route map 🎯
 
@@ -103,11 +107,15 @@ This structural write optionally accepts `If-Match`.
 Take the active scene off, or hand back only the zones in `zones`, and receive
 the new live document. Each zone goes to the scene beneath, down to Default. Add
 `scene` to take off that scene and no other, whatever else was put on since.
+This route takes neither `If-Match` nor `Idempotency-Key`. The body is optional,
+and one that is sent has to be JSON with a JSON content type.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/scene/clear"> %}
 Clear every non-display zone's layer stack. Pass
-`{ "zone": "<zone_uuid>" }` to clear one non-display stack. Display zones stay
+`{ "zone": "<zone_uuid>" }` with `Content-Type: application/json` to clear one
+non-display stack; without that header the body is not read and every zone clears.
+Display zones stay
 owned by the display API, and a targeted display clear is rejected. A layer
 whose `scope` reaches only screens is a face and survives the clear. This is
 the canonical stop gesture and optionally accepts `If-Match`.
@@ -122,8 +130,8 @@ Display zones are listed too, with `role` saying so.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/scene/zones"> %}
-Create a custom zone. The primary zone and display zones are created by their
-owning engine flows, not through this route. A name another LED zone already
+Create a custom zone and answer `201`. The primary zone and display zones are
+created by their owning engine flows, not through this route. A name another LED zone already
 has, compared without case or surrounding spaces, answers `409`.
 Display zones are named after their device and are exempt.
 {% </api_endpoint> %}
@@ -133,16 +141,25 @@ Read one live zone resource. Here and in every route below, `{zone}` is the
 zone's id, or the exact name of an LED zone, URL-encoded.
 {% </api_endpoint> %}
 
+{% <api_endpoint method="GET" path="/api/v1/scene/zones/{zone}/frame"> %}
+Capture a still of what the zone is rendering. `format` is `jpeg` (the default)
+or `png`; `width` and `height` scale the picture down and never up, and one of
+them alone keeps the proportions. The `ETag` here names the image, not the
+scene: send it as `If-None-Match` and an unchanged picture answers `304`. A
+zone that has published no frame yet answers `503`.
+{% </api_endpoint> %}
+
 {% <api_endpoint method="PATCH" path="/api/v1/scene/zones/{zone}"> %}
-Patch the zone's name, enabled state, brightness, or color, or move it with
-`index`: its new position in the zone order. LED zones come first in the
-document and display zones follow them, so an index past the last LED zone
-clamps to it. Every
-field in one request lands in one commit. A patch that changes nothing, such as
-a move to the slot the zone already holds, keeps the revision and publishes no
-event. Studio's tab strip reorders zones with `index`. Renaming an LED zone to another LED
-zone's name answers `409` and lands nothing, unless the rename only changes the
-case or surrounding spaces of the zone's own name.
+Patch the zone's name, color, enabled state, `brightness`, or `audio`, or move it
+with `index`: its new position in the zone order. `audio` is `rig`, the audio
+the rest of the rig hears, or `none`, which feeds every layer in the zone
+silence. LED zones come first in the document and display zones follow them, so
+an index past the last LED zone clamps to it. Every field in one request lands
+in one commit. A patch that changes nothing, such as a move to the slot the zone
+already holds, keeps the revision and publishes no event. Studio's tab strip
+reorders zones with `index`. Renaming an LED zone to another LED zone's name
+answers `409` and lands nothing, unless the rename only changes the case or
+surrounding spaces of the zone's own name.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="DELETE" path="/api/v1/scene/zones/{zone}"> %}
@@ -185,8 +202,11 @@ An `If-Match` fence is required. Omitting it or sending `*` is rejected.
 All changes validate before any commit, so a failed transaction makes no
 partial assignment changes. The response contains the committed `document`
 and canonical `changes` receipts, with complete output snapshots for undo
-and redo. Studio uses this route for every device add, move, and unassign,
-for undo and redo of those steps, and for the two halves of a zone delete and
+and redo. `layer_moves` lists every layer with a `scope` that the edit carried to
+another zone with its outputs, or narrowed because some of them left. To replay
+an edit exactly, send its `layer_moves` beside its `changes`; leave the field
+out and the daemon decides which layers follow. Studio uses this route for every
+device add, move, and unassign, for undo and redo of those steps, and for the two halves of a zone delete and
 its restore (releasing the zone's outputs, then putting them back).
 {% </api_endpoint> %}
 
@@ -201,8 +221,8 @@ While the rig has no custom LED zone, a write to the primary zone also updates
 the active named layout.
 {% </api_endpoint> %}
 
-All mutating routes in this section are structural. The atomic membership-edit
-route requires the current revision; the other routes accept it optionally.
+Every mutating route under "Zones and members" is structural. The atomic
+membership edit requires the current revision; the others accept it optionally.
 
 ### Layers
 
@@ -272,8 +292,8 @@ DELETE /layouts/{id}
 POST   /layouts/{id}/apply
 ```
 
-Effects do not have layout associations. The old effect-layout API and its
-store are removed; `scene.layout_id` is the deliberate successor.
+Effects have no layout of their own; a scene can name one through
+`scene.layout_id`.
 
 ## The live document and real identity
 
@@ -376,10 +396,10 @@ old run served. Revisions stay below 2^53, so they are exact in a JSON double.
 Nothing about revisions is persisted, and nothing near a commit touches the
 disk.
 
-Each run also has an opaque `run_epoch`. The live document carries it, every
-HTTP response repeats it in the `hypercolor-run-epoch` header (zone write
-replies, `412` refusals, and `401` refusals included), and the WebSocket
-`hello` reports it in `state.scene` beside the revision it read. A stored-scene
+Each run also has an opaque `run_epoch`. The live document carries it. Once
+startup is done, every HTTP response repeats it in the `hypercolor-run-epoch`
+header (zone write replies, `412` refusals, and `401` refusals included), and the
+WebSocket `hello` reports it in `state.scene` beside the revision it read. A stored-scene
 `PUT` checks the echoed field as part of its body fence (below). Compare epochs
 for equality only. A fence that names another run is always stale, whatever
 its revision, so a write fenced before a restart can never land after it. When
@@ -538,12 +558,20 @@ The inbound command is keyed by zone id:
   "type": "zone_layout_preview",
   "zone_id": "84b20af9-0700-4b82-8488-88314b87fb5c",
   "layout": {
+    "id": "preview",
+    "name": "Desk",
     "canvas_width": 640,
     "canvas_height": 480,
-    "zones": []
+    "zones": [],
+    "version": 1
   }
 }
 ```
+
+`layout` is a whole `SpatialLayout`. Its `zones` array has to list exactly the
+outputs the zone has now, each once, so the empty array here suits only a zone
+with no devices. The [WebSocket reference](@/api/websocket.md#zone-layout-preview)
+says which fields of an entry the daemon takes.
 
 There is no `scene_id`, and the daemon rejects one: a layout is the zone's,
 whatever scene is on, so a preview stays through a scene switch. Clear it with:

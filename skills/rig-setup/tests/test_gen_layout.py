@@ -1,10 +1,13 @@
 """Offline regression coverage for physical LED maps and radiator placement."""
 
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import math
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -237,6 +240,111 @@ class CustomGeometryTests(unittest.TestCase):
                 {"x": 0.19874, "y": 0.24628},
                 {"x": 0.19874, "y": 0.75584},
             ],
+        )
+
+
+class StubDaemon(gen.Api):
+    """Answers the routes `apply` calls with the shapes the daemon answers them in."""
+
+    canvas = {"width": 640, "height": 480}
+
+    def __init__(self, base):
+        super().__init__(base)
+        self.calls = []
+        StubDaemon.last = self
+
+    def __call__(self, method, path, body=None):
+        route = path.split("?")[0]
+        self.calls.append((method, route, body))
+        zone = {"id": "zone-1", "name": "Default zone", "role": "primary"}
+        summary = {"id": "layout-1", "name": "Stub", "zone_count": 1, "is_active": True}
+        scene = {
+            "id": "scene-1",
+            "name": "Stub",
+            "kind": "user",
+            "unassigned_behavior": "off",
+            "transition": {},
+            "priority": 1,
+            "mutation_mode": "live",
+            "layout_id": "layout-1",
+            "zones": [zone],
+        }
+        lists = ("/attachments/templates", "/devices", "/layouts", "/scenes")
+        if method == "GET" and route in lists:
+            return {"data": {"items": [], "total": 0}}
+        if (method, route) == ("POST", "/attachments/templates"):
+            return {"data": {**body, "led_count": 1}}
+        answers = {
+            ("POST", "/layouts"): summary,
+            ("PUT", "/layouts/layout-1"): summary,
+            ("POST", "/layouts/layout-1/apply"): {"applied": True},
+            ("POST", "/scenes"): scene,
+            ("GET", "/scenes/scene-1"): scene,
+            ("PUT", "/scenes/scene-1"): scene,
+            ("GET", "/scene"): scene,
+        }
+        for side, value in self.canvas.items():
+            key = f"daemon.canvas_{side}"
+            answers["GET", f"/config/keys/{key}"] = {"key": key, "value": value}
+        return {"data": answers[method, route]}
+
+    def bodies(self, method, route):
+        return [body for m, r, body in self.calls if (m, r) == (method, route)]
+
+
+class ApplyTests(unittest.TestCase):
+    def apply(self, canvas):
+        case = ROOT / "references/cases/lian-li-o11d-evo-rgb.json"
+        rig = {
+            "name": "Stub",
+            "case": json.loads(case.read_text())["id"],
+            "canvas": canvas,
+            "controllers": {},
+            "raw_zones": [
+                {
+                    "name": "Ring",
+                    "layout_device_id": "usb:stub",
+                    "segment": "ring",
+                    "kind": "custom",
+                    "count": 1,
+                    "anchor": "cpu_socket",
+                    "size_mm": [10, 10],
+                    "positions": [{"x": 0.5, "y": 0.5}],
+                }
+            ],
+        }
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rig.json"
+            path.write_text(json.dumps(rig))
+            argv = ["gen_layout.py", "apply", "--case", str(case), "--rig", str(path)]
+            with (
+                mock_patch.object(gen, "Api", StubDaemon),
+                mock_patch.object(sys, "argv", argv),
+                contextlib.redirect_stdout(output),
+            ):
+                gen.main()
+            receipt = json.loads((Path(directory) / "receipt.json").read_text())
+        return output.getvalue(), receipt
+
+    def test_apply_finishes_when_layouts_carry_no_canvas_size(self):
+        output, receipt = self.apply({"width": 640, "height": 480})
+        self.assertEqual(receipt, {"layout_id": "layout-1", "scene_id": "scene-1"})
+        daemon = StubDaemon.last
+        self.assertEqual(set(daemon.bodies("POST", "/layouts")[0]), {"name", "description"})
+        self.assertEqual(
+            set(daemon.bodies("PUT", "/layouts/layout-1")[0]), {"description", "zones"}
+        )
+        self.assertEqual(len(daemon.bodies("POST", "/layouts/layout-1/apply")), 1)
+        self.assertIn("hypercolor scenes activate scene-1", output)
+        self.assertNotIn("the daemon renders at", output)
+
+    def test_apply_names_a_render_size_that_differs_from_the_rig(self):
+        output, _ = self.apply({"width": 640, "height": 630})
+        self.assertIn("renders at 640x480, this rig is drawn for 640x630", output)
+        self.assertIn("config set daemon.canvas_height 630", output)
+        self.assertFalse(
+            [route for method, route, _ in StubDaemon.last.calls if method == "PUT" and "config" in route]
         )
 
 

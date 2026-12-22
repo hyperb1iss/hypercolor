@@ -52,16 +52,16 @@ protocol = "ada"            # ada | awa
 led_count = 120
 ```
 
-Then run a discovery pass, or restart the daemon:
+Hypercolor reads this file only when it starts, so restart it after every edit:
 
 ```bash
-hypercolor devices discover --target adalight
+hypercolor service restart
 hypercolor devices list
 ```
 
 The strip appears like any other device, ready for the layout editor. Its identity comes from `id`, so renaming it or moving it to another port keeps its place in your layouts.
 
-Removing an entry takes effect right away: Hypercolor checks the current config every time it is about to open a port, so a removed board is never reopened, not even by **Identify** on the device it leaves behind in the device list.
+To use a port for something else, delete the board's entry and restart Hypercolor first. Until then it can open the port again and write to whatever you plugged in.
 
 ## Examples
 
