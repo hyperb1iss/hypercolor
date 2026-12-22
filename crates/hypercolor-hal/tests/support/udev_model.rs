@@ -308,7 +308,7 @@ pub fn named_product_ids(rules: &RuleSet, vendor_id: u16) -> Vec<u16> {
 
 /// The parsed main rules file, shared by every check.
 pub static HYPERCOLOR_RULES: LazyLock<RuleSet> =
-    LazyLock::new(|| RuleSet::parse(include_str!("../../../../udev/99-hypercolor.rules")));
+    LazyLock::new(|| RuleSet::parse(include_str!("../../../../udev/70-hypercolor.rules")));
 
 fn parse_rule(line: &'static str) -> Vec<Term> {
     let mut terms = Vec::new();

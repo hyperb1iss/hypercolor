@@ -212,7 +212,7 @@ fi
             fs::create_dir_all(active.join("etc/modules-load.d"))
                 .expect("create active module fixture");
             fs::write(
-                active.join("lib/udev/rules.d/99-hypercolor.rules"),
+                active.join("lib/udev/rules.d/70-hypercolor.rules"),
                 b"udev fixture",
             )
             .expect("write active udev fixture");

@@ -306,8 +306,8 @@ install_system_hooks() {
 
   info "installing udev rules"
   sudo install -Dm644 \
-    "${ROOT_DIR}/udev/99-hypercolor.rules" \
-    /etc/udev/rules.d/99-hypercolor.rules
+    "${ROOT_DIR}/udev/70-hypercolor.rules" \
+    /etc/udev/rules.d/70-hypercolor.rules
 
   info "persisting i2c-dev kernel module"
   sudo install -Dm644 \

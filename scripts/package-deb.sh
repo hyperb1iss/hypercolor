@@ -96,9 +96,9 @@ if [[ -f "${DIST_DIR}/lib/systemd/user/hypercolor.service.system" ]]; then
     "${PACKAGE_ROOT}/usr/lib/systemd/user/hypercolor.service"
 fi
 
-if [[ -f "${DIST_DIR}/lib/udev/rules.d/99-hypercolor.rules" ]]; then
-  install -Dm644 "${DIST_DIR}/lib/udev/rules.d/99-hypercolor.rules" \
-    "${PACKAGE_ROOT}/usr/lib/udev/rules.d/99-hypercolor.rules"
+if [[ -f "${DIST_DIR}/lib/udev/rules.d/70-hypercolor.rules" ]]; then
+  install -Dm644 "${DIST_DIR}/lib/udev/rules.d/70-hypercolor.rules" \
+    "${PACKAGE_ROOT}/usr/lib/udev/rules.d/70-hypercolor.rules"
 fi
 if [[ -f "${DIST_DIR}/lib/udev/rules.d/70-hypercolor-input.rules" ]]; then
   install -Dm644 "${DIST_DIR}/lib/udev/rules.d/70-hypercolor-input.rules" \

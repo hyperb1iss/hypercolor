@@ -6,6 +6,8 @@
 mod udev_model;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
 
 use hypercolor_hal::database::ProtocolDatabase;
 use hypercolor_hal::drivers::corsair::CORSAIR_VID;
@@ -21,7 +23,7 @@ use udev_model::{
     named_product_ids, named_vendor_ids, tty_node, usb_device_node,
 };
 
-const UDEV_RULES: &str = include_str!("../../../udev/99-hypercolor.rules");
+const UDEV_RULES: &str = include_str!("../../../udev/70-hypercolor.rules");
 const UDEV_INPUT_RULES: &str = include_str!("../../../udev/70-hypercolor-input.rules");
 const UDEV_INPUT_ALL_RULES: &str = include_str!("../../../udev/70-hypercolor-input-all.rules");
 /// udev property the Corsair peripheral rules use to tag a product before
@@ -437,21 +439,40 @@ fn optional_input_all_rules_guard_by_input_class() {
 }
 
 #[test]
-fn input_uaccess_rules_sort_before_systemd_seat_late() {
+fn uaccess_rules_sort_before_systemd_seat_late() {
     // `TAG+="uaccess"` only grants the per-user ACL when it is set before
-    // systemd's 73-seat-late.rules runs the uaccess builtin. A file numbered
-    // at or above 73 tags the node too late and the ACL is silently skipped,
-    // leaving supported keyboards root-only. Guard the prefix so a rename can
-    // never regress host input capture.
-    for name in ["70-hypercolor-input.rules", "70-hypercolor-input-all.rules"] {
-        let prefix: u32 = name
-            .split('-')
-            .next()
-            .and_then(|value| value.parse().ok())
-            .expect("input rules file must start with a numeric priority");
+    // systemd's 73-seat-late.rules runs the uaccess builtin. A file that sorts
+    // after it tags the node too late, and from systemd 258 on nothing else
+    // applies the ACL, which leaves the fallback group as the only way in.
+    // Reading the directory makes a rename or a new file face this check.
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../udev");
+    let mut checked = Vec::new();
+    for entry in fs::read_dir(&directory).expect("udev rules directory should be readable") {
+        let path = entry.expect("udev directory entry").path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("udev rules file name should be UTF-8")
+            .to_owned();
+        let rules = fs::read_to_string(&path).expect("udev rules file should be readable");
+        if !rule_lines(&rules).any(|line| line.contains("TAG+=\"uaccess\"")) {
+            continue;
+        }
+        // udev reads rules files in byte order of their names.
         assert!(
-            prefix < 73,
+            name.as_str() < "73-seat-late.rules",
             "{name} must sort before systemd 73-seat-late.rules for uaccess to apply"
+        );
+        checked.push(rules);
+    }
+    for (rules, description) in [
+        (UDEV_RULES, "lighting"),
+        (UDEV_INPUT_RULES, "input"),
+        (UDEV_INPUT_ALL_RULES, "optional input"),
+    ] {
+        assert!(
+            checked.iter().any(|file| file == rules),
+            "the {description} rules must tag uaccess and pass the ordering check"
         );
     }
 }

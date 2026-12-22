@@ -94,7 +94,7 @@ in
   config = mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ];
 
-    # 99-hypercolor.rules (hidraw, usb, tty, i2c-dev) and the vendor-scoped
+    # 70-hypercolor.rules (hidraw, usb, tty, i2c-dev) and the vendor-scoped
     # 70-hypercolor-input.rules ship inside the package.
     services.udev.packages = [ cfg.package ] ++ lib.optional cfg.input.allDevices allInputRules;
 

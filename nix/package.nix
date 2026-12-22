@@ -138,6 +138,11 @@ stdenv.mkDerivation {
       --replace-fail "Exec=hypercolor-open" "Exec=$out/bin/hypercolor-open"
 
     cp lib/udev/rules.d/*.rules $out/lib/udev/rules.d/
+    # Tarballs up to 0.11.0 name the lighting rules 99-hypercolor.rules, which
+    # sorts too late to grant uaccess.
+    if [ -e $out/lib/udev/rules.d/99-hypercolor.rules ]; then
+      mv $out/lib/udev/rules.d/99-hypercolor.rules $out/lib/udev/rules.d/70-hypercolor.rules
+    fi
 
     # Ship a user unit with store paths so non-NixOS systemd users can link
     # it directly. The NixOS module defines its own unit from options.

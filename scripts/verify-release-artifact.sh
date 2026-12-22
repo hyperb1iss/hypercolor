@@ -543,7 +543,7 @@ case "${platform}" in
       echo "missing Linux systemd unit" >&2
       exit 1
     }
-    [[ -f "${root_dir}/lib/udev/rules.d/99-hypercolor.rules" ]] || {
+    [[ -f "${root_dir}/lib/udev/rules.d/70-hypercolor.rules" ]] || {
       echo "missing Linux udev rules" >&2
       exit 1
     }

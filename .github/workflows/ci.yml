@@ -1476,7 +1476,7 @@ jobs:
           nix build .#hypercolor --print-build-logs
           ./result/bin/hypercolor --version
           ./result/bin/hypercolor-daemon --help >/dev/null
-          test -f ./result/lib/udev/rules.d/99-hypercolor.rules
+          test -f ./result/lib/udev/rules.d/70-hypercolor.rules
           test -f ./result/lib/udev/rules.d/70-hypercolor-input.rules
           test -f ./result/share/hypercolor/ui/index.html
           test -d ./result/share/hypercolor/effects/bundled
