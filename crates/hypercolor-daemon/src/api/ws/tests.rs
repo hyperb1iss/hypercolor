@@ -2436,6 +2436,97 @@ fn disabling_without_viewers_also_fences_a_shared_readback_that_lands_late() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn screen_viewer_reopens_on_the_same_picture_or_a_clear_after_retirement() {
+    let bus = Arc::new(HypercolorBus::new());
+    let runtime = Arc::new(PreviewRuntime::new(Arc::clone(&bus)));
+    let mut viewer = screen_viewer("rgba", 16, 9);
+    let (tx, subscriptions) = watch::channel(viewer.clone());
+    let (sender, receiver) = preview_outbound_channel();
+    let relay = tokio::spawn(relay_screen_canvas(
+        Arc::clone(&runtime),
+        InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Required),
+        sender,
+        subscriptions,
+    ));
+    bus.screen_canvas_lane()
+        .send_replace(screen_test_picture(17));
+    let first = deliver_screen_preview(&receiver).await;
+    viewer = viewer.unsubscribed_unkeyed(&["events"]);
+    publish_subscriptions(&tx, &viewer);
+    tokio::task::yield_now().await;
+    assert!(
+        receiver.try_recv().is_none(),
+        "unrelated topics stay independent"
+    );
+    for (coalesced, disabled) in [(false, false), (true, false), (false, true)] {
+        let hidden = viewer.unsubscribed_unkeyed(&["screen_canvas"]);
+        publish_subscriptions(&tx, &hidden);
+        if !coalesced {
+            tokio::task::yield_now().await;
+        }
+        if disabled {
+            runtime.retire_screen_previews(ScreenPlanGeneration::default());
+            tokio::task::yield_now().await;
+        }
+        assert!(receiver.try_recv().is_none(), "hidden viewer stays idle");
+        viewer = hidden
+            .subscribed_unkeyed(&["screen_canvas"], serde_json::json!({}))
+            .expect("restore the screen subscription");
+        publish_subscriptions(&tx, &viewer);
+        let resumed = deliver_screen_preview(&receiver).await;
+        if disabled {
+            assert_eq!(resumed.payload.as_ref(), [0, 0, 0, 255].repeat(16 * 9));
+        } else {
+            assert_eq!(resumed.payload, first.payload);
+        }
+    }
+    drop(tx);
+    relay.await.expect("relay exits");
+}
+
+#[tokio::test(start_paused = true)]
+async fn resubscribing_after_cancelling_a_clear_still_erases_the_picture() {
+    let bus = Arc::new(HypercolorBus::new());
+    let runtime = Arc::new(PreviewRuntime::new(Arc::clone(&bus)));
+    let mut viewer = screen_viewer("rgba", 16, 9);
+    let (tx, subscriptions) = watch::channel(viewer.clone());
+    let (sender, receiver) = preview_outbound_channel();
+    let relay = tokio::spawn(relay_screen_canvas(
+        Arc::clone(&runtime),
+        InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Required),
+        sender.clone(),
+        subscriptions,
+    ));
+    bus.screen_canvas_lane()
+        .send_replace(screen_test_picture(17));
+    deliver_screen_preview(&receiver).await;
+    runtime.retire_screen_previews(ScreenPlanGeneration::default());
+    for coalesced in [false, true] {
+        let interrupted = direct_preview_cursor(&receiver).await;
+        let hidden = viewer.unsubscribed_unkeyed(&["screen_canvas"]);
+        publish_subscriptions(&tx, &hidden);
+        assert_eq!(
+            sender
+                .cancel_subscription(TopicId::ScreenCanvas, None)
+                .expect("unsubscribe"),
+            1
+        );
+        receiver.complete(interrupted.publication());
+        if !coalesced {
+            tokio::task::yield_now().await;
+        }
+        viewer = hidden
+            .subscribed_unkeyed(&["screen_canvas"], serde_json::json!({}))
+            .expect("restore the screen subscription");
+        publish_subscriptions(&tx, &viewer);
+    }
+    let resumed = deliver_screen_preview(&receiver).await;
+    assert_eq!(resumed.payload.as_ref(), [0, 0, 0, 255].repeat(16 * 9));
+    drop(tx);
+    relay.await.expect("relay exits");
+}
+
+#[tokio::test(start_paused = true)]
 async fn disable_interrupts_partial_screen_frames_even_when_the_clear_has_to_wait() {
     for reopen in [false, true] {
         let bus = Arc::new(HypercolorBus::new());

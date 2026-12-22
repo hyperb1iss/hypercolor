@@ -71,6 +71,9 @@ pub(super) struct SubscriptionState {
     topics: TopicSet,
     live: SubscriptionTable,
     dormant: DormantConfigs,
+    // A watch can coalesce a hide and rejoin with identical config. The
+    // viewer still needs the current picture, even on a static desktop.
+    screen_epoch: u64,
 }
 
 impl Default for SubscriptionState {
@@ -80,6 +83,7 @@ impl Default for SubscriptionState {
             topics: TopicSet::EMPTY,
             live: SubscriptionTable::default(),
             dormant: DormantConfigs::default(),
+            screen_epoch: 0,
         };
         state.admit(TopicId::Events, None);
         state
@@ -124,6 +128,10 @@ impl SubscriptionState {
 
     pub(super) const fn contains(&self, topic: TopicId) -> bool {
         self.topics.contains(topic)
+    }
+
+    pub(super) const fn screen_epoch(&self) -> u64 {
+        self.screen_epoch
     }
 
     /// One subscription's config, live or dormant, or the topic's default
@@ -266,6 +274,9 @@ impl SubscriptionState {
     fn retire(&mut self, topic: TopicId, key: Option<&str>) {
         let bit = topic.bit();
         if let Some(config) = self.live.config(bit, key).cloned() {
+            if topic == TopicId::ScreenCanvas {
+                self.screen_epoch = self.screen_epoch.wrapping_add(1);
+            }
             self.live.remove(bit, key);
             if !config.is_null() {
                 self.dormant.insert(bit, key.map(str::to_owned), config);

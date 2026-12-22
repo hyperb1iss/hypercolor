@@ -1882,6 +1882,7 @@ impl ScreenPicture {
 async fn clear_screen_picture(
     picture: ScreenPicture,
     format: CanvasFormat,
+    screen_epoch: u64,
     tx: &PreviewOutboundSender,
     subscriptions: &mut watch::Receiver<SubscriptionState>,
 ) -> PreviewRelayPublish {
@@ -1911,7 +1912,13 @@ async fn clear_screen_picture(
             .current
             .contains_key(&stream)
         {
-            return PreviewRelayPublish::Published;
+            // Unsubscribe also removes the current publication. The
+            // session publishes that change before cancelling the send.
+            return if subscriptions.borrow().screen_epoch() == screen_epoch {
+                PreviewRelayPublish::Published
+            } else {
+                PreviewRelayPublish::SubscriptionChanged
+            };
         }
         tokio::select! {
             () = completed => {}
@@ -1943,6 +1950,9 @@ pub(super) async fn relay_screen_canvas(
     let mut active = None::<(CanvasConfig, crate::preview_runtime::ScreenPreviewReceiver)>;
     let mut retirements = preview_runtime.screen_retirements();
     let mut retired = *retirements.borrow_and_update();
+    let mut screen_epoch = 0;
+    // A frame already on the wire may arrive after a tab resubscribes.
+    // Keep its dimensions across the gap in case capture stops meanwhile.
     let mut visible = None::<ScreenPicture>;
     let mut pending_send = false;
     let mut pacer = PreviewPacer::new();
@@ -1951,13 +1961,16 @@ pub(super) async fn relay_screen_canvas(
     loop {
         if refresh {
             refresh = false;
-            let config = {
+            let (config, epoch) = {
                 let subs = subscriptions.borrow_and_update();
-                subs.contains(TopicId::ScreenCanvas)
-                    .then(|| subs.config_of::<CanvasConfig>(TopicId::ScreenCanvas, None))
+                let config = subs
+                    .contains(TopicId::ScreenCanvas)
+                    .then(|| subs.config_of::<CanvasConfig>(TopicId::ScreenCanvas, None));
+                (config, subs.screen_epoch())
             };
-            if config.is_none() {
-                visible = None;
+            if screen_epoch != epoch {
+                screen_epoch = epoch;
+                active = None;
             }
             let previous = active.as_ref().map(|(config, _)| *config);
             if previous != config {
@@ -1996,6 +2009,7 @@ pub(super) async fn relay_screen_canvas(
                 match clear_screen_picture(
                     picture,
                     canvas_config.format,
+                    screen_epoch,
                     &preview_tx,
                     &mut subscriptions,
                 )
@@ -2036,7 +2050,7 @@ pub(super) async fn relay_screen_canvas(
                     continue;
                 };
                 let surface = preview_surface_identity(&frame);
-                if visible.is_some_and(|last| last.surface == surface
+                if pacer.last_attempt.is_some() && visible.is_some_and(|last| last.surface == surface
                     && ScreenPicture::shape(last.config) == ScreenPicture::shape(*canvas_config)) {
                     continue;
                 }

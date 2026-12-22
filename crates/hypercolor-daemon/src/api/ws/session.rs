@@ -1986,6 +1986,9 @@ async fn handle_client_message(
                 warn!(%error.message, "Failed to release interactive previews on unsubscribe");
             }
             *subscriptions = next_subscriptions;
+            // Cancellation wakes relays waiting for capacity or completion.
+            // They must see the new subscriptions before they can retry.
+            publish_subscriptions(subscriptions_tx, subscriptions);
             for selection in &selections {
                 if let Err(error) =
                     preview_outbound.cancel_subscription(selection.topic, selection.key.as_deref())
@@ -1997,7 +2000,6 @@ async fn handle_client_message(
             let ack = ServerMessage::Unsubscribed {
                 topics: subscription_projection(subscriptions, browser_previews),
             };
-            publish_subscriptions(subscriptions_tx, subscriptions);
             let _ = send_json(socket, &ack).await;
         }
         ClientMessage::Command {
