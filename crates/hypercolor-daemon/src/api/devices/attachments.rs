@@ -108,13 +108,15 @@ pub async fn update_attachments(
         let device_key = tracked.info.id.to_string();
         {
             let mut profiles = state.attachment_profiles.write().await;
-            profiles.update(&device_key, profile.clone());
-            if let Err(error) = profiles.save() {
+            let mut candidate = profiles.clone();
+            candidate.update(&device_key, profile.clone());
+            if let Err(error) = candidate.save() {
                 return DomainError::Internal(anyhow::anyhow!(
                     "Failed to persist attachment profile: {error}"
                 ))
                 .into_response();
             }
+            *profiles = candidate;
         }
         sync_usb_protocol_config(state.as_ref(), device_id, &tracked.info, &profile).await;
         let layout_device_id = ensure_default_logical_entry(&state, &tracked.info).await;
@@ -153,12 +155,16 @@ pub async fn delete_attachments(
 
     let deleted = {
         let mut profiles = state.attachment_profiles.write().await;
-        let deleted = profiles.remove(&tracked.info.id.to_string()).is_some();
-        if deleted && let Err(error) = profiles.save() {
-            return DomainError::Internal(anyhow::anyhow!(
-                "Failed to persist attachment profile deletion: {error}"
-            ))
-            .into_response();
+        let mut candidate = profiles.clone();
+        let deleted = candidate.remove(&tracked.info.id.to_string()).is_some();
+        if deleted {
+            if let Err(error) = candidate.save() {
+                return DomainError::Internal(anyhow::anyhow!(
+                    "Failed to persist attachment profile deletion: {error}"
+                ))
+                .into_response();
+            }
+            *profiles = candidate;
         }
         deleted
     };

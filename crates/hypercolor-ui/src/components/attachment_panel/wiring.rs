@@ -44,9 +44,9 @@ pub fn rebind(binding: &api::ComponentBindingSummary) -> api::ComponentBinding {
 /// device takes its whole list at once, so the caller holds
 /// [`super::WIRING_WRITES`].
 ///
-/// The daemon stores the list before it answers. When no answer comes, what
-/// the device holds says whether the change is in place. A refusal is an
-/// answer: a daemon that could not keep the list on disk may still show it.
+/// The daemon stores the list before it answers, and lists only what it
+/// stored. When no answer comes, what the device holds says whether the
+/// change is in place. A refusal is an answer, and stands.
 pub async fn rewire(
     device_id: &str,
     change: impl FnOnce(&api::DeviceComponentsResponse) -> Vec<api::ComponentBinding>,

@@ -636,6 +636,44 @@ async fn device_attachment_profile_flow_persists_and_clears() {
     );
 }
 
+/// A client that lost the answer asks again, so what a device lists has to
+/// be what will still be there after a restart.
+#[tokio::test]
+async fn a_profile_change_that_cannot_be_stored_is_not_listed() {
+    let guard = TestDataDirGuard::new().await;
+    let state = Arc::new(AppState::new_with_data_dir(guard.data_dir.clone()));
+    let app = test_app_with_state(Arc::clone(&state));
+    let device_id = insert_test_device(&state, "Desk Strip").await;
+    let uri = format!("/api/v1/devices/{device_id}/attachments");
+    let template_id = "unstored-test-strip";
+    create_template(&app, template_id, "Unstored Test Strip", 12).await;
+    let named = |name: &str| {
+        json!({ "bindings": [{
+            "slot_id": "main",
+            "template_id": template_id,
+            "name": name,
+            "instances": 1,
+            "led_offset": 0
+        }] })
+    };
+    let stored = send_json(&app, "PUT", uri.as_str(), named("Stored")).await;
+    assert_eq!(stored.status(), StatusCode::OK);
+
+    // A directory in the file's place refuses every write to it.
+    std::fs::remove_file(guard.attachment_profiles_path()).expect("profiles should be stored");
+    std::fs::create_dir(guard.attachment_profiles_path()).expect("path should be free");
+
+    let changed = send_json(&app, "PUT", uri.as_str(), named("Never stored")).await;
+    assert_eq!(changed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let listed = body_json(send_empty(&app, "GET", uri.as_str()).await).await;
+    assert_eq!(listed["data"]["bindings"][0]["name"], "Stored");
+
+    let cleared = send_empty(&app, "DELETE", uri.as_str()).await;
+    assert_eq!(cleared.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let listed = body_json(send_empty(&app, "GET", uri.as_str()).await).await;
+    assert_eq!(listed["data"]["bindings"][0]["name"], "Stored");
+}
+
 #[tokio::test]
 async fn multiple_same_slot_bindings_are_named_and_suggested_distinctly() {
     let _guard = TestDataDirGuard::new().await;
