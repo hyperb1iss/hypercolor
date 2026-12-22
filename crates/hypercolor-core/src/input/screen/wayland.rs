@@ -761,7 +761,7 @@ impl PipeWireFormatState {
             PipeWireFormatAcknowledgment::Pending
         } else if self.current.matches(negotiated) {
             PipeWireFormatAcknowledgment::Current
-        } else if self.can_begin_adoption()
+        } else if self.pending.is_none()
             && negotiated.framerate.denominator != 0
             && let Ok(extent) = PixelExtent::new(negotiated.width, negotiated.height)
         {
@@ -772,8 +772,9 @@ impl PipeWireFormatState {
             let Ok(offer) = request.offer() else {
                 return PipeWireFormatAcknowledgment::Rejected;
             };
-            // The producer replaced its buffer pool on the live grant. A
-            // shared-memory retry must use the new size even if import fails.
+            // The first buffer pool can differ from the portal's logical
+            // size. Use the physical extent for later offers, including
+            // shared-memory recovery, without reopening the picker.
             self.current = request;
             self.current_offer = offer;
             PipeWireFormatAcknowledgment::Resized
@@ -2874,16 +2875,6 @@ impl StreamEventHandler for WaylandStreamEvents {
                 }
             }
             PipeWireFormatAcknowledgment::Cancelled | PipeWireFormatAcknowledgment::Rejected => {
-                if acknowledgment == PipeWireFormatAcknowledgment::Rejected
-                    && let Some(extent) =
-                        initial_native_extent_correction(&self.format_state, negotiated)
-                {
-                    self.callback.fence_decoding();
-                    return terminate_pipewire_loop(
-                        &self.loop_exit,
-                        PipeWireLoopExit::RequiresNativeExtent(extent),
-                    );
-                }
                 return self.reject_format(
                     control,
                     format!(
@@ -4084,8 +4075,6 @@ fn run_capture_worker(
     };
 
     let mut command_rx = Some(command_rx);
-    let mut native_extent_override: Option<PixelExtent> = None;
-    let mut extent_corrections: u8 = 0;
     loop {
         flags.portal_pending.store(false, Ordering::SeqCst);
         if !wait_for_demand(&flags) {
@@ -4178,7 +4167,6 @@ fn run_capture_worker(
             Arc::clone(&flags.cancel),
             session_generation,
             status_writer.clone(),
-            native_extent_override,
         );
         settings.invalidate_session(session_generation);
         if let Err(error) = runtime.block_on(portal_guard.close()) {
@@ -4191,58 +4179,10 @@ fn run_capture_worker(
         let reason = match loop_outcome {
             Ok(PipeWireLoopExit::Stopped) => return,
             Ok(PipeWireLoopExit::Reselect) => {
-                extent_corrections = 0;
-                native_extent_override = None;
                 info!("Re-opening Wayland screencast source picker");
                 continue;
             }
-            Ok(PipeWireLoopExit::RequiresNativeExtent(extent)) => {
-                if extent_corrections >= 3 {
-                    let parking =
-                        park_unavailable_worker(&flags.demand_state, session_demand_epoch);
-                    warn!(
-                        ?extent,
-                        "Wayland native extent kept changing; parking capture"
-                    );
-                    if let Some(status) = status_writer.as_ref() {
-                        settings.publish_status_for_session(
-                            session_generation,
-                            &flags.cancel,
-                            status,
-                            |status| {
-                                status.unavailable(
-                                    SourceIssue::new(
-                                        "wayland_exact_format_unavailable",
-                                        "PipeWire kept fixating new native extents \
-                                         during initial negotiation"
-                                            .to_owned(),
-                                        true,
-                                    )
-                                    .with_remediation(
-                                        "check for display configuration churn and retry",
-                                    ),
-                                )
-                            },
-                        );
-                    }
-                    debug!(?parking, "Settled unavailable Wayland capture demand");
-                    extent_corrections = 0;
-                    native_extent_override = None;
-                    continue;
-                }
-                extent_corrections += 1;
-                native_extent_override = Some(extent);
-                info!(
-                    ?extent,
-                    attempt = extent_corrections,
-                    "Adopting native extent fixated by PipeWire for the next \
-                     capture session"
-                );
-                continue;
-            }
             Ok(PipeWireLoopExit::Unavailable(reason)) => {
-                extent_corrections = 0;
-                native_extent_override = None;
                 let parking = park_unavailable_worker(&flags.demand_state, session_demand_epoch);
                 warn!(%reason, "Wayland screen capture format is unavailable");
                 if let Some(status) = status_writer.as_ref() {
@@ -4270,12 +4210,6 @@ fn run_capture_worker(
             Ok(PipeWireLoopExit::Terminal(reason)) => reason,
             Err(error) => error.to_string(),
         };
-        // Any outcome other than a correction ends the discovery dance: the
-        // next session lineage re-derives its extent from portal truth so a
-        // stale override cannot burn the correction budget or retry a
-        // topology that no longer exists.
-        extent_corrections = 0;
-        native_extent_override = None;
         warn!(%reason, "Wayland screen capture stream terminated; reconnecting");
         if let Some(status) = status_writer.as_ref() {
             settings.publish_status_for_session(
@@ -4355,29 +4289,6 @@ enum PipeWireLoopExit {
     Reselect,
     Terminal(String),
     Unavailable(String),
-    /// Initial negotiation fixated a different native extent than requested
-    /// (fractionally scaled outputs report logical size through the portal
-    /// while the node streams physical pixels). The worker replans the next
-    /// session iteration around this extent.
-    RequiresNativeExtent(PixelExtent),
-}
-
-/// Detect an initial-negotiation fixation whose only disagreement is extent.
-///
-/// Before the first acknowledgment the worker can restart discovery. Live
-/// resizes keep the portal grant and advance the topology on the first frame.
-fn initial_native_extent_correction(
-    format_state: &Mutex<PipeWireFormatState>,
-    negotiated: NegotiatedVideoFormat,
-) -> Option<PixelExtent> {
-    let state = format_state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.current_acknowledged || state.pending.is_some() || state.restoring.is_some() {
-        return None;
-    }
-    let fixated = PixelExtent::new(negotiated.width, negotiated.height).ok()?;
-    (fixated != state.current.extent).then_some(fixated)
 }
 
 fn unavailable_format_outcome(current_acknowledged: bool, reason: String) -> PipeWireLoopExit {
@@ -4566,45 +4477,23 @@ fn run_pipewire_loop(
     cancel: Arc<AtomicBool>,
     session_generation: u64,
     status_writer: Option<SourceSessionWriter>,
-    native_extent_override: Option<PixelExtent>,
 ) -> anyhow::Result<PipeWireLoopExit> {
     let source =
         WaylandSourceMetadata::from_stream(portal_remote.descriptor(), session_generation)?;
     let exchange = Arc::new(AnalysisExchange::default());
     let callback_metrics = Arc::new(CaptureCallbackMetrics::default());
     let loop_exit = Arc::new(Mutex::new(None::<PipeWireLoopExit>));
-    // A fixated native extent from a prior iteration outranks the portal's
-    // logical size: scaled outputs stream physical pixels.
-    let requested_extent = native_extent_override
-        .or(source.signature.logical_extent)
+    let requested_extent = source
+        .signature
+        .logical_extent
         .unwrap_or_else(default_acquisition_extent);
     let initial_request = PipeWireFormatRequest::new(requested_extent, config);
     let offer = initial_request.offer()?;
-    let callback_capacity = NegotiatedFormat {
-        width: requested_extent.width(),
-        height: requested_extent.height(),
-        format: PackedVideoFormat::Rgba,
-    }
-    .byte_len()
-    .ok_or(CaptureFrameError::StorageSizeOverflow)?;
+    // Admit either CPU planes or GPU textures once the producer has
+    // selected the native dimensions, pixel format and storage.
+    let callback_buffers = DoubleBuffer::try_with_capacity(0)?;
     #[cfg(feature = "screen-gpu-import")]
     let gpu = gpu::Capture::open();
-    // When modifiers are offered, wait for fixation to choose either two
-    // textures or two CPU planes. Never reserve both at native resolution.
-    #[cfg(feature = "screen-gpu-import")]
-    let callback_capacity = if gpu.is_some() { 0 } else { callback_capacity };
-    let callback_buffers = match DoubleBuffer::try_with_capacity_and_admission(
-        callback_capacity,
-        &settings.admission_coordinator,
-    ) {
-        Ok(buffers) => buffers,
-        Err(error) => {
-            return Ok(unavailable_format_outcome(
-                false,
-                format!("capture admission rejected extent {requested_extent:?}: {error}"),
-            ));
-        }
-    };
     let decoding_enabled = Arc::new(AtomicBool::new(false));
     let format_state = Arc::new(Mutex::new(PipeWireFormatState {
         current: initial_request,

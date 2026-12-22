@@ -199,14 +199,11 @@ just cli config set capture.letterbox true --live
 just cli config set capture.letterbox false --live
 ```
 
-- Known gate interaction: with demand active, the transaction requires the
-  replacement source to become usable within 500 ms, but a Wayland replacement
-  only reaches `live` after a portal round trip and first sample. An HTTP 422
-  "did not become usable" with the last-good publication intact is the current
-  expected shape, not a stop condition; record it as evidence for Sibyl task
-  `534c978b-3ef4-4dba-9214-16a3242748c5` (gate redesign) rather than a new
-  failure. A 409 during the window means capture demand flapped mid-prepare;
-  re-run the row.
+- With demand active, a live configuration change prepares a replacement
+  source. Linux allows six seconds for the portal round trip and the first
+  sample. If the replacement times out, verify that the previous stream
+  still publishes and record the portal outcome. If demand changed during
+  preparation, repeat the test with steady demand.
 
 - Disable and re-enable capture live. The old worker must stop, admitted
   resources must retire, and the replacement must not publish under the old
@@ -226,6 +223,9 @@ just cli config set capture.letterbox false --live
 
 ### 4. Resolution and topology
 
+- Start capture on an already rotated or fractionally scaled display. Confirm
+  that the first frame has the expected orientation and the portal opened
+  only one session, even when the buffer and logical sizes differ.
 - Exercise every available native mode, prioritizing 1080p, 1440p, 4K,
   ultrawide, high-refresh, and mixed-DPI multi-monitor layouts.
 - Exercise 8K and 16K through real or virtual outputs when available. Admission

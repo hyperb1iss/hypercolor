@@ -13,11 +13,10 @@ use super::{
     UnavailablePark, VersionedCaptureSettings, WaylandAnalysisState, WaylandCaptureActivity,
     WaylandCaptureUserData, WaylandCaptureWorker, WaylandExactPublicationShared,
     WaylandScreenCaptureInput, WaylandSourceMetadata, WaylandTopologySignature,
-    commit_if_authorized, convert_packed_to_rgba, decode_chunk, initial_native_extent_correction,
-    initial_worker_demand, park_unavailable_worker, prepare_wayland_exact_runtime,
-    publish_unexpected_exit_status, request_active_worker_demand, set_worker_demand,
-    settle_pipewire_restoration, unavailable_format_outcome, wait_for_adoption_result,
-    worker_demand_epoch, worker_demanded,
+    commit_if_authorized, convert_packed_to_rgba, decode_chunk, initial_worker_demand,
+    park_unavailable_worker, prepare_wayland_exact_runtime, publish_unexpected_exit_status,
+    request_active_worker_demand, set_worker_demand, settle_pipewire_restoration,
+    unavailable_format_outcome, wait_for_adoption_result, worker_demand_epoch, worker_demanded,
 };
 use crate::input::screen::adapter::{CaptureSessionAuthority, reap_capture_exact_runtimes};
 use crate::input::screen::{
@@ -1656,6 +1655,33 @@ fn negotiated_format_change_rebuilds_callback_planes_outside_decode() {
 }
 
 #[test]
+fn first_native_format_adopts_physical_pixels_on_the_selected_stream() {
+    for (logical, native) in [((2560, 1440), (3840, 2160)), ((720, 1280), (1280, 720))] {
+        let current = format_request(logical.0, logical.1, 60);
+        let mut state = PipeWireFormatState {
+            current,
+            current_offer: format_offer(current),
+            current_acknowledged: false,
+            pending: None,
+            restoring: None,
+        };
+        let actual = negotiated_format(native.0, native.1, 0);
+        assert_eq!(
+            state.acknowledge(actual),
+            PipeWireFormatAcknowledgment::Resized
+        );
+        let expected = format_request(native.0, native.1, 60);
+        assert_eq!(state.current, expected);
+        assert_eq!(state.current_offer, format_offer(expected));
+        assert!(!state.can_begin_adoption(), "storage is not ready yet");
+        assert_eq!(
+            state.acknowledge(actual),
+            PipeWireFormatAcknowledgment::Current
+        );
+    }
+}
+
+#[test]
 fn initial_format_rejection_becomes_typed_unavailable() {
     let mut state = PipeWireFormatState {
         current: format_request(640, 480, 30),
@@ -1665,10 +1691,15 @@ fn initial_format_rejection_becomes_typed_unavailable() {
         restoring: None,
     };
 
-    assert_eq!(
-        state.acknowledge(negotiated_format(1280, 720, 30)),
-        PipeWireFormatAcknowledgment::Rejected
-    );
+    let mut invalid = negotiated_format(1280, 720, 30);
+    invalid.framerate.denominator = 0;
+    for format in [invalid, negotiated_format(0, 720, 30)] {
+        assert_eq!(
+            state.acknowledge(format),
+            PipeWireFormatAcknowledgment::Rejected
+        );
+        assert_eq!(state.current, format_request(640, 480, 30));
+    }
     assert!(!state.can_begin_adoption());
     assert!(matches!(
         unavailable_format_outcome(false, "rejected fixture".to_owned()),
@@ -2079,47 +2110,6 @@ fn commit_winner_completes_install_before_signalling_success() {
 
     assert!(authority.committed());
     assert_eq!(mutations.load(Ordering::Acquire), 0b1_1111);
-}
-
-#[test]
-fn initial_extent_correction_only_fires_before_first_acknowledgment() {
-    let make_state = |acknowledged: bool| {
-        std::sync::Mutex::new(PipeWireFormatState {
-            current: format_request(2560, 1440, 30),
-            current_offer: format_offer(format_request(2560, 1440, 30)),
-            current_acknowledged: acknowledged,
-            pending: None,
-            restoring: None,
-        })
-    };
-
-    let corrected =
-        initial_native_extent_correction(&make_state(false), negotiated_format(3840, 2160, 0))
-            .expect("scaled-output fixation corrects the acquisition extent");
-    assert_eq!((corrected.width(), corrected.height()), (3840, 2160));
-
-    assert!(
-        initial_native_extent_correction(&make_state(false), negotiated_format(2560, 1440, 0))
-            .is_none(),
-        "matching extent needs no correction"
-    );
-    assert!(
-        initial_native_extent_correction(&make_state(true), negotiated_format(3840, 2160, 0))
-            .is_none(),
-        "live resizes stay on the current portal grant"
-    );
-
-    let pending_state = make_state(false);
-    pending_state
-        .lock()
-        .expect("fresh mutex")
-        .pending
-        .replace(pending_adoption(7, format_request(1920, 1080, 30)));
-    assert!(
-        initial_native_extent_correction(&pending_state, negotiated_format(3840, 2160, 0))
-            .is_none(),
-        "in-flight adoption keeps the transactional path"
-    );
 }
 
 #[test]
