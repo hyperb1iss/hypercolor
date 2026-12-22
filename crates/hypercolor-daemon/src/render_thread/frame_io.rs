@@ -11,7 +11,7 @@ use hypercolor_types::scene::{SceneId, ZoneId};
 use crate::performance::FullFrameCopyMetrics;
 use crate::preview_runtime::ZonePreviewSelection;
 
-use super::pipeline_runtime::PublicationCadenceState;
+use super::pipeline_runtime::{PreviewLaneDemand, PublicationCadenceState};
 use super::producer_queue::ProducerFrame;
 use super::render_zones::DisplayZoneCanvasFrame;
 use super::{RenderThreadState, micros_u32, u64_to_u32, usize_to_u32};
@@ -273,11 +273,11 @@ pub(crate) fn publish_frame_updates(
                 should_publish_canvas_frame(&current, &CanvasFrame::empty())
             };
             changed
-                && publication_cadence.canvas_preview_due(
-                    canvas_receivers,
-                    tracked_canvas_receivers,
-                    state.preview_runtime.tracked_canvas_demand().max_fps,
-                )
+                && publication_cadence.canvas_preview_publishes(PreviewLaneDemand {
+                    total_receivers: canvas_receivers,
+                    tracked_receivers: tracked_canvas_receivers,
+                    max_fps: state.preview_runtime.tracked_canvas_demand().max_fps,
+                })
         };
         if publish_canvas {
             let canvas_frame = if let Some(surface) = surfaces
@@ -300,11 +300,18 @@ pub(crate) fn publish_frame_updates(
             } else {
                 CanvasFrame::empty()
             };
-            publication_cadence.record_canvas_publication(
+            // A preview that landed late was counted when it was composed.
+            if publication_cadence.canvas_preview_due(
                 canvas_receivers,
                 tracked_canvas_receivers,
                 state.preview_runtime.tracked_canvas_demand().max_fps,
-            );
+            ) {
+                publication_cadence.record_canvas_publication(
+                    canvas_receivers,
+                    tracked_canvas_receivers,
+                    state.preview_runtime.tracked_canvas_demand().max_fps,
+                );
+            }
             state.event_bus.canvas_lane().send_replace(
                 canvas_frame
                     .with_canvas_extent(state.canvas_dims.width(), state.canvas_dims.height()),
@@ -325,11 +332,11 @@ pub(crate) fn publish_frame_updates(
                 should_publish_canvas_frame(&current, &CanvasFrame::empty())
             };
             changed
-                && publication_cadence.screen_canvas_preview_due(
-                    screen_canvas_receivers,
-                    tracked_screen_canvas_receivers,
-                    demand.max_fps,
-                )
+                && publication_cadence.screen_canvas_preview_publishes(PreviewLaneDemand {
+                    total_receivers: screen_canvas_receivers,
+                    tracked_receivers: tracked_screen_canvas_receivers,
+                    max_fps: demand.max_fps,
+                })
         };
         if publish_screen {
             let screen_frame = if let Some(surface) = screen_preview_surface {
@@ -337,11 +344,18 @@ pub(crate) fn publish_frame_updates(
             } else {
                 CanvasFrame::empty()
             };
-            publication_cadence.record_screen_canvas_publication(
+            // A preview that landed late was counted when it was composed.
+            if publication_cadence.screen_canvas_preview_due(
                 screen_canvas_receivers,
                 tracked_screen_canvas_receivers,
                 demand.max_fps,
-            );
+            ) {
+                publication_cadence.record_screen_canvas_publication(
+                    screen_canvas_receivers,
+                    tracked_screen_canvas_receivers,
+                    demand.max_fps,
+                );
+            }
             state
                 .event_bus
                 .screen_canvas_lane()

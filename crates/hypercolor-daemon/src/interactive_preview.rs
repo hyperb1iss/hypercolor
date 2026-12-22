@@ -1756,7 +1756,7 @@ fn preview_surface(
         ProducerFrame::Canvas(_)
         | ProducerFrame::Surface(_)
         | ProducerFrame::ScreenPublication(_) => sparkleflinger
-            .preview_only_frame(frame, Some(request))
+            .preview_only_frame(frame, Some(request), false)
             .preview_surface
             .map(Some)
             .ok_or_else(|| UNMATERIALIZED_PREVIEW.to_owned()),

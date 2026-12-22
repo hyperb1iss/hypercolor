@@ -7,11 +7,11 @@
 
 use std::time::{Duration, Instant};
 
-use hypercolor_core::bus::HypercolorBus;
+use hypercolor_core::bus::{CanvasFrame, HypercolorBus};
 use hypercolor_core::device::mock::{MockDeviceBackend, MockDeviceConfig};
 use hypercolor_core::device::{BackendManager, DeviceRegistry, SegmentRange};
 use hypercolor_core::engine::{FpsTier, RenderLoop};
-use hypercolor_core::input::InputManager;
+use hypercolor_core::input::{InputManager, SourceKind};
 use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_driver_api::DeviceBackend;
 use hypercolor_types::config::RenderAccelerationMode;
@@ -19,6 +19,7 @@ use hypercolor_types::device::DeviceId;
 use hypercolor_types::event::FrameData;
 use hypercolor_types::layer::LayerScope;
 use hypercolor_types::scene::{Scene, TransitionSpec, UnassignedBehavior};
+use hypercolor_types::session::OffOutputBehavior;
 use tokio::sync::{Mutex, watch};
 
 use super::*;
@@ -28,14 +29,17 @@ use crate::domain::spatial::SpatialService;
 use crate::output_power::OutputPowerState;
 use crate::performance::PerformanceTracker;
 use crate::preview_runtime::{
-    PreviewPixelFormat, PreviewRuntime, PreviewStreamDemand, ZonePreviewSelection,
+    PreviewFrameReceiver, PreviewPixelFormat, PreviewRuntime, PreviewStreamDemand,
+    ZonePreviewSelection,
 };
 use crate::render_thread::failure_log::CapturedLogs;
 use crate::render_thread::frame_executor::execute_frame;
 use crate::render_thread::frame_policy::SkipDecision;
 use crate::render_thread::pipeline_runtime::PipelineRuntime;
 use crate::render_thread::sparkleflinger::MediaTextureSourceKey;
-use crate::render_thread::{CanvasDims, RenderThreadState};
+use crate::render_thread::{
+    CanvasDims, InputPublicationConsumer, InputPublicationDemand, RenderThreadState,
+};
 
 mod scoped_transitions;
 
@@ -379,34 +383,24 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
     );
     assert_eq!(pixel(2, 2), [0, 0, 0], "no output sits in the corner");
 
-    // At 60 fps a 15 fps preview is due four frames after publication.
-    // A nonblocking GPU readback can leave it due for another frame.
-    let mut frames_since_publish = 0;
-    let mut publications = 0;
-    for _ in 0..MAX_WAIT_FRAMES {
+    // At the canvas preview's own cadence, a frame projects the scene only
+    // when its preview is due: one pass per output over the one-texel black
+    // ground the scene starts from, stretched to the canvas.
+    let mut due_frames = 0;
+    for _ in 0..12 {
         let _ = pipeline.take_compose_dispatches();
         watched.push(pipeline.frame().await.zones);
-        frames_since_publish += 1;
-        let due = frames_since_publish >= 4;
-        assert_eq!(
-            pipeline.take_compose_dispatches(),
-            if due { 3 } else { 0 },
-            "project both outputs over the ground only when due (frame {frames_since_publish})"
+        let passes = pipeline.take_compose_dispatches();
+        assert!(
+            passes == 0 || passes == 3,
+            "a frame projects both outputs over the ground or nothing, not {passes}"
         );
-        if canvas
-            .has_changed()
-            .expect("the canvas lane should stay open")
-        {
-            assert!(due, "a preview arrived before its fourth frame");
-            drop(canvas.borrow_and_update());
-            frames_since_publish = 0;
-            publications += 1;
-            if publications == 3 {
-                break;
-            }
-        }
+        due_frames += usize::from(passes == 3);
     }
-    assert_eq!(publications, 3, "the canvas preview must keep publishing");
+    assert_eq!(
+        due_frames, 3,
+        "a 15 fps preview is due every fourth frame of a 60 fps loop"
+    );
     drop(canvas);
 
     // A scene canvas receiver reads every frame.
@@ -426,6 +420,362 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
             "the LEDs should be the same bytes with and without a preview"
         );
     }
+}
+
+/// A pipeline on a stepped 60 fps clock showing two overlapping zones, blue
+/// at the canvas center, whose preview readbacks land exactly `late_frames`
+/// frames after the one that composed them, on a GPU of any speed. A frame
+/// resolves a readback twice.
+async fn late_preview_pipeline(late_frames: u32) -> Option<SteppedPipeline> {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut scene = make_scene("Overlapping Zones");
+    scene.transition.duration_ms = 0;
+    scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    let mut pipeline = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await?;
+    pipeline.runtime.frame_loop.clock.step_for_test = Some(Duration::from_micros(16_667));
+    pipeline
+        .runtime
+        .render
+        .sparkleflinger
+        .withhold_preview_map_polls_for_test(late_frames * 2);
+    Some(pipeline)
+}
+
+fn preview_demand(fps: u32, width: u32, height: u32) -> PreviewStreamDemand {
+    PreviewStreamDemand {
+        fps,
+        width,
+        height,
+        ..PreviewStreamDemand::default()
+    }
+}
+
+/// Step until `lane` publishes, so a case starts from a running cadence.
+async fn first_preview(pipeline: &mut SteppedPipeline, lane: &mut PreviewFrameReceiver) {
+    for _ in 0..MAX_WAIT_FRAMES {
+        let _ = pipeline.frame().await;
+        if lane.has_changed().expect("the preview lane stays open") {
+            drop(lane.borrow_and_update());
+            return;
+        }
+    }
+    panic!("the preview never published");
+}
+
+/// Step until a frame composes the scene for a preview whose readback is
+/// still in flight when the frame ends.
+async fn frame_with_preview_in_flight(pipeline: &mut SteppedPipeline) {
+    for _ in 0..MAX_WAIT_FRAMES {
+        let _ = pipeline.take_compose_dispatches();
+        let _ = pipeline.frame().await;
+        if pipeline.take_compose_dispatches() > 0 {
+            assert!(
+                pipeline
+                    .runtime
+                    .render
+                    .sparkleflinger
+                    .scene_previews_in_flight()
+                    .canvas,
+                "the composed preview should still be read back"
+            );
+            return;
+        }
+    }
+    panic!("no frame composed the scene for its preview");
+}
+
+/// The canvas center a preview shows, black for an empty frame.
+fn preview_center(frame: &CanvasFrame) -> [u8; 3] {
+    let index = usize::try_from((frame.height / 2 * frame.width + frame.width / 2) * 4)
+        .expect("pixel index fits usize");
+    frame
+        .rgba_bytes()
+        .get(index..index + 3)
+        .map_or([0, 0, 0], |rgb| [rgb[0], rgb[1], rgb[2]])
+}
+
+/// A GPU that finishes a preview readback one or more frames late delays
+/// that picture and nothing else: the scene is still composed on every
+/// fourth frame of a 60 fps loop for a 15 fps preview, and each picture
+/// composed is one published.
+#[tokio::test]
+async fn a_late_preview_readback_keeps_the_preview_cadence() {
+    for late_frames in 1..=3 {
+        let Some(mut pipeline) = late_preview_pipeline(late_frames).await else {
+            return;
+        };
+        let mut canvas = pipeline.state.preview_runtime.canvas_receiver();
+        drop(canvas.borrow_and_update());
+        first_preview(&mut pipeline, &mut canvas).await;
+
+        let mut composed = String::new();
+        let mut published = String::new();
+        for _ in 0..24 {
+            let _ = pipeline.take_compose_dispatches();
+            let _ = pipeline.frame().await;
+            composed.push(if pipeline.take_compose_dispatches() > 0 {
+                '#'
+            } else {
+                '.'
+            });
+            let landed = canvas.has_changed().expect("the canvas lane stays open");
+            published.push(if landed { '#' } else { '.' });
+            drop(canvas.borrow_and_update());
+        }
+        for (what, frames) in [("composed", &composed), ("published", &published)] {
+            let at: Vec<usize> = frames.match_indices('#').map(|(frame, _)| frame).collect();
+            assert!(
+                at.len() == 6 && at.windows(2).all(|pair| pair[1] - pair[0] == 4),
+                "a preview read back {late_frames} frames late should be {what} on every \
+                 fourth frame: composed {composed}, published {published}"
+            );
+        }
+    }
+}
+
+/// The `canvas` and scene canvas previews share one readback. While a scene
+/// canvas receiver keeps one in flight on every frame, the `canvas` preview
+/// still publishes only the pictures made for it, at its own rate, whether
+/// both ask for one size or the scene canvas asks for a smaller one that
+/// would drop the readback the `canvas` preview waits for.
+#[tokio::test]
+async fn late_readbacks_shared_with_the_scene_canvas_keep_each_preview_at_its_rate() {
+    for (canvas_fps, scene_size) in [(15, (0, 0)), (15, (160, 100)), (30, (160, 100))] {
+        let Some(mut pipeline) = late_preview_pipeline(1).await else {
+            return;
+        };
+        let mut scene_canvas = pipeline.state.preview_runtime.scene_canvas_receiver();
+        scene_canvas.update_demand(preview_demand(60, scene_size.0, scene_size.1));
+        let mut canvas = pipeline.state.preview_runtime.canvas_receiver();
+        canvas.update_demand(preview_demand(canvas_fps, 0, 0));
+        drop(canvas.borrow_and_update());
+        first_preview(&mut pipeline, &mut canvas).await;
+        // The first readback finds the queue empty. Later ones wait behind
+        // the scene canvas's, by the same number of frames each time.
+        for _ in 0..8 {
+            let _ = pipeline.frame().await;
+        }
+        drop(canvas.borrow_and_update());
+        drop(scene_canvas.borrow_and_update());
+
+        let mut published = String::new();
+        let mut scene_frames = 0;
+        for _ in 0..24 {
+            let _ = pipeline.frame().await;
+            let landed = canvas.has_changed().expect("the canvas lane stays open");
+            published.push(if landed { '#' } else { '.' });
+            drop(canvas.borrow_and_update());
+            scene_frames += u32::from(
+                scene_canvas
+                    .has_changed()
+                    .expect("the scene canvas lane stays open"),
+            );
+            drop(scene_canvas.borrow_and_update());
+        }
+        let at: Vec<usize> = published
+            .match_indices('#')
+            .map(|(frame, _)| frame)
+            .collect();
+        let stride = usize::try_from(60 / canvas_fps).expect("a stride fits usize");
+        assert!(
+            at.len() == 24 / stride && at.windows(2).all(|pair| pair[1] - pair[0] == stride),
+            "a {canvas_fps} fps canvas preview beside a {scene_size:?} scene canvas: {published}"
+        );
+        assert_eq!(
+            scene_frames, 12,
+            "one readback at a time, each a frame late, brings the {scene_size:?} scene canvas \
+             a picture every other frame beside a {canvas_fps} fps canvas: {published}"
+        );
+    }
+}
+
+/// A preview readback the GPU drops is not waited for: the preview is due
+/// again on the next frame rather than a whole cadence later.
+#[tokio::test]
+async fn a_lost_preview_readback_makes_the_preview_due_again() {
+    let Some(mut pipeline) = late_preview_pipeline(2).await else {
+        return;
+    };
+    let _canvas = pipeline.state.preview_runtime.canvas_receiver();
+    frame_with_preview_in_flight(&mut pipeline).await;
+    pipeline
+        .runtime
+        .render
+        .sparkleflinger
+        .discard_scene_preview();
+
+    let mut composed = String::new();
+    for _ in 0..3 {
+        let _ = pipeline.frame().await;
+        composed.push(if pipeline.take_compose_dispatches() > 0 {
+            '#'
+        } else {
+            '.'
+        });
+    }
+    assert_eq!(
+        composed, ".#.",
+        "the frame that finds its preview gone makes the next one due"
+    );
+}
+
+/// A picture still being read back when its scene goes dark never reaches
+/// the preview. The next frame shows black instead, a picture a viewer can
+/// draw rather than an empty frame it skips, at any preview size, and even
+/// when the loop goes on rendering for an audio reader and so never enters
+/// idle on a frame of its own.
+#[tokio::test]
+async fn a_scene_that_goes_dark_leaves_no_late_picture_on_its_preview() {
+    for (audio_reader, size) in [(false, 0), (false, 160), (true, 0), (true, 160)] {
+        let case = format!("audio reader: {audio_reader}, preview width: {size}");
+        let Some(mut pipeline) = late_preview_pipeline(1).await else {
+            return;
+        };
+        let mut canvas = pipeline.state.preview_runtime.canvas_receiver();
+        canvas.update_demand(preview_demand(15, size, size));
+        drop(canvas.borrow_and_update());
+        first_preview(&mut pipeline, &mut canvas).await;
+        let audio = audio_reader.then(|| {
+            pipeline.runtime.frame_loop.input_demands.register(
+                InputPublicationConsumer::PassiveStream,
+                InputPublicationDemand::default().with_source(SourceKind::Audio, 60),
+            )
+        });
+        frame_with_preview_in_flight(&mut pipeline).await;
+        drop(canvas.borrow_and_update());
+
+        let mut dark = pipeline
+            .scenes
+            .values()
+            .next()
+            .expect("the pipeline shows one scene")
+            .clone();
+        for zone in &mut dark.zones {
+            zone.enabled = false;
+        }
+        pipeline.update_scene(dark).await;
+        let shows_black = |canvas: &mut PreviewFrameReceiver| {
+            let frame = canvas.borrow_and_update();
+            assert!(frame.width > 0, "the dark preview is a picture ({case})");
+            assert_eq!(preview_center(&frame), [0, 0, 0], "{case}");
+        };
+        for _ in 0..3 {
+            let _ = pipeline.frame().await;
+            shows_black(&mut canvas);
+        }
+        drop(audio);
+        for _ in 0..6 {
+            let _ = pipeline.frame().await;
+            shows_black(&mut canvas);
+        }
+    }
+}
+
+/// A fade to a scene that renders nothing shows on the preview while it
+/// runs, however late its readbacks land, and ends on black.
+#[tokio::test]
+async fn late_previews_show_a_fade_to_a_dark_scene() {
+    for late_frames in 1..=3 {
+        let Some(mut pipeline) = late_preview_pipeline(late_frames).await else {
+            return;
+        };
+        let mut canvas = pipeline.state.preview_runtime.canvas_receiver();
+        drop(canvas.borrow_and_update());
+        first_preview(&mut pipeline, &mut canvas).await;
+
+        let mut dark = pipeline
+            .scenes
+            .values()
+            .next()
+            .expect("the pipeline shows one scene")
+            .clone();
+        dark.id = SceneId::new();
+        dark.transition.duration_ms = 500;
+        for zone in &mut dark.zones {
+            zone.enabled = false;
+        }
+        let dark_id = dark.id;
+        pipeline.scenes.insert(dark_id, dark);
+        pipeline.activate(dark_id).await;
+
+        let mut blues = Vec::new();
+        for _ in 0..48 {
+            let _ = pipeline.frame().await;
+            if canvas.has_changed().expect("the canvas lane stays open") {
+                blues.push(preview_center(&canvas.borrow_and_update())[2]);
+            }
+        }
+        let partway = blues.iter().filter(|blue| (1..255).contains(*blue)).count();
+        assert!(
+            partway >= 4,
+            "a preview read back {late_frames} frames late should show the fade: {blues:?}"
+        );
+        assert!(
+            blues.windows(2).all(|pair| pair[0] >= pair[1]),
+            "the fade never goes back: {blues:?}"
+        );
+        assert_eq!(blues.last(), Some(&0), "the fade ends on black: {blues:?}");
+    }
+}
+
+/// A picture still being read back when output sleeps is not shown after
+/// it: the held color stays until the scene that wakes is composed.
+#[tokio::test]
+async fn a_sleep_drops_the_preview_in_flight() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let Some(mut pipeline) = late_preview_pipeline(1).await else {
+        return;
+    };
+    let mut canvas = pipeline.state.preview_runtime.canvas_receiver();
+    drop(canvas.borrow_and_update());
+    first_preview(&mut pipeline, &mut canvas).await;
+    frame_with_preview_in_flight(&mut pipeline).await;
+
+    pipeline.state.power_state = watch::channel(OutputPowerState {
+        session_sleeping: true,
+        off_output_behavior: OffOutputBehavior::Static,
+        off_output_color: [40, 40, 40],
+        ..OutputPowerState::default()
+    })
+    .1;
+    let _ = pipeline.frame().await;
+    assert_eq!(preview_center(&canvas.borrow_and_update()), [40, 40, 40]);
+
+    let mut woken = pipeline
+        .scenes
+        .values()
+        .next()
+        .expect("the pipeline shows one scene")
+        .clone();
+    let green = overlapping_zones(solid_id, [255, 0, 0], [0, 255, 0]);
+    for (zone, mut replacement) in woken.zones.iter_mut().zip(green) {
+        replacement.id = zone.id;
+        *zone = replacement;
+    }
+    pipeline.update_scene(woken).await;
+    pipeline.state.power_state = watch::channel(OutputPowerState::default()).1;
+    let mut shown = Vec::new();
+    for _ in 0..12 {
+        let _ = pipeline.frame().await;
+        let center = preview_center(&canvas.borrow_and_update());
+        if shown.last() != Some(&center) {
+            shown.push(center);
+        }
+    }
+    assert_eq!(
+        shown,
+        [[40, 40, 40], [0, 255, 0]],
+        "the preview should go from the held color to the woken scene"
+    );
 }
 
 /// A scoped zone's preview subscribed below the render rate keeps its GPU

@@ -5,8 +5,12 @@ use anyhow::{Context, Result};
 use hypercolor_types::canvas::PublishedSurface;
 
 use super::super::GpuSparkleFlinger;
+use super::super::readback::CachedReadbackKey;
+use super::super::submission::FrameInFlight;
 use super::{PendingPreviewMap, PendingPreviewReadback};
-use crate::render_thread::sparkleflinger::{CompositionPlan, PreviewSurfaceRequest};
+use crate::render_thread::sparkleflinger::{
+    CompositionPlan, PreviewSurfaceRequest, ScenePreviewLanes,
+};
 
 impl GpuSparkleFlinger {
     pub(crate) fn resolve_preview_surface(&mut self) -> Result<Option<PublishedSurface>> {
@@ -124,6 +128,45 @@ impl GpuSparkleFlinger {
 
     pub(crate) fn discard_preview_work(&mut self) {
         self.discard_superseded_preview_work();
+        self.superseded_preview_lanes = ScenePreviewLanes::default();
+        self.landed_scene_previews = ScenePreviewLanes::default();
+    }
+
+    pub(crate) fn assign_scene_preview(&mut self, lanes: ScenePreviewLanes) -> bool {
+        let staged = self
+            .frame_in_flight
+            .as_mut()
+            .and_then(FrameInFlight::preview_readback_mut);
+        let mapping = self
+            .pending_preview_map
+            .as_mut()
+            .map(|pending| &mut pending.readback);
+        let Some(PendingPreviewReadback::PreviewBuffer {
+            lanes: assigned, ..
+        }) = staged.or(mapping)
+        else {
+            return false;
+        };
+        *assigned = assigned.union(lanes);
+        true
+    }
+
+    pub(crate) fn scene_previews_in_flight(&self) -> ScenePreviewLanes {
+        let staged = self
+            .pending_preview_readback()
+            .map_or_else(ScenePreviewLanes::default, PendingPreviewReadback::lanes);
+        let mapping = self
+            .pending_preview_map
+            .as_ref()
+            .map_or_else(ScenePreviewLanes::default, |pending| {
+                pending.readback.lanes()
+            });
+        staged.union(mapping)
+    }
+
+    pub(crate) fn take_landed_scene_previews(&mut self) -> ScenePreviewLanes {
+        self.superseded_preview_lanes = ScenePreviewLanes::default();
+        std::mem::take(&mut self.landed_scene_previews)
     }
 
     fn preview_submission_ready(
@@ -148,6 +191,14 @@ impl GpuSparkleFlinger {
     #[cfg(test)]
     pub(in crate::render_thread::sparkleflinger) fn defer_next_preview_map_resolve(&mut self) {
         self.defer_preview_map_resolve_once = true;
+    }
+
+    #[cfg(test)]
+    pub(in crate::render_thread::sparkleflinger) fn withhold_preview_map_polls(
+        &mut self,
+        polls: u32,
+    ) {
+        self.withheld_preview_map_polls = (polls, polls);
     }
 
     #[cfg(test)]
@@ -192,6 +243,10 @@ impl GpuSparkleFlinger {
             used_bytes,
             receiver,
         });
+        #[cfg(test)]
+        {
+            self.withheld_preview_map_polls.1 = self.withheld_preview_map_polls.0;
+        }
         Ok(())
     }
 
@@ -200,11 +255,19 @@ impl GpuSparkleFlinger {
             return Ok(None);
         };
 
+        #[cfg(not(test))]
+        let timeout = Some(Duration::ZERO);
+        // A withheld map lands on the poll after its last withheld one, however
+        // slow the GPU is, so a test's readbacks are late by an exact count.
+        #[cfg(test)]
+        let timeout = (self.withheld_preview_map_polls.0 == 0
+            || self.withheld_preview_map_polls.1 > 0)
+            .then_some(Duration::ZERO);
         let poll_result =
             if let Some(submission_index) = pending_preview_map.submission_index.clone() {
                 self.device.poll(wgpu::PollType::Wait {
                     submission_index: Some(submission_index),
-                    timeout: Some(Duration::ZERO),
+                    timeout,
                 })
             } else {
                 self.device.poll(wgpu::PollType::Poll)
@@ -216,6 +279,11 @@ impl GpuSparkleFlinger {
 
         #[cfg(test)]
         if std::mem::take(&mut self.defer_preview_map_resolve_once) {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        if let Some(remaining) = self.withheld_preview_map_polls.1.checked_sub(1) {
+            self.withheld_preview_map_polls.1 = remaining;
             return Ok(None);
         }
 
@@ -236,25 +304,31 @@ impl GpuSparkleFlinger {
             .pending_preview_map
             .take()
             .expect("GPU preview map should remain pending until completion");
-        self.finish_mapped_preview_surface(
+        let lanes = pending_preview_map.readback.lanes();
+        let surface = self.finish_mapped_preview_surface(
             pending_preview_map.readback,
             pending_preview_map.used_bytes,
-        )
-        .map(Some)
+        )?;
+        self.landed_scene_previews = self.landed_scene_previews.union(lanes);
+        Ok(Some(surface))
     }
 
+    /// Whether a preview of `composition` at `request`'s size is ready or on
+    /// its way. A readback kept while later compositions ran shows an older
+    /// one.
     pub(in crate::render_thread::sparkleflinger::gpu) fn has_pending_or_ready_preview_for(
         &self,
+        composition: &CachedReadbackKey,
         request: PreviewSurfaceRequest,
     ) -> bool {
         self.ready_preview_surface.as_ref().is_some_and(|surface| {
             surface.width() == request.width && surface.height() == request.height
         }) || self
             .pending_preview_readback()
-            .is_some_and(|pending| pending.matches_request(request))
+            .is_some_and(|pending| pending.shows(composition, request))
             || self
                 .pending_preview_map
                 .as_ref()
-                .is_some_and(|pending| pending.readback.matches_request(request))
+                .is_some_and(|pending| pending.readback.shows(composition, request))
     }
 }

@@ -164,7 +164,7 @@ impl GpuSparkleFlinger {
             }
             if !requires_cpu_sampling_canvas
                 && let Some(request) = preview_surface_request
-                && self.has_pending_or_ready_preview_for(request)
+                && self.has_pending_or_ready_preview_for(key, request)
             {
                 return Ok(gpu_composed_without_surfaces());
             }
