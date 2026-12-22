@@ -153,4 +153,26 @@ test.describe("live preview keeps the source's aspect", () => {
     await setResolution(api, 640, 630);
     await expectTrueAspect(page, 640, 630);
   });
+
+  test("the screen crop control has the same height as its preview", async ({ page }) => {
+    const effects = await readEnvelope(await api.get("/api/v1/effects"));
+    const screen = effects.items.find((item) => item.name === "Screen Cast");
+    expect(screen).toBeDefined();
+    await readEnvelope(await api.post(`/api/v1/effects/${screen.id}/apply`));
+    await page.setViewportSize(VIEWPORTS.desktop);
+    await page.goto(`${getStack().appOrigin}/studio`, { waitUntil: "networkidle" });
+    const layers = page.getByRole("button", { name: "Screen Cast Layers" });
+    await expect(layers).toBeVisible();
+    if (await layers.getAttribute("aria-expanded") === "false") {
+      await layers.click();
+    }
+    const picker = page.getByRole("group", { name: "Viewport preview" });
+    await expect(picker.locator("canvas")).toBeVisible();
+    const [area, canvas] = await picker.evaluate((element) => [
+      element.clientHeight,
+      element.querySelector("canvas").clientHeight,
+    ]);
+    expect(area).toBeGreaterThan(0);
+    expect(area).toBe(canvas);
+  });
 });

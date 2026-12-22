@@ -886,6 +886,7 @@ impl WsManager {
             preview_hold_timeout.set_value(Some(timeout));
         });
 
+        let screen_canvas_size = crate::render_canvas::use_render_canvas_size();
         Effect::new(move |_| {
             if !frame_topics || connection_state.get() != ConnectionState::Connected {
                 return;
@@ -912,6 +913,7 @@ impl WsManager {
                     ws.as_ref(),
                     requested_screen_preview,
                     engine_target,
+                    screen_canvas_size.get().0,
                 );
             }
         });

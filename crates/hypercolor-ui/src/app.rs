@@ -547,8 +547,6 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
     ));
     provide_context(crate::extensions::UiChromeFlags::default());
 
-    // Global WebSocket connection
-    let ws = WsManager::new();
     let (config, set_config) = signal(None::<hypercolor_types::config::HypercolorConfig>);
     let (api_key_required, set_api_key_required) = signal(false);
     let (preview_presenter, set_preview_presenter) = signal(PreviewPresenterTelemetry::default());
@@ -587,6 +585,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
         refresh: refresh_config,
         audio_enabled,
     });
+    let ws = WsManager::new();
     // A one-shot fetch at wasm init loses the race when the daemon is
     // still binding (app boot) or mid-restart, and nothing would retry.
     // Keying the fetch to the socket generation refires it on every
