@@ -10,9 +10,9 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use super::channels::{Channel, component_name};
+use super::wiring::{Unwired, Wired, rebind, rewire};
 use super::{
-    WIRING_DEADLINE, WIRING_WRITES, rebind, sync_channel_name_to_active_layout,
-    sync_wiring_to_layout,
+    WIRING_DEADLINE, WIRING_WRITES, sync_channel_name_to_active_layout, sync_wiring_to_layout,
 };
 use crate::api::client::answered_within;
 use crate::api::{self, ApiResult};
@@ -92,15 +92,13 @@ fn custom_template(row: &DraftRow, index: usize) -> Option<ComponentTemplate> {
     })
 }
 
-/// Write one channel's components, leaving every other channel as it is.
-/// The device takes its whole list at once, so the caller holds
-/// [`WIRING_WRITES`] from the read to the write.
-async fn save_channel(
-    device_id: &str,
+/// One channel's rows as the device takes them, chained from its first
+/// light. A strip or matrix described by hand becomes a template first.
+async fn place_rows(
     slot_id: &str,
     rows: &[DraftRow],
     templates: &[api::TemplateSummary],
-) -> ApiResult<api::DeviceComponentsUpdateResponse> {
+) -> ApiResult<Vec<api::ComponentBinding>> {
     let mut placed = Vec::with_capacity(rows.len());
     let mut led_offset = 0_u32;
     for (index, row) in rows.iter().enumerate() {
@@ -122,21 +120,24 @@ async fn save_channel(
         });
         led_offset = led_offset.saturating_add(row.led_count(templates).unwrap_or(0));
     }
-    let current = api::fetch_device_attachments(device_id).await?;
-    let mut bindings = current
-        .bindings
-        .iter()
-        .filter(|binding| binding.slot_id != slot_id)
-        .map(rebind)
-        .collect::<Vec<_>>();
-    bindings.append(&mut placed);
-    api::update_device_attachments(
-        device_id,
-        &api::UpdateAttachmentsRequest {
-            bindings,
-            validate_only: false,
-        },
-    )
+    Ok(placed)
+}
+
+/// Write one channel's rows, leaving every other channel as it is.
+async fn save_channel(
+    device_id: &str,
+    slot_id: &str,
+    placed: Vec<api::ComponentBinding>,
+) -> Result<Wired, Unwired> {
+    rewire(device_id, |current| {
+        current
+            .bindings
+            .iter()
+            .filter(|binding| binding.slot_id != slot_id)
+            .map(rebind)
+            .chain(placed)
+            .collect()
+    })
     .await
 }
 
@@ -407,20 +408,35 @@ fn ComponentList(
         let templates = templates.get_value();
         saving.set(true);
         leptos::task::spawn_local(async move {
+            let place = place_rows(&slot_id, &rows, &templates);
+            let placed = answered_within(place, WIRING_DEADLINE).await;
+            // Templates belong to no device, so only what follows takes turns.
             let _turn = WIRING_WRITES.lock().await;
-            let write = save_channel(&device.id, &slot_id, &rows, &templates);
-            let result = answered_within(write, WIRING_DEADLINE).await;
+            let result = match placed {
+                Ok(placed) => save_channel(&device.id, &slot_id, placed).await,
+                Err(error) => Err(Unwired {
+                    error,
+                    bindings: None,
+                }),
+            };
             let _ = saving.try_set(false);
             match result {
-                Ok(updated) => {
+                Ok(wired) => {
                     // What was sent is what is saved. Anything changed since
                     // is still an edit, and the rows stay where they are.
                     let _ = saved.try_set(rows);
-                    let _ = bindings.try_set(updated.bindings);
+                    let _ = bindings.try_set(wired.bindings);
                     toasts::toast_success("Channel saved");
-                    sync_wiring_to_layout(device, updated.suggested_zones, layouts).await;
+                    sync_wiring_to_layout(device, wired.suggested_zones, layouts).await;
                 }
-                Err(error) => {
+                Err(Unwired {
+                    error,
+                    bindings: held,
+                }) => {
+                    // Identify goes by a component's place in this list.
+                    if let Some(held) = held {
+                        let _ = bindings.try_set(held);
+                    }
                     toasts::toast_error(&format!("Could not save the channel: {error}"));
                 }
             }

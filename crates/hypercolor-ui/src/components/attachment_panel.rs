@@ -6,6 +6,7 @@
 
 mod channel_row;
 pub mod channels;
+pub mod wiring;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -17,6 +18,7 @@ use leptos::prelude::*;
 
 use self::channel_row::ChannelRow;
 use self::channels::{device_channels, layout_channel_names, shown_first};
+use self::wiring::{Unwired, rebind, rewire};
 use crate::api;
 use crate::api::client::answered_within;
 use crate::app::{DevicesContext, WsContext};
@@ -48,18 +50,6 @@ fn binding_fits_slot(
                 .checked_add(binding.effective_led_count)
                 .is_some_and(|end| end <= slot.led_count)
     })
-}
-
-/// A binding as the daemon takes it back.
-fn rebind(binding: &api::ComponentBindingSummary) -> api::ComponentBinding {
-    api::ComponentBinding {
-        slot_id: binding.slot_id.clone(),
-        template_id: binding.template_id.clone(),
-        name: binding.name.clone(),
-        enabled: binding.enabled,
-        instances: binding.instances,
-        led_offset: binding.led_offset,
-    }
 }
 
 /// Everything the channel list is built from, read together so the list is
@@ -247,9 +237,8 @@ fn StrandedComponents(
         busy.set(true);
         leptos::task::spawn_local(async move {
             let _turn = WIRING_WRITES.lock().await;
-            let write = async {
-                let current = api::fetch_device_attachments(&device.id).await?;
-                let bindings = current
+            let removed = rewire(&device.id, |current| {
+                current
                     .bindings
                     .iter()
                     .filter(|binding| {
@@ -257,22 +246,14 @@ fn StrandedComponents(
                             || binding_fits_slot(binding, &current.slots)
                     })
                     .map(rebind)
-                    .collect();
-                api::update_device_attachments(
-                    &device.id,
-                    &api::UpdateAttachmentsRequest {
-                        bindings,
-                        validate_only: false,
-                    },
-                )
-                .await
-            };
-            match answered_within(write, WIRING_DEADLINE).await {
-                Ok(updated) => {
+                    .collect()
+            });
+            match removed.await {
+                Ok(wired) => {
                     let _ = on_done.try_run(());
-                    sync_wiring_to_layout(device, updated.suggested_zones, layouts).await;
+                    sync_wiring_to_layout(device, wired.suggested_zones, layouts).await;
                 }
-                Err(error) => {
+                Err(Unwired { error, .. }) => {
                     toasts::toast_error(&format!("Could not remove the components: {error}"));
                 }
             }
