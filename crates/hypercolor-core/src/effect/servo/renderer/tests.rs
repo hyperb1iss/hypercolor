@@ -6,7 +6,7 @@ use crate::effect::servo::worker::{
     HARD_STALL_TIMEOUT, install_running_shared_worker, reset_shared_servo_worker_state,
     shutdown_shared_servo_worker,
     test_support::{
-        SHARED_WORKER_STATE_TEST_LOCK, spawn_blocking_load_test_worker,
+        RecordedLoadCommand, SHARED_WORKER_STATE_TEST_LOCK, spawn_blocking_load_test_worker,
         spawn_contended_render_test_worker, spawn_load_test_worker, spawn_render_test_worker,
         spawn_test_worker, worker_client_from,
     },
@@ -23,7 +23,8 @@ use hypercolor_types::event::{
     TouchPhase,
 };
 use hypercolor_types::sensor::SystemSnapshot;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -191,14 +192,39 @@ fn solid_canvas(width: u32, height: u32, r: u8, g: u8, b: u8) -> Canvas {
 }
 
 fn wait_for_load_completion(renderer: &mut ServoRenderer) {
-    for _ in 0..20 {
-        renderer.poll_load_task();
-        if renderer.load_task.is_none() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    panic!("Servo load task should complete");
+    // Wait for the helper's single reply and put it back for the renderer's
+    // nonblocking poll. The helper owns the only sender.
+    let task = renderer.load_task.as_mut().expect("queued Servo load");
+    let reply = task.response_rx.recv().expect("Servo load helper reply");
+    let (tx, rx) = mpsc::sync_channel(1);
+    tx.send(reply).expect("queue completed load");
+    task.response_rx = rx;
+    renderer.poll_load_task();
+    assert!(renderer.load_task.is_none());
+    assert!(renderer.session.is_some(), "{:?}", renderer.load_failed);
+}
+
+fn release_page_load(
+    renderer: &mut ServoRenderer,
+    release_tx: &Sender<()>,
+    load_rx: &Receiver<RecordedLoadCommand>,
+) {
+    assert!(renderer.load_task.is_some());
+    assert!(renderer.session.is_none());
+    release_tx.send(()).expect("release create-session");
+    wait_for_load_completion(renderer);
+    // The worker records CreateSession before acknowledging the request.
+    let load = load_rx.try_recv().expect("recorded create-session command");
+    assert_eq!((load.width, load.height), (640, 480));
+}
+
+fn assert_worker_unloaded(unload_rx: &Receiver<()>, stopped: &AtomicBool) {
+    // Shutdown joins the worker after all earlier commands have run.
+    shutdown_shared_servo_worker().expect("shared worker shutdown should succeed");
+    unload_rx
+        .try_recv()
+        .expect("destroy should unload test worker");
+    assert!(stopped.load(Ordering::SeqCst));
 }
 
 /// An HTML effect on disk with the user directories claimed. Loading a page
@@ -508,13 +534,8 @@ fn display_faces_submit_gpu_preferred_renders_when_import_is_on() {
         .expect("render result should deliver");
 
     renderer.destroy();
-    unload_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("destroy should unload test worker");
-
-    shutdown_shared_servo_worker().expect("shared worker shutdown should succeed");
+    assert_worker_unloaded(&unload_rx, &stopped);
     set_servo_gpu_import_mode(ServoGpuImportMode::Off);
-    assert!(stopped.load(Ordering::SeqCst));
 }
 
 #[test]
@@ -605,7 +626,7 @@ fn take_pending_scripts_preserves_capacity() {
 }
 
 #[test]
-fn init_with_canvas_size_returns_before_servo_session_create_completes() {
+fn init_and_render_return_before_servo_session_create_completes() {
     let _lock = SHARED_WORKER_STATE_TEST_LOCK
         .lock()
         .expect("shared worker test lock");
@@ -628,48 +649,6 @@ fn init_with_canvas_size_returns_before_servo_session_create_completes() {
     assert!(renderer.load_task.is_some());
     assert!(renderer.session.is_none());
 
-    let load = load_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("create-session command should be queued asynchronously");
-    assert_eq!(load.width, 640);
-    assert_eq!(load.height, 480);
-
-    release_tx.send(()).expect("release create-session");
-    wait_for_load_completion(&mut renderer);
-    assert!(renderer.session.is_some());
-
-    renderer.destroy();
-    unload_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("destroy should unload test worker");
-
-    shutdown_shared_servo_worker().expect("shared worker shutdown should succeed");
-    assert!(stopped.load(Ordering::SeqCst));
-}
-
-#[test]
-fn a_page_that_is_still_loading_has_nothing_to_draw() {
-    let _lock = SHARED_WORKER_STATE_TEST_LOCK
-        .lock()
-        .expect("shared worker test lock");
-    reset_shared_servo_worker_state();
-
-    let (worker, load_rx, release_tx, unload_rx, stopped) = spawn_blocking_load_test_worker();
-    install_running_shared_worker(worker);
-
-    let page = page_fixture();
-    let source_path = page.source_path.clone();
-
-    let metadata = html_metadata(source_path);
-    let mut renderer = ServoRenderer::new();
-    renderer
-        .init_with_canvas_size(&metadata, 640, 480)
-        .expect("renderer should queue initialization");
-
-    load_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("create-session command should be queued asynchronously");
-
     let audio = custom_audio(0.5);
     let interaction = custom_interaction(&[], &[]);
     let input = frame_input_with(1.0 / 30.0, 7, &audio, &interaction, 4, 3);
@@ -688,17 +667,11 @@ fn a_page_that_is_still_loading_has_nothing_to_draw() {
     assert_eq!(target.get_pixel(0, 0), Rgba::TRANSPARENT);
     assert_draws_nothing_yet(&mut renderer, &input);
 
-    release_tx.send(()).expect("release create-session");
-    wait_for_load_completion(&mut renderer);
+    release_page_load(&mut renderer, &release_tx, &load_rx);
     assert_draws_nothing_yet(&mut renderer, &input);
 
     renderer.destroy();
-    unload_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("destroy should unload test worker");
-
-    shutdown_shared_servo_worker().expect("shared worker shutdown should succeed");
-    assert!(stopped.load(Ordering::SeqCst));
+    assert_worker_unloaded(&unload_rx, &stopped);
 }
 
 /// Whatever consumer asks, a page without a frame hands its layer none.
@@ -710,53 +683,7 @@ fn assert_draws_nothing_yet(renderer: &mut ServoRenderer, input: &FrameInput<'_>
 }
 
 #[test]
-fn init_with_canvas_size_reuses_previous_canvas_while_new_effect_loads() {
-    let _lock = SHARED_WORKER_STATE_TEST_LOCK
-        .lock()
-        .expect("shared worker test lock");
-    reset_shared_servo_worker_state();
-
-    let (worker, load_rx, release_tx, unload_rx, stopped) = spawn_blocking_load_test_worker();
-    install_running_shared_worker(worker);
-
-    let page = page_fixture();
-    let source_path = page.source_path.clone();
-
-    let metadata = html_metadata(source_path);
-    let mut renderer = ServoRenderer::new();
-    renderer.initialized = true;
-    renderer.last_canvas = Some(solid_canvas(640, 480, 12, 34, 56));
-
-    renderer
-        .init_with_canvas_size(&metadata, 640, 480)
-        .expect("renderer should queue initialization");
-
-    load_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("create-session command should be queued asynchronously");
-
-    let input = frame_input_with(1.0 / 30.0, 1, &SILENCE, &DEFAULT_INTERACTION, 640, 480);
-    let mut target = Canvas::new(640, 480);
-    renderer
-        .render_into(&input, &mut target)
-        .expect("render should reuse the previous completed frame");
-
-    assert_eq!(target.get_pixel(0, 0), Rgba::new(12, 34, 56, 255));
-
-    release_tx.send(()).expect("release create-session");
-    wait_for_load_completion(&mut renderer);
-
-    renderer.destroy();
-    unload_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("destroy should unload test worker");
-
-    shutdown_shared_servo_worker().expect("shared worker shutdown should succeed");
-    assert!(stopped.load(Ordering::SeqCst));
-}
-
-#[test]
-fn renderer_warms_from_load_start_until_the_new_page_renders_its_first_frame() {
+fn reload_retains_the_canvas_and_counts_new_frames_from_zero() {
     let _lock = SHARED_WORKER_STATE_TEST_LOCK
         .lock()
         .expect("shared worker test lock");
@@ -778,62 +705,12 @@ fn renderer_warms_from_load_start_until_the_new_page_renders_its_first_frame() {
     // A reload keeps the previous page's canvas on screen, so the canvas
     // alone must not read as warm.
     renderer.initialized = true;
-    renderer.last_canvas = Some(solid_canvas(640, 480, 12, 34, 56));
+    renderer.accept_completed_canvas(solid_canvas(640, 480, 12, 34, 56), false);
+    assert_eq!(renderer.presented_frames(), 1);
     renderer
         .init_with_canvas_size(&html_metadata(source_path), 640, 480)
         .expect("renderer should queue initialization");
-    load_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("create-session command should be queued asynchronously");
     assert!(renderer.is_warming(), "a loading page is warming");
-
-    release_tx.send(()).expect("release create-session");
-    wait_for_load_completion(&mut renderer);
-    assert!(renderer.session.is_some());
-    assert!(
-        renderer.is_warming(),
-        "a loaded page stays warming until its first frame lands"
-    );
-    renderer.park();
-
-    renderer.accept_completed_canvas(solid_canvas(640, 480, 1, 2, 3), false);
-    assert!(
-        !renderer.is_warming(),
-        "the first completed frame ends warming"
-    );
-
-    renderer.destroy();
-    assert!(!renderer.is_warming());
-    unload_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("destroy should unload test worker");
-
-    shutdown_shared_servo_worker().expect("shared worker shutdown should succeed");
-    assert!(stopped.load(Ordering::SeqCst));
-}
-
-#[test]
-fn presented_frames_count_only_frames_the_current_page_completed() {
-    let _lock = SHARED_WORKER_STATE_TEST_LOCK
-        .lock()
-        .expect("shared worker test lock");
-    reset_shared_servo_worker_state();
-
-    let (worker, load_rx, release_tx, unload_rx, stopped) = spawn_blocking_load_test_worker();
-    install_running_shared_worker(worker);
-
-    let page = page_fixture();
-    let source_path = page.source_path.clone();
-
-    let mut renderer = ServoRenderer::new();
-    renderer.initialized = true;
-    renderer.last_canvas = Some(solid_canvas(640, 480, 12, 34, 56));
-    renderer
-        .init_with_canvas_size(&html_metadata(source_path), 640, 480)
-        .expect("renderer should queue initialization");
-    load_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("create-session command should be queued asynchronously");
 
     let input = frame_input_with(1.0 / 30.0, 1, &SILENCE, &DEFAULT_INTERACTION, 640, 480);
     let mut target = Canvas::new(640, 480);
@@ -847,22 +724,28 @@ fn presented_frames_count_only_frames_the_current_page_completed() {
         "the previous page's retained canvas is not a presented frame"
     );
 
-    release_tx.send(()).expect("release create-session");
-    wait_for_load_completion(&mut renderer);
+    release_page_load(&mut renderer, &release_tx, &load_rx);
     assert_eq!(renderer.presented_frames(), 0);
+    assert!(
+        renderer.is_warming(),
+        "a loaded page stays warming until its first frame lands"
+    );
+    renderer.park();
 
     renderer.accept_completed_canvas(solid_canvas(640, 480, 1, 2, 3), false);
+    assert!(
+        !renderer.is_warming(),
+        "the first completed frame ends warming"
+    );
+
+    assert_eq!(renderer.presented_frames(), 1);
     renderer.accept_completed_canvas(solid_canvas(640, 480, 4, 5, 6), false);
     assert_eq!(renderer.presented_frames(), 2);
 
     renderer.destroy();
+    assert!(!renderer.is_warming());
     assert_eq!(renderer.presented_frames(), 0);
-    unload_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("destroy should unload test worker");
-
-    shutdown_shared_servo_worker().expect("shared worker shutdown should succeed");
-    assert!(stopped.load(Ordering::SeqCst));
+    assert_worker_unloaded(&unload_rx, &stopped);
 }
 
 /// A session lost before its first frame ends warming without counting a
@@ -886,11 +769,7 @@ fn a_session_lost_before_its_first_frame_presents_nothing() {
     renderer
         .init_with_canvas_size(&html_metadata(source_path), 640, 480)
         .expect("renderer should queue initialization");
-    load_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("create-session command should be queued asynchronously");
-    release_tx.send(()).expect("release create-session");
-    wait_for_load_completion(&mut renderer);
+    release_page_load(&mut renderer, &release_tx, &load_rx);
     assert!(renderer.is_warming());
 
     renderer.handle_poll_error(anyhow::anyhow!("Servo worker disconnected mid-render"));
@@ -931,9 +810,7 @@ fn destroy_discards_completed_load_task_before_it_is_polled() {
     )
     .expect("test session should initialize");
 
-    load_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("create-session command should be queued");
+    load_rx.try_recv().expect("recorded create-session command");
     session
         .load_html_with_console(
             std::path::Path::new("test.html"),
@@ -941,7 +818,7 @@ fn destroy_discards_completed_load_task_before_it_is_polled() {
         )
         .expect("test session should load");
 
-    let (response_tx, response_rx) = std::sync::mpsc::sync_channel(1);
+    let (response_tx, response_rx) = mpsc::sync_channel(1);
     response_tx
         .send(Ok(LoadedServoSession {
             session,
@@ -958,11 +835,10 @@ fn destroy_discards_completed_load_task_before_it_is_polled() {
     });
 
     renderer.destroy();
-    unload_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("completed background load should be detached during destroy");
-
     drop(worker);
+    unload_rx
+        .try_recv()
+        .expect("completed background load should be detached during destroy");
     assert!(stopped.load(Ordering::SeqCst));
 }
 
@@ -985,12 +861,10 @@ fn init_with_canvas_size_loads_servo_page_at_target_resolution() {
         .init_with_canvas_size(&metadata, 640, 480)
         .expect("renderer should initialize");
 
-    let load = load_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("load command should be recorded");
+    wait_for_load_completion(&mut renderer);
+    let load = load_rx.try_recv().expect("load command should be recorded");
     assert_eq!(load.width, 640);
     assert_eq!(load.height, 480);
-    wait_for_load_completion(&mut renderer);
     assert!(
         renderer
             .pending_scripts
@@ -1005,12 +879,7 @@ fn init_with_canvas_size_loads_servo_page_at_target_resolution() {
     );
 
     renderer.destroy();
-    unload_rx
-        .recv_timeout(Duration::from_millis(100))
-        .expect("destroy should unload test worker");
-
-    shutdown_shared_servo_worker().expect("shared worker shutdown should succeed");
-    assert!(stopped.load(Ordering::SeqCst));
+    assert_worker_unloaded(&unload_rx, &stopped);
 }
 
 #[test]
