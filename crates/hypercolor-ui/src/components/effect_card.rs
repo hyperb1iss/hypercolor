@@ -17,9 +17,8 @@ use leptos_icons::Icon;
 
 use crate::api::EffectSummary;
 use crate::color;
-use crate::components::scene_picker::model::MAX_DOTS;
 use crate::components::zone_now_playing::{AssignedZone, assigned_to};
-use crate::components::zone_tabs::ZoneDot;
+use crate::components::zone_tabs::ZoneDotRun;
 use crate::icons::*;
 use crate::media::{MediaUse, use_media_source};
 use crate::pages::effects::filters::Reaction;
@@ -244,6 +243,7 @@ pub fn EffectCard(
                         (!zones.is_empty()).then(|| {
                             let label = assigned_to(&zones);
                             let title = label.clone();
+                            let colors = zones.into_iter().map(|zone| zone.color).collect();
                             view! {
                                 <div
                                     class="mt-1 flex min-w-0 items-baseline gap-1.5 text-caption text-white/90"
@@ -251,14 +251,8 @@ pub fn EffectCard(
                                 >
                                     // The scrim is dark in both themes, and
                                     // so is the scope the dots resolve in.
-                                    <span class="flex shrink-0 gap-1" data-theme="dark">
-                                        {zones
-                                            .into_iter()
-                                            .take(MAX_DOTS)
-                                            .map(|zone| view! {
-                                                <ZoneDot color=Signal::stored(zone.color) />
-                                            })
-                                            .collect_view()}
+                                    <span class="flex shrink-0 items-center gap-1" data-theme="dark">
+                                        <ZoneDotRun colors=colors />
                                     </span>
                                     <span class="line-clamp-2 leading-tight">{label}</span>
                                 </div>

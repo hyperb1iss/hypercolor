@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
-use super::model::{MAX_DOTS, SceneRow, ZoneMark, ticked_zones};
+use super::model::{SceneRow, ZoneMark, ticked_zones};
 use crate::components::layer_panel::scope::Checked;
 use crate::components::layer_panel::target_checklist::{CheckBox, ROW};
-use crate::components::zone_tabs::ZoneDot;
+use crate::components::zone_tabs::{ZoneDot, ZoneDotRun};
 use crate::icons::*;
 
 pub(super) const FORM_TITLE: &str =
@@ -47,20 +47,14 @@ pub fn LockGlyph(
 #[component]
 pub fn ZoneDots(row: SceneRow) -> impl IntoView {
     let words = row.dots_words()?;
-    let more = row.dots.len().saturating_sub(MAX_DOTS);
+    let colors = row.dots.iter().map(|zone| zone.color.clone()).collect();
     Some(view! {
-        <span class="flex shrink-0 items-center gap-1 text-caption" title=words data-scene-zones="">
-            {row
-                .dots
-                .iter()
-                .take(MAX_DOTS)
-                .map(|zone| view! { <ZoneDot color=Signal::stored(zone.color.clone()) /> })
-                .collect_view()}
-            {(more > 0).then(|| view! {
-                <span class="text-caption tabular-nums text-fg-tertiary" aria-hidden="true">
-                    {format!("+{more}")}
-                </span>
-            })}
+        <span
+            class="flex shrink-0 items-center gap-1 text-caption text-fg-tertiary"
+            title=words
+            data-scene-zones=""
+        >
+            <ZoneDotRun colors=colors />
             <span class="sr-only">{words.clone()}</span>
         </span>
     })

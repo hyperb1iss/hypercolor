@@ -15,9 +15,6 @@ use crate::label_utils::join_names;
 use crate::zones::shown::{outranks_default, scene_label, yields_to_default};
 use crate::zones::surface::{Surface, surfaces_from_zones};
 
-/// How many zone dots a row draws before it counts the rest.
-pub const MAX_DOTS: usize = 5;
-
 /// A zone as a scene row and a checklist draw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZoneMark {
