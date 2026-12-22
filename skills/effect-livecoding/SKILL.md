@@ -52,6 +52,10 @@ Both install paths return `console_after`, a console cursor taken just before th
 page loads. Pass it to step 3 so you read only what this version printed. Give the
 page about a second to load and throw before you read.
 
+A black capture can also mean the rig is paused: nothing draws until it resumes. When you name
+the zone, `set_effect` answers with `global_state`, so check it for `paused` first. Resuming lights
+every zone that is on, so ask the owner, and pause again when you finish.
+
 Without MCP or the CLI, the REST equivalents are `POST /api/v1/effects/install`
 (multipart field `file`), `GET /api/v1/effects/console?after=N&level=warn`, and
 `GET /api/v1/canvas/frame?format=png&width=320`.

@@ -110,12 +110,17 @@ Each one becomes another segment of the bridge, after the streaming channels, an
 a zone in Studio. A lamp that is in the area as well keeps following the stream. When you take a
 lamp off the list, it stays at its last color.
 
+If a lamp gets no segment, Hypercolor doesn't say why. Check that the bridge still lists its ID, and
+that no other Entertainment area is streaming to it. If the bridge can't say which lamps
+your own area uses, which some older ones can't, none of the lamps you named get a segment.
+
 These lamps share about ten updates a second between them, so with ten lamps each one changes
 about once a second. That suits slow fades. For fast motion, put the lamp in the area.
 
 What a lamp can do decides what you see. Color lamps follow the color. Grays and whites use
-`white_kelvin`, and lamps that only do white use it for everything. Dimmable lamps follow the
-brightness, and plugs switch on and off. Black turns any of them off.
+`white_kelvin`, and lamps that only do white use it for everything. A lamp that can't change its
+color temperature ignores that setting. Dimmable lamps follow the brightness, and plugs switch on
+and off. Black turns any of them off.
 
 ## Lights and layout
 
