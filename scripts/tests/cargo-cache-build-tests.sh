@@ -572,12 +572,8 @@ FAKE_CARGO_LOG="$SANDBOX/signal" \
     'printf "%s\n" "$$" >"$SIGNAL_CHILD_PID_FILE"; sleep 30 & printf "%s\n" "$!" >"$SIGNAL_GRANDCHILD_PID_FILE"; wait' \
   >/dev/null &
 signal_wrapper_pid=$!
-for _ in {1..100}; do
-  [ -s "$SIGNAL_CHILD_PID_FILE" ] \
-    && [ -s "$SIGNAL_GRANDCHILD_PID_FILE" ] \
-    && break
-  sleep 0.01
-done
+wait_until test -s "$SIGNAL_CHILD_PID_FILE"
+wait_until test -s "$SIGNAL_GRANDCHILD_PID_FILE"
 signal_child_pid="$(<"$SIGNAL_CHILD_PID_FILE")"
 signal_grandchild_pid="$(<"$SIGNAL_GRANDCHILD_PID_FILE")"
 exec 9<>"$signal_target/.cargo-build-lock"
@@ -667,12 +663,9 @@ for lane in one two; do
     two) parallel_wrapper_two=$! ;;
   esac
 done
-for _ in {1..100}; do
-  [ -e "$SANDBOX/parallel-one.ready" ] \
-    && [ -e "$SANDBOX/parallel-two.ready" ] \
-    && break
-  sleep 0.01
-done
+# Both wrappers can still be compiling the lock helper on a cold cache.
+wait_until test -s "$SANDBOX/parallel-one.ready"
+wait_until test -s "$SANDBOX/parallel-two.ready"
 parallel_lease_count="$(find "$parallel_target" -maxdepth 1 \
   -name '.cargo-build-pgid.*' -type f | wc -l)"
 test "$parallel_lease_count" -eq 2
