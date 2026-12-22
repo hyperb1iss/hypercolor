@@ -3173,6 +3173,66 @@ fn frame_summary(frame: &FrameData) -> String {
     format!("frame {} [{zones}]", frame.frame_number)
 }
 
+/// Both polls of the incoming scene's first sample miss on the next frame.
+/// Its two textures have not changed, so that frame must keep the sample
+/// in flight and the fade can start as soon as its colors arrive.
+#[tokio::test]
+async fn a_scoped_fade_keeps_the_pending_sample_of_unchanged_textures() {
+    use super::gpu_zone_acceptance::color_fill_layer;
+
+    let mut zone = sample_zone(CANVAS.0, CANVAS.1);
+    zone.layout = zone_layout(vec![point_zone("red"), point_zone("blue")]);
+    zone.layers = vec![color_fill_layer(Rgba::new(0, 255, 0, 255))];
+    let mut outgoing = make_scene("Green");
+    outgoing.transition.duration_ms = 0;
+    outgoing.zones = vec![zone.clone()];
+    let mut overlay = color_fill_layer(Rgba::new(0, 0, 255, 255));
+    overlay.scope = Some(LayerScope {
+        outputs: vec!["blue".to_owned()],
+    });
+    zone.layers = vec![color_fill_layer(Rgba::new(255, 0, 0, 255)), overlay];
+    let mut incoming = make_scene("Scoped blue over red");
+    incoming.transition.duration_ms = 400;
+    incoming.zones = vec![zone];
+    let (from, to) = (outgoing.id, incoming.id);
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![outgoing, incoming],
+        from,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    pipeline.runtime.frame_loop.clock.step_for_test = Some(Duration::from_millis(100));
+    let sparkleflinger = &mut pipeline.runtime.render.sparkleflinger;
+    sparkleflinger.settles_led_samples_for_test = true;
+    let colors = |frame: &FrameData| ["red", "blue"].map(|id| zone_led(frame, id));
+    let green = [Some(GREEN); 2];
+    pipeline
+        .frame_where("the outgoing green", |frame| colors(frame) == green)
+        .await;
+
+    pipeline.withhold_readback_polls(2);
+    pipeline.activate(to).await;
+    for passes in [2, 0, 0] {
+        assert_eq!(colors(&pipeline.frame().await), green);
+        let metrics = pipeline.state.performance.read().await.snapshot();
+        let latest = metrics.latest_frame.expect("a rendered frame");
+        assert_eq!(latest.gpu_sampling_passes, passes, "sample each class once");
+    }
+    let [Some(red), Some(blue)] = colors(&pipeline.frame().await) else {
+        panic!("both LEDs should be published");
+    };
+    assert!(red[0] > 0 && red[1] > 0 && blue[2] > 0 && blue[1] > 0);
+    pipeline
+        .frame_where("the two classes lit", |frame| {
+            colors(frame) == [Some(RED), Some(BLUE)]
+        })
+        .await;
+}
+
 /// A GPU slower than the frame cadence still drives a multi-zone scene's
 /// LEDs. Each sample finishes only after the next frame has dispatched a
 /// newer one, so every sample in flight at a frame start is stale; the
