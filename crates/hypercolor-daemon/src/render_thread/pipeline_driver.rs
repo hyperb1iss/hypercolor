@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use tracing::{debug, info};
 
-use crate::deadline::wait_until_deadline;
+use crate::deadline::{FrameDeadline, wait_until_deadline};
 use hypercolor_core::engine::RenderLoopState;
 
 use super::frame_executor::{execute_frame, service_scene_transactions};
@@ -23,17 +23,17 @@ pub(crate) async fn run_pipeline(
     );
     clear_stale_park(&state).await;
     let mut skip_decision = SkipDecision::None;
-    let mut next_frame_at = Instant::now();
+    let mut deadline = FrameDeadline::new(Instant::now());
     let mut rebase_clock_on_resume = false;
     let mut observed_pause_generation = 0;
 
     loop {
         if wait_for_scene_control(&state, &runtime, &supervision).await {
-            next_frame_at = Instant::now();
-            runtime.frame_loop.clock.rebase(next_frame_at);
+            deadline = FrameDeadline::new(Instant::now());
+            runtime.frame_loop.clock.rebase(deadline.at);
             skip_decision = SkipDecision::None;
         }
-        let scheduled_start = next_frame_at;
+        let scheduled_start = deadline.at;
         wait_until_deadline(scheduled_start).await;
         #[cfg(feature = "persistence-test-hooks")]
         raise_injected_fault(&supervision, &mut runtime);
@@ -58,7 +58,7 @@ pub(crate) async fn run_pipeline(
             {
                 let now = Instant::now();
                 supervision.heartbeat(now);
-                next_frame_at = execution.resolve_deadline(scheduled_start, now);
+                deadline = execution.resolve_deadline(deadline, now);
                 continue;
             }
 
@@ -75,13 +75,13 @@ pub(crate) async fn run_pipeline(
                 wait_for_output_demand(&state, &mut runtime.frame_loop, &supervision).await;
             resume_from_park(&state, &mut runtime, reason).await;
             skip_decision = SkipDecision::None;
-            next_frame_at = Instant::now();
+            deadline = FrameDeadline::new(Instant::now());
             continue;
         }
         let now = Instant::now();
         supervision.frame_completed(now);
         skip_decision = frame.next_skip_decision;
-        next_frame_at = frame.resolve_deadline(scheduled_start, now);
+        deadline = frame.resolve_deadline(deadline, now);
     }
 
     info!("render pipeline exited");

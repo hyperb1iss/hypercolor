@@ -31,9 +31,10 @@ use super::{
     InteractivePreviewAcceleration, InteractivePreviewContext, InteractivePreviewExecutor,
     InteractivePreviewFrame, InteractivePreviewSpec, InteractivePreviewTarget, PixelExtent,
     PreviewCapacityLedger, PreviewLaneCommand, PreviewLaneId, PreviewLaneInput,
-    PreviewResourceLedger, ResolvedPreviewScene, advance_deadline, duration_millis_u32,
-    preview_input_demand, preview_render_context, publishable, request_preview_lane_update,
+    PreviewResourceLedger, ResolvedPreviewScene, duration_millis_u32, preview_input_demand,
+    preview_render_context, publishable, request_preview_lane_update,
 };
+use crate::deadline::FrameDeadline;
 use crate::interaction_routing::InteractionRoutingControl;
 use crate::preview_runtime::PreviewPixelFormat;
 use crate::render_thread::{InputPublicationConsumer, InputPublicationDemandHandle};
@@ -422,9 +423,9 @@ fn preview_spec_validates_rate_and_addressable_dimensions() {
 fn deadline_advance_skips_missed_intervals() {
     let start = Instant::now();
     let now = start + Duration::from_millis(35);
-    let next = advance_deadline(start, Duration::from_millis(10), now);
+    let next = FrameDeadline::new(start).next(60, now);
 
-    assert_eq!(next, start + Duration::from_millis(40));
+    assert_eq!(next.at, start + Duration::from_millis(50));
 }
 
 #[test]

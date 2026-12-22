@@ -31,6 +31,7 @@ use tokio::sync::{RwLock, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::deadline::FrameDeadline;
 use crate::domain::scene::SceneService;
 use crate::interaction_routing::{
     InteractionRoutingControl, selected_host_statuses, selected_input_availability,
@@ -839,9 +840,9 @@ async fn run_preview_lane(
         frame_tx: lane.frame_tx.clone(),
     };
     let mut lane = Some(lane);
-    let mut next_frame = Instant::now();
+    let mut next_frame = FrameDeadline::new(Instant::now());
     'run: loop {
-        let deadline = tokio::time::Instant::from_std(next_frame);
+        let deadline = tokio::time::Instant::from_std(next_frame.at);
         let action = tokio::select! {
             biased;
             () = cancel.cancelled() => PreviewLaneAction::Stop,
@@ -866,12 +867,8 @@ async fn run_preview_lane(
                         (dispatched_lane, next_frame, keep_running)
                     }
                     PreviewLaneAction::Render(now) => {
-                        dispatched_lane.render(now, next_frame);
-                        let next = advance_deadline(
-                            next_frame,
-                            preview_interval(dispatched_lane.spec.fps),
-                            now,
-                        );
+                        dispatched_lane.render(now, next_frame.at);
+                        let next = next_frame.next(dispatched_lane.spec.fps, now);
                         (dispatched_lane, next, true)
                     }
                     PreviewLaneAction::Stop => {
@@ -992,7 +989,11 @@ impl PreviewLane {
         ))
     }
 
-    fn apply_command(&mut self, command: PreviewLaneCommand, next_frame: &mut Instant) -> bool {
+    fn apply_command(
+        &mut self,
+        command: PreviewLaneCommand,
+        next_frame: &mut FrameDeadline,
+    ) -> bool {
         match command {
             PreviewLaneCommand::Update {
                 spec,
@@ -1001,7 +1002,7 @@ impl PreviewLane {
             } => {
                 let result = self.apply_update(spec, resources, Instant::now());
                 if result.is_ok() {
-                    *next_frame = Instant::now();
+                    *next_frame = FrameDeadline::new(Instant::now());
                 }
                 let _ = response.send(result);
                 true
@@ -1791,19 +1792,6 @@ fn preview_surface(
 
 const UNMATERIALIZED_PREVIEW: &str =
     "preview frame could not be materialized on its isolated device";
-
-fn preview_interval(fps: u32) -> Duration {
-    Duration::from_secs_f64(1.0 / f64::from(fps.max(1)))
-}
-
-fn advance_deadline(mut deadline: Instant, interval: Duration, now: Instant) -> Instant {
-    loop {
-        deadline = deadline.checked_add(interval).unwrap_or(now);
-        if deadline > now {
-            return deadline;
-        }
-    }
-}
 
 fn duration_millis_u64(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)

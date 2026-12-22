@@ -23,6 +23,7 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSDictionary, NSError, NSNumber, NSString, NSURL};
 
+use crate::timing::FrameDurations;
 use crate::{Container, QuarterTurns, VideoError, VideoFrame, VideoRequest, fit_within};
 
 /// How long a frame lasts when neither its sample nor the track says.
@@ -185,7 +186,10 @@ impl Decoder {
         let gap_us = presented_us
             .zip(self.run.last_presented_us)
             .and_then(|(now, before)| now.checked_sub(before));
-        let duration_us = positive(time_us(duration))
+        let duration_us = time_parts(duration)
+            .and_then(|(value, scale)| {
+                positive(Some(value)).map(|ticks| self.run.durations.next_us(ticks, scale))
+            })
             .or_else(|| positive(gap_us))
             .unwrap_or(self.nominal_frame_us);
         self.run.last_presented_us = presented_us.or(self.run.last_presented_us);
@@ -206,6 +210,7 @@ struct Run {
     output: Retained<AVAssetReaderTrackOutput>,
     state: RunState,
     last_presented_us: Option<i64>,
+    durations: FrameDurations,
 }
 
 enum RunState {
@@ -257,6 +262,7 @@ impl Run {
             output,
             state: RunState::Reading,
             last_presented_us: None,
+            durations: FrameDurations::default(),
         })
     }
 
@@ -399,6 +405,11 @@ fn nominal_frame_us(frames_per_second: f32) -> u64 {
 
 /// A finite Core Media time in microseconds.
 fn time_us(time: CMTime) -> Option<i64> {
+    let (value, timescale) = time_parts(time)?;
+    i64::try_from(i128::from(value) * 1_000_000 / i128::from(timescale)).ok()
+}
+
+fn time_parts(time: CMTime) -> Option<(i64, u64)> {
     let CMTime {
         value,
         timescale,
@@ -411,7 +422,7 @@ fn time_us(time: CMTime) -> Option<i64> {
     {
         return None;
     }
-    i64::try_from(i128::from(value) * 1_000_000 / i128::from(timescale)).ok()
+    Some((value, u64::try_from(timescale).ok()?))
 }
 
 fn positive(micros: Option<i64>) -> Option<u64> {

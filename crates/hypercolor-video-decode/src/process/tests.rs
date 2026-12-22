@@ -2,7 +2,9 @@ use std::ffi::OsStr;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use super::{Decoder, Probed, Programs, StreamTransport, frame_rate, read_header, read_probe};
+use super::{
+    Decoder, FrameDurations, Probed, Programs, StreamTransport, frame_rate, read_header, read_probe,
+};
 use crate::{Container, QuarterTurns, VideoError, VideoRequest};
 
 fn fixture() -> PathBuf {
@@ -43,7 +45,10 @@ fn a_probe_reads_size_rate_run_and_turn() {
     );
     assert_eq!((probed.width, probed.height), (1920, 1080));
     assert_eq!(probed.rate, (30_000, 1_001));
-    assert_eq!(probed.frame_us(), 33_366);
+    assert_eq!(
+        FrameDurations::default().next_us(probed.rate.1, probed.rate.0),
+        33_366
+    );
     assert_eq!(probed.run_us, Some(12_512_500));
     assert_eq!(
         probed.turns,

@@ -5,6 +5,44 @@ pub(crate) const PRECISE_WAKE_GUARD: Duration = Duration::from_millis(1);
 #[cfg(not(windows))]
 const PRECISE_WAKE_SPIN_THRESHOLD: Duration = Duration::from_micros(150);
 
+/// Render deadlines stay on the frame grid that started at the last rate
+/// change. Rounding each interval separately loses 144 µs an hour at 60 Hz.
+#[derive(Clone, Copy)]
+pub(crate) struct FrameDeadline {
+    pub(crate) at: Instant,
+    origin: Instant,
+    fps: u32,
+}
+
+impl FrameDeadline {
+    pub(crate) const fn new(at: Instant) -> Self {
+        Self {
+            at,
+            origin: at,
+            fps: 0,
+        }
+    }
+
+    /// The first frame strictly after both this deadline and `now`.
+    pub(crate) fn next(self, fps: u32, now: Instant) -> Self {
+        const SECOND: u64 = 1_000_000_000;
+        let origin = if fps == self.fps {
+            self.origin
+        } else {
+            self.at
+        };
+        let elapsed = now.max(self.at).duration_since(origin);
+        let rate = u64::from(fps.max(1));
+        // Whole seconds contain whole frames. Skip them and round just
+        // the next frame's position up to the first nanosecond it is due.
+        let frame = u64::from(elapsed.subsec_nanos()) * rate / SECOND + 1;
+        let offset = Duration::from_secs(elapsed.as_secs())
+            .saturating_add(Duration::from_nanos((frame * SECOND).div_ceil(rate)));
+        let at = origin.checked_add(offset).unwrap_or(now);
+        Self { at, origin, fps }
+    }
+}
+
 pub(crate) fn advance_deadline(
     previous_deadline: Instant,
     interval: Duration,
@@ -78,7 +116,42 @@ pub(crate) async fn wait_until_deadline(deadline: Instant) {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::advance_deadline;
+    use super::{FrameDeadline, advance_deadline};
+
+    #[test]
+    fn render_deadlines_stay_within_one_nanosecond_for_an_hour() {
+        let start = Instant::now();
+        for fps in [10, 20, 30, 45, 59, 60] {
+            let mut deadline = FrameDeadline::new(start);
+            for frame in 1..=fps * 3600 {
+                deadline = deadline.next(fps, deadline.at);
+                let actual = (deadline.at - start).as_nanos() * u128::from(fps);
+                let due = u128::from(frame) * 1_000_000_000;
+                assert!(
+                    (due..due + u128::from(fps)).contains(&actual),
+                    "{fps} Hz, frame {frame}"
+                );
+            }
+            assert_eq!(deadline.at, start + Duration::from_hours(1));
+        }
+    }
+
+    #[test]
+    fn render_deadlines_skip_missed_frames_and_rebase_on_rate_changes() {
+        let mut deadline = FrameDeadline::new(Instant::now());
+        for fps in [60, 45, 30, 20, 10, 59] {
+            let start = deadline.at;
+            deadline = deadline.next(fps, start);
+            let hour = start + Duration::from_hours(1);
+            let just_before = hour
+                .checked_sub(Duration::from_nanos(1))
+                .expect("inside the hour");
+            assert_eq!(deadline.next(fps, just_before).at, hour);
+            let interval = deadline.at - start;
+            deadline = deadline.next(fps, hour);
+            assert_eq!(deadline.at, hour + interval);
+        }
+    }
 
     #[test]
     fn advance_deadline_preserves_phase_when_scheduler_wakes_late() {
