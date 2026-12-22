@@ -420,12 +420,19 @@ fn preview_spec_validates_rate_and_addressable_dimensions() {
 }
 
 #[test]
-fn deadline_advance_skips_missed_intervals() {
+fn busy_preview_presents_the_latest_due_picture_without_waiting_an_extra_slot() {
     let start = Instant::now();
-    let now = start + Duration::from_millis(35);
-    let next = FrameDeadline::new(start).next(60, now);
-
-    assert_eq!(next.at, start + Duration::from_millis(50));
+    let (first, next) = FrameDeadline::new(start).frame_window(60, start);
+    assert_eq!(first, start);
+    assert_eq!(next.at, start + Duration::from_nanos(16_666_667));
+    let (late, following) = next.frame_window(60, start + Duration::from_millis(17));
+    assert_eq!(late, next.at);
+    let (slow, following) = following.frame_window(60, start + Duration::from_millis(40));
+    assert_eq!(slow, start + Duration::from_nanos(33_333_334));
+    assert_eq!(following.at, start + Duration::from_millis(50));
+    let (delayed, following) = following.frame_window(60, start + Duration::from_millis(501));
+    assert_eq!(delayed, start + Duration::from_millis(500));
+    assert_eq!(following.at, start + Duration::from_nanos(516_666_667));
 }
 
 #[test]

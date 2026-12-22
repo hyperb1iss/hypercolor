@@ -25,6 +25,12 @@ impl FrameDeadline {
 
     /// The first frame strictly after both this deadline and `now`.
     pub(crate) fn next(self, fps: u32, now: Instant) -> Self {
+        self.frame_window(fps, now).1
+    }
+
+    /// The most recent presentation slot and the deadline that follows it.
+    /// A busy preview can start immediately with fresh media when it wakes late.
+    pub(crate) fn frame_window(self, fps: u32, now: Instant) -> (Instant, Self) {
         const SECOND: u64 = 1_000_000_000;
         let origin = if fps == self.fps {
             self.origin
@@ -33,13 +39,16 @@ impl FrameDeadline {
         };
         let elapsed = now.max(self.at).duration_since(origin);
         let rate = u64::from(fps.max(1));
-        // Whole seconds contain whole frames. Skip them and round just
-        // the next frame's position up to the first nanosecond it is due.
-        let frame = u64::from(elapsed.subsec_nanos()) * rate / SECOND + 1;
-        let offset = Duration::from_secs(elapsed.as_secs())
-            .saturating_add(Duration::from_nanos((frame * SECOND).div_ceil(rate)));
-        let at = origin.checked_add(offset).unwrap_or(now);
-        Self { at, origin, fps }
+        // Whole seconds contain whole frames. Round each slot up to the
+        // first nanosecond it is due.
+        let current = u64::from(elapsed.subsec_nanos()) * rate / SECOND;
+        let at_slot = |slot: u64| {
+            let offset = Duration::from_secs(elapsed.as_secs())
+                .saturating_add(Duration::from_nanos((slot * SECOND).div_ceil(rate)));
+            origin.checked_add(offset).unwrap_or(now)
+        };
+        let at = at_slot(current + 1);
+        (at_slot(current), Self { at, origin, fps })
     }
 }
 

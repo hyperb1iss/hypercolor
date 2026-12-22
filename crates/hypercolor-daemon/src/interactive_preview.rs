@@ -850,7 +850,7 @@ async fn run_preview_lane(
                 Some(command) => PreviewLaneAction::Command(command),
                 None => PreviewLaneAction::Stop,
             },
-            () = tokio::time::sleep_until(deadline) => PreviewLaneAction::Render(Instant::now()),
+            () = tokio::time::sleep_until(deadline) => PreviewLaneAction::Render,
         };
         if matches!(action, PreviewLaneAction::Stop) {
             break;
@@ -866,9 +866,11 @@ async fn run_preview_lane(
                         let keep_running = dispatched_lane.apply_command(command, &mut next_frame);
                         (dispatched_lane, next_frame, keep_running)
                     }
-                    PreviewLaneAction::Render(now) => {
-                        dispatched_lane.render(now, next_frame.at);
-                        let next = next_frame.next(dispatched_lane.spec.fps, now);
+                    PreviewLaneAction::Render => {
+                        let now = Instant::now();
+                        let (scheduled, next) =
+                            next_frame.frame_window(dispatched_lane.spec.fps, now);
+                        dispatched_lane.render(now, scheduled);
                         (dispatched_lane, next, true)
                     }
                     PreviewLaneAction::Stop => {
@@ -921,7 +923,7 @@ impl Drop for PreviewLaneRetirementGuard {
 
 enum PreviewLaneAction {
     Command(PreviewLaneCommand),
-    Render(Instant),
+    Render,
     Stop,
 }
 
