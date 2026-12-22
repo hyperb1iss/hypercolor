@@ -20,6 +20,7 @@ import {
     SmoothedColor,
     UI_FONT_FAMILIES,
 } from '../shared/dom'
+import { clearWidth, createLineFit } from '../shared/typography'
 
 const STYLE_ID = 'hc-face-neon-clock'
 
@@ -71,7 +72,8 @@ const STYLES = `
 
 .hc-neon-clock__digit {
     display: inline-flex;
-    width: 0.6ch;
+    flex: none;
+    width: 1ch;
     justify-content: center;
     will-change: transform, opacity;
 }
@@ -294,6 +296,10 @@ function createDigitMorph(element: HTMLElement) {
     }
 }
 
+function dialRadius(ctx: FaceContext): number {
+    return Math.min(ctx.width, ctx.height) * 0.44
+}
+
 function buildNeonClock(ctx: FaceContext, wide: boolean) {
     ensureFaceStyles(STYLE_ID, STYLES)
     const root = createFaceRoot(ctx, 'hc-neon-clock')
@@ -332,6 +338,7 @@ function buildNeonClock(ctx: FaceContext, wide: boolean) {
         createDigitMorph(query('.hc-neon-clock__m1')),
     ]
 
+    const fitTime = createLineFit(timeEl)
     const drifters = makeDrifters(wide ? 36 : 22)
     const accentGlide = new SmoothedColor(palette.neonCyan)
     const secondaryGlide = new SmoothedColor(palette.electricPurple)
@@ -354,10 +361,6 @@ function buildNeonClock(ctx: FaceContext, wide: boolean) {
         root.style.setProperty('--ui-ink', ink.ui)
         root.style.setProperty('--hero-font', `"${controls.headlineFont as string}", sans-serif`)
         root.style.setProperty('--ui-font', `"${controls.uiFont as string}", sans-serif`)
-        // Monumental scale: the digits own the frame.
-        const timeScale = (controls.timeSize as number) / 150
-        const timeSize = wide ? ctx.height * 0.62 * timeScale : ctx.width * 0.31 * timeScale
-        root.style.setProperty('--time-size', `${timeSize}`)
         root.style.setProperty('--digit-gap', `${(controls.digitSpacing as number) / 100}`)
         root.style.setProperty(
             '--meta-size',
@@ -388,6 +391,20 @@ function buildNeonClock(ctx: FaceContext, wide: boolean) {
         const showTime = controls.showTime === true
         timeEl.classList.toggle('hc-neon-clock__hidden', !showTime)
         separatorEl.classList.toggle('hc-neon-clock__hidden', controls.showSeparator !== true)
+        // Monumental scale: the digits own the frame, inside the dial ring.
+        const timeScale = (controls.timeSize as number) / 150
+        const timeSize = wide ? ctx.height * 0.62 * timeScale : ctx.width * 0.31 * timeScale
+        const reach = timeSize / 2
+        const room = wide
+            ? ctx.width / 2
+            : clearWidth(
+                  ctx,
+                  ctx.height / 2 - reach,
+                  ctx.height / 2 + reach,
+                  Math.min(ctx.width, ctx.height) / 2 - dialRadius(ctx),
+              )
+        const lineKey = `${controls.headlineFont}|${controls.digitSpacing}|${controls.showSeparator}`
+        root.style.setProperty('--time-size', `${fitTime(timeSize, room, lineKey, time)}`)
         dateEl.classList.toggle('hc-neon-clock__hidden', controls.showDate !== true)
         secondsEl.classList.toggle('hc-neon-clock__hidden', controls.showSeconds !== true)
         ampmEl.classList.toggle('hc-neon-clock__hidden', !is12h || controls.showAmPm !== true)
@@ -450,7 +467,7 @@ function buildNeonClock(ctx: FaceContext, wide: boolean) {
 
         const cx = W / 2
         const cy = H / 2
-        const radius = Math.min(W, H) * 0.44 * (0.92 + dialIn * 0.08)
+        const radius = dialRadius(ctx) * (0.92 + dialIn * 0.08)
         if (dialStyle === 'Pulse') {
             const breath = 0.5 + 0.5 * Math.sin(time * 0.9)
             c.strokeStyle = withAlpha(accent, (0.18 + 0.2 * breath) * glow * dialIn)
