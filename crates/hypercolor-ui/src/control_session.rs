@@ -16,8 +16,8 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use hypercolor_types::effect::ControlDefinition;
 use leptos::prelude::*;
@@ -25,7 +25,7 @@ use leptos_use_fn_debounce_throttle::use_debounce_fn;
 
 use crate::api::{ApiError, ApiResult, MutationOutcome};
 use crate::async_helpers::spawn_mutation;
-use crate::optimistic_controls::{ControlValueMap, OptimisticControlSession};
+use crate::optimistic_controls::{ControlMutationBatch, ControlValueMap, OptimisticControlSession};
 use crate::zones::shown::EditTerms;
 
 /// Future returned by a surface's patch function. Not `Send` — it runs on
@@ -150,6 +150,10 @@ pub fn merge_retry_batch(failed: ControlValueMap, newer: ControlValueMap) -> Con
 /// pending edits). Exactly one request is in flight per session; edits queued
 /// during a request drain in the next ordered batch, so responses cannot
 /// overtake one another or discard distinct-key updates.
+///
+/// Closing the surface does not take an edit back: whatever still waits for
+/// the debounce goes out as the session is disposed, behind any request
+/// already in flight.
 pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSession {
     let ControlPatchConfig {
         target,
@@ -170,18 +174,50 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
     // An in-flight PATCH can resolve after its control panel owner is gone.
     // Fence every post-await signal access so disposal is a clean cancel.
     let active = Arc::new(AtomicBool::new(true));
-    on_cleanup({
-        let active = Arc::clone(&active);
-        move || active.store(false, Ordering::Release)
-    });
+    // Edits left when the surface closed behind a request still in flight.
+    let parting = Arc::new(Mutex::new(None::<ControlMutationBatch>));
 
     let refuses = move || {
         terms
             .try_with_untracked(|terms| terms.refusal.is_some())
             .unwrap_or(false)
     };
+    // The terms the waiting edits were made under.
+    let made_under = StoredValue::new(terms.get_untracked());
+    on_cleanup({
+        let active = Arc::clone(&active);
+        let parting = Arc::clone(&parting);
+        let patch = Arc::clone(&patch);
+        move || {
+            active.store(false, Ordering::Release);
+            let stands = terms.try_get_untracked().is_some_and(|now| {
+                now.refusal.is_none()
+                    && made_under
+                        .try_with_value(|made| made.scene.is_none() || made.stand(&now))
+                        .unwrap_or(false)
+            });
+            let Some(active_target) = target.try_get_untracked().flatten().filter(|_| stands)
+            else {
+                return;
+            };
+            let Some((batch, behind_another)) = optimistic.part(&active_target) else {
+                return;
+            };
+            if flush_guard.is_some_and(|guard| guard.try_run(()) != Some(true)) {
+                return;
+            }
+            if behind_another {
+                if let Ok(mut parting) = parting.lock() {
+                    *parting = Some(batch);
+                }
+            } else {
+                leptos::task::spawn_local(send_parting(patch, batch));
+            }
+        }
+    });
     Effect::new(move |before: Option<EditTerms>| {
         let now = terms.get();
+        made_under.set_value(now.clone());
         // Until a scene was read there was nothing to edit.
         if before.is_some_and(|before| before.scene.is_some() && !before.stand(&now)) {
             optimistic.let_go();
@@ -216,6 +252,7 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
         };
         let patch = Arc::clone(&patch);
         let mutation_active = Arc::clone(&active);
+        let parting = Arc::clone(&parting);
         let error_active = Arc::clone(&active);
         spawn_mutation(
             async move {
@@ -246,6 +283,10 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
                         .await;
                         if !mutation_active.load(Ordering::Acquire) {
                             optimistic.fail_flush();
+                            let last = parting.lock().ok().and_then(|mut last| last.take());
+                            if let Some(last) = last {
+                                send_parting(patch, last).await;
+                            }
                             return Ok(());
                         }
                         // A write let go of has no say in what comes after
@@ -350,6 +391,19 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
         clear_pending,
         reconcile_values,
         version,
+    }
+}
+
+/// Send the edits a closed surface left. Nobody is there to retry them or
+/// to put a value back, and the layer they are for may be gone, so a failure
+/// is only logged.
+async fn send_parting(patch: ControlPatchFn, batch: ControlMutationBatch) {
+    match patch(batch.target, batch.values, None).await {
+        Ok(MutationOutcome::Applied(_)) => {}
+        Ok(MutationOutcome::Stale { current }) => {
+            leptos::logging::warn!("The last control edit lost to version {current}");
+        }
+        Err(error) => leptos::logging::warn!("The last control edit was not saved: {error}"),
     }
 }
 

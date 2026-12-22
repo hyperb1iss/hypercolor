@@ -537,6 +537,9 @@ pub fn LayerPanel(
         let arrived = held.and_then(|(previous, _)| arrived_row(previous, &rows));
         (rows, arrived)
     });
+    // Rows read this only as they mount, so without a reader of its own it
+    // would still hold a row that has since been removed.
+    Effect::new(move |_| arrived.track());
     let row_keys = Memo::new(move |_| {
         mounted.with(|rows| rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>())
     });

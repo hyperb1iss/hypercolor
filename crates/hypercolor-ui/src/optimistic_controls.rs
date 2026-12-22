@@ -109,6 +109,13 @@ impl ControlMutationQueue {
         values
     }
 
+    /// The edits still waiting when the session closes, if they are meant
+    /// for `active_target`, and whether a write is out ahead of them.
+    fn part(&mut self, active_target: &str) -> Option<(ControlMutationBatch, bool)> {
+        let batch = self.pending.take()?;
+        (batch.target == active_target).then_some((batch, self.in_flight.is_some()))
+    }
+
     fn fail_flush(&mut self) {
         self.pending = None;
         self.in_flight = None;
@@ -200,6 +207,12 @@ impl OptimisticControlSession {
             .update_value(|queue| queue.in_flight = Some(batch.clone()));
     }
 
+    pub(crate) fn part(self, active_target: &str) -> Option<(ControlMutationBatch, bool)> {
+        self.queue
+            .try_update_value(|queue| queue.part(active_target))
+            .flatten()
+    }
+
     pub(crate) fn fail_flush(self) {
         let _ = self
             .queue
@@ -276,6 +289,28 @@ mod tests {
     use hypercolor_types::control::ControlValue;
 
     use super::{ControlMutationQueue, ControlValueMap};
+
+    #[test]
+    fn a_closing_session_hands_over_only_what_still_waits() {
+        let mut queue = ControlMutationQueue::default();
+        assert!(queue.part("layer-a").is_none());
+
+        queue.insert("layer-a".into(), "speed".into(), ControlValue::Float(0.5));
+        let (batch, behind_another) = queue.part("layer-a").expect("an edit waits");
+        assert_eq!(batch.values["speed"], ControlValue::Float(0.5));
+        assert!(!behind_another);
+        assert!(queue.part("layer-a").is_none());
+
+        queue.insert("layer-a".into(), "speed".into(), ControlValue::Float(0.5));
+        queue.start_flush_for("layer-a").expect("valid target");
+        queue.insert("layer-a".into(), "speed".into(), ControlValue::Float(0.8));
+        let (batch, behind_another) = queue.part("layer-a").expect("a newer edit waits");
+        assert_eq!(batch.values["speed"], ControlValue::Float(0.8));
+        assert!(behind_another);
+
+        queue.insert("layer-b".into(), "speed".into(), ControlValue::Float(0.1));
+        assert!(queue.part("layer-a").is_none());
+    }
 
     #[test]
     fn server_snapshot_preserves_pending_and_in_flight_values_for_its_target() {

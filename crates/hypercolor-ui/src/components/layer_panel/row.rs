@@ -197,6 +197,9 @@ pub fn LayerRow(
     #[prop(optional_no_strip)] on_open: Option<Callback<bool>>,
 ) -> impl IntoView {
     let unfolded = RwSignal::new(open);
+    // Folding the row takes its disclosures away; they come back as left.
+    let blend_shown = StoredValue::new(blend_open);
+    let shape_shown = StoredValue::new(expanded);
     let shows_body = Memo::new(move |_| !folds.get() || unfolded.get());
     let toggle_row = move || {
         let open = !unfolded.get_untracked();
@@ -843,14 +846,16 @@ pub fn LayerRow(
                     view! {
                         <details
                             class="group/disclosure rounded-lg border border-edge-subtle/55 bg-surface-overlay/25"
-                            open=blend_open
+                            open=blend_shown.get_value()
                             data-blend-disclosure=""
                             on:toggle=move |event| {
                                 let element: web_sys::Element = event_target(&event);
-                                if element.is_connected()
-                                    && let Some(report) = on_blend_disclosure
-                                {
-                                    report.run(element.has_attribute("open"));
+                                if element.is_connected() {
+                                    let open = element.has_attribute("open");
+                                    blend_shown.set_value(open);
+                                    if let Some(report) = on_blend_disclosure {
+                                        report.run(open);
+                                    }
                                 }
                             }
                         >
@@ -887,13 +892,15 @@ pub fn LayerRow(
                 // ── Transform & color disclosure ──────────────────────
                 <details
                     class="group/disclosure rounded-lg border border-edge-subtle/55 bg-surface-overlay/25"
-                    open=expanded
+                    open=shape_shown.get_value()
                     on:toggle=move |event| {
                         let element: web_sys::Element = event_target(&event);
                         // Removal can dispatch a final toggle; it must not
                         // overwrite the preference adopted by the new row.
                         if element.is_connected() {
-                            on_disclosure.run(element.has_attribute("open"));
+                            let open = element.has_attribute("open");
+                            shape_shown.set_value(open);
+                            on_disclosure.run(open);
                         }
                     }
                 >
