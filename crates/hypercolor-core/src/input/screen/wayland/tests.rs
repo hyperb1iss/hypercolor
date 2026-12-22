@@ -438,9 +438,39 @@ fn cpu_executor_is_shared_across_exact_plan_generations() {
     }
 }
 
+fn assert_retired_publication(
+    worker: &mut WaylandAnalysisState,
+    hub: &super::ScreenPublicationHub,
+    binding: &super::ScreenWorkerBinding,
+    frame: &CaptureFrame<RawCaptureSurface>,
+) {
+    let cancel = AtomicBool::new(false);
+    let runtime = worker
+        .exact_runtimes
+        .iter_mut()
+        .find(|runtime| runtime.binding.is_same(binding))
+        .expect("the worker still holds the replaced plan");
+    let fanout = runtime.fanout.as_mut().expect("runtime was bound");
+    let now = Instant::now() + Duration::from_secs(1);
+    let health = super::ScreenPublicationHealth::Healthy;
+    let rejected = fanout
+        .publish_due(hub, Some(frame), now, health)
+        .expect_err("the hub rejects a late frame");
+    let reduced = fanout
+        .publish_prereduced_physical(hub, 0, &[0; 4 * 2 * 4], 4, now, now, health)
+        .expect_err("the hub rejects a late reduction");
+    let malformed = fanout
+        .publish_prereduced_physical(hub, 0, &[], 4, now, now, health)
+        .expect_err("invalid pixels still fail validation");
+    assert!(runtime.is_retired_publication(hub, &cancel, &rejected.into()));
+    assert!(runtime.is_retired_publication(hub, &cancel, &reduced.into()));
+    assert!(!runtime.is_retired_publication(hub, &cancel, &malformed.into()));
+}
+
 #[test]
 fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     let settings = settings(73);
+    let cancel = AtomicBool::new(false);
     let mut worker = WaylandAnalysisState::new(
         Arc::clone(&settings),
         source(73, PhysicalOrigin::default(), extent(4, 2)),
@@ -512,7 +542,7 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     let initial_generation = builder.current().generation();
 
     worker
-        .publish_exact(&frame)
+        .publish_exact(&frame, &cancel)
         .expect("captured frame fans out into exact publications");
 
     let plan = builder.current();
@@ -591,6 +621,17 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     retained_preparing
         .acknowledge(retained_token)
         .expect("retained-only token belongs to the successor plan");
+    // Cleanup for an older plan can arrive while its successor awaits commit.
+    let reap_and_check = |worker: &mut WaylandAnalysisState, expected| {
+        reap_capture_exact_runtimes(
+            CaptureSessionAuthority::new(source.epoch.session_generation),
+            &mut worker.exact_runtimes,
+            &settings.exact,
+        );
+        assert_eq!(worker.exact_runtimes.iter().count(), expected);
+        assert_eq!(settings.exact.owned_source_count(), expected);
+    };
+    reap_and_check(&mut worker, 2);
     let armed = retained_preparing
         .arm(
             builder.current().generation(),
@@ -598,6 +639,7 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
             graph_generation,
         )
         .unwrap_or_else(|failure| panic!("retained-only plan arms: {}", failure.error()));
+    reap_and_check(&mut worker, 2);
     let committed = builder
         .commit(armed, retained_revision, graph_generation)
         .unwrap_or_else(|failure| panic!("retained-only plan commits: {}", failure.error()));
@@ -612,16 +654,11 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
         retained_runtime_binding.state(),
         ScreenWorkerBindingState::Retired
     );
-    reap_capture_exact_runtimes(
-        CaptureSessionAuthority::new(source.epoch.session_generation),
-        &mut worker.exact_runtimes,
-        &settings.exact,
-    );
-    assert_eq!(worker.exact_runtimes.iter().count(), 1);
+    reap_and_check(&mut worker, 1);
 
     let retained_frame = capture_raw(&mut worker, 4, 2, 29);
     worker
-        .publish_exact(&retained_frame)
+        .publish_exact(&retained_frame, &cancel)
         .expect("retained-only runtime publishes through inherited branch authority");
     let retained_plan = builder.current();
     assert_eq!(retained_plan.branches().len(), 1);
@@ -692,16 +729,17 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
             .committed_state()
             .owns_runtime_binding(&mixed_runtime_binding)
     );
-    reap_capture_exact_runtimes(
-        CaptureSessionAuthority::new(source.epoch.session_generation),
-        &mut worker.exact_runtimes,
-        &settings.exact,
+    assert_retired_publication(
+        &mut worker,
+        &hub,
+        &retained_runtime_binding,
+        &retained_frame,
     );
-    assert_eq!(worker.exact_runtimes.iter().count(), 1);
+    reap_and_check(&mut worker, 1);
 
     let mixed_frame = capture_raw(&mut worker, 4, 2, 31);
     worker
-        .publish_exact(&mixed_frame)
+        .publish_exact(&mixed_frame, &cancel)
         .expect("mixed runtime publishes retained and added branches atomically");
     let mixed_plan = builder.current();
     assert_eq!(mixed_plan.branches().len(), 2);
@@ -730,14 +768,20 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     }
     drop(mixed_plan);
 
-    let cancel = AtomicBool::new(false);
-    let active_error = crate::input::screen::CpuPublicationFanoutError::Publisher(
+    let active_error: anyhow::Error = crate::input::screen::CpuPublicationFanoutError::Publisher(
         crate::input::screen::ScreenPublicationHubError::PublisherStale {
             expected: mixed_generation,
             observed: initial_generation,
         },
-    );
-    assert!(!worker.is_retired_publication(&active_error.into(), &cancel));
+    )
+    .into();
+    let active = worker
+        .exact_runtimes
+        .iter()
+        .next()
+        .expect("current runtime");
+    assert!(!active.is_retired_publication(&hub, &cancel, &active_error));
+    assert!(active.is_retired_publication(&hub, &AtomicBool::new(true), &active_error));
     let last_frame = capture_raw(&mut worker, 4, 2, 33);
     let owned_source_id = source.epoch.source_id.clone();
     settings.exact.replace_source_if_current(
@@ -781,34 +825,9 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
         .commit(armed, retirement_revision, graph_generation)
         .unwrap_or_else(|failure| panic!("empty successor plan commits: {}", failure.error()));
     let (_, retirement) = committed.into_parts();
-    // The empty plan can commit before the detached worker receives cancellation.
-    let fanout = worker
-        .exact_runtimes
-        .iter_mut()
-        .next()
-        .and_then(|runtime| runtime.fanout.as_mut())
-        .expect("the worker still holds the mixed plan");
-    let now = Instant::now() + Duration::from_secs(1);
-    let health = super::ScreenPublicationHealth::Healthy;
-    let rejected = fanout
-        .publish_due(&hub, Some(&last_frame), now, health)
-        .expect_err("the hub rejects a late frame");
-    let reduced = fanout
-        .publish_prereduced_physical(&hub, 0, &[0; 4 * 2 * 4], 4, now, now, health)
-        .expect_err("the hub rejects a late reduction");
-    let malformed = fanout
-        .publish_prereduced_physical(&hub, 0, &[], 4, now, now, health)
-        .expect_err("invalid pixels still fail validation");
-    assert!(worker.is_retired_publication(&rejected.into(), &cancel));
-    assert!(worker.is_retired_publication(&reduced.into(), &cancel));
-    assert!(!worker.is_retired_publication(&malformed.into(), &cancel));
-    reap_capture_exact_runtimes(
-        CaptureSessionAuthority::new(source.epoch.session_generation),
-        &mut worker.exact_runtimes,
-        &settings.exact,
-    );
+    assert_retired_publication(&mut worker, &hub, &mixed_runtime_binding, &last_frame);
+    reap_and_check(&mut worker, 0);
     assert!(!settings.exact.owns_source(&owned_source_id));
-    assert_eq!(worker.exact_runtimes.iter().count(), 0);
     for retirement in [retained_retirement, mixed_retirement, retirement] {
         retirement
             .try_reclaim()
@@ -817,7 +836,7 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
 }
 
 #[test]
-fn already_cancelled_exact_preparation_never_creates_runtime_state() {
+fn cancelled_exact_preparation_leaves_no_runtime_before_or_after_installation() {
     let settings = settings(74);
     let mut worker = WaylandAnalysisState::new(
         Arc::clone(&settings),
@@ -832,39 +851,58 @@ fn already_cancelled_exact_preparation_never_creates_runtime_state() {
         .source()
         .expect("captured frame resolves the publication source");
     let mut builder = ScreenPlanBuilder::new();
+    settings.exact.install_hub(builder.publication_hub());
     let revision = InputPublicationDemandRevision::new(1);
     let graph_generation = ScreenInputGraphGeneration::new(1);
-    let mut preparing = builder
-        .prepare(
-            [exact_demand(
-                &source,
-                &settings.exact,
-                ScreenPublicationKind::Surface,
-            )],
-            revision,
-            graph_generation,
-            ScreenAdmissionCapacity::new(u64::MAX, u64::MAX),
-        )
-        .expect("test exact plan prepares");
-    let ticket = preparing
-        .worker_ticket(&source.epoch.source_id)
-        .expect("test source owns an exact worker ticket");
-    let (completion, completed) = tokio::sync::oneshot::channel();
+    let authority = CaptureSessionAuthority::new(source.epoch.session_generation);
+    for already_cancelled in [true, false] {
+        let mut preparing = builder
+            .prepare(
+                [exact_demand(
+                    &source,
+                    &settings.exact,
+                    ScreenPublicationKind::Surface,
+                )],
+                revision,
+                graph_generation,
+                ScreenAdmissionCapacity::new(u64::MAX, u64::MAX),
+            )
+            .expect("test exact plan prepares");
+        let ticket = preparing
+            .worker_ticket(&source.epoch.source_id)
+            .expect("test source owns an exact worker ticket");
+        let (completion, completed) = tokio::sync::oneshot::channel();
 
-    worker.handle_exact_command(CaptureExactCommand::Prepare {
-        authority: CaptureSessionAuthority::new(source.epoch.session_generation),
-        ticket,
-        cancelled: Arc::new(AtomicBool::new(true)),
-        completion,
-    });
+        worker.handle_exact_command(CaptureExactCommand::Prepare {
+            authority,
+            ticket,
+            cancelled: Arc::new(AtomicBool::new(already_cancelled)),
+            completion,
+        });
 
-    let error = completed
-        .blocking_recv()
-        .expect("cancelled preparation reports completion")
-        .expect_err("cancelled preparation cannot return a worker token");
-    assert!(error.to_string().contains("was cancelled"));
-    assert_eq!(worker.exact_runtimes.iter().count(), 0);
-    assert_eq!(settings.exact.owned_source_count(), 0);
+        let result = completed
+            .blocking_recv()
+            .expect("preparation reports completion");
+        if already_cancelled {
+            let error = result.expect_err("cancelled preparation cannot return a worker token");
+            assert!(error.to_string().contains("was cancelled"));
+            drop(preparing.abort());
+        } else {
+            let token = result.expect("worker installs the candidate");
+            preparing
+                .acknowledge(token)
+                .expect("candidate accepts the token");
+            assert_eq!(worker.exact_runtimes.iter().count(), 1);
+            assert_eq!(settings.exact.owned_source_count(), 1);
+            drop(preparing.abort());
+            worker.handle_exact_command(CaptureExactCommand::Reap {
+                authority,
+                completion: None,
+            });
+        }
+        assert_eq!(worker.exact_runtimes.iter().count(), 0);
+        assert_eq!(settings.exact.owned_source_count(), 0);
+    }
 }
 
 #[test]
