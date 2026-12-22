@@ -1019,7 +1019,7 @@ files = {
     "share/hypercolor/skills/probe/SKILL.md": (0o644, b"user skill"),
     "share/hypercolor/agents/agents/agent.md": (0o644, b"agent"),
     "lib/systemd/user/hypercolor.service": (0o644, b"service"),
-    "lib/udev/rules.d/99-hypercolor.rules": (0o644, b"udev"),
+    "lib/udev/rules.d/70-hypercolor.rules": (0o644, b"udev"),
     "etc/modules-load.d/i2c-dev.conf": (0o644, b"i2c-dev"),
 }
 directories = {"share/hypercolor/docs", "share/hypercolor/site"}
@@ -2544,7 +2544,7 @@ fn debian_package_script_maps_release_payload() {
         "linux-arm64) DEB_ARCH=\"arm64\"",
         "install -Dm755 \"${DIST_DIR}/bin/hypercolor-daemon\"",
         "${PACKAGE_ROOT}/usr/lib/systemd/user/hypercolor.service",
-        "${PACKAGE_ROOT}/usr/lib/udev/rules.d/99-hypercolor.rules",
+        "${PACKAGE_ROOT}/usr/lib/udev/rules.d/70-hypercolor.rules",
         "${PACKAGE_ROOT}/usr/lib/modules-load.d/i2c-dev.conf",
         "libwebkit2gtk-4.1-0",
     ] {

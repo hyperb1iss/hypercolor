@@ -46,7 +46,7 @@ registered until someone has proven them safe.
 | `crates/hypercolor-hal/src/drivers/mod.rs` | `pub mod <family>;` |
 | `crates/hypercolor-hal/src/database.rs` | One line that adds your descriptors |
 | `crates/hypercolor-hal/src/smbus_registry.rs` | SMBus only: the probe and the protocol ID |
-| `udev/99-hypercolor.rules` | Permission to open a USB device on Linux |
+| `udev/70-hypercolor.rules` | Permission to open a USB device on Linux |
 | `crates/hypercolor-hal/tests/` | Encoding and registration tests |
 | `data/drivers/vendors/<vendor>.toml` | The public compatibility entry |
 | `e2e/harness/browser-config.toml` | A disabled entry, for a new family only |
@@ -498,7 +498,7 @@ Skip step 5: one existing rule covers all SMBus devices.
 
 ## Step 5: Grant access on Linux
 
-Add a rule for the product to `udev/99-hypercolor.rules`:
+Add a rule for the product to `udev/70-hypercolor.rules`:
 
 ```udev
 # Acme Strip Controller

@@ -93,7 +93,7 @@ a disabled `[drivers.<id>]` entry in `e2e/harness/browser-config.toml`.
 
 1. `descriptors.extend_from_slice(..)` in `src/database.rs`
 2. `stability: DriverStability::Experimental` on every new descriptor
-3. A rule in `udev/99-hypercolor.rules`, scoped to the interface when the vendor
+3. A rule in `udev/70-hypercolor.rules`, scoped to the interface when the vendor
    makes input devices
 4. If one USB ID covers several protocols, a decision about revisions nobody has
    seen, and a test for it. The HAL skill's "Unknown firmware" section explains

@@ -85,7 +85,7 @@ The package needs Ubuntu 24.04 or newer, or Debian 13 or newer. On an older syst
    systemctl --user enable --now hypercolor.service
    ```
 
-4. Replug your USB devices, then [check your access](@/hardware/usb-devices.md#check-your-access). Some systems also need you in the `users` group.
+4. Replug your USB devices, then [check your access](@/hardware/usb-devices.md#check-your-access).
 
 There is no `apt` repository, so new versions do not arrive with your system updates. [Upgrading](#upgrade-hypercolor) covers how to move to one.
 
@@ -171,9 +171,9 @@ After the release installer, copy the rules out of the release you just installe
 
 ```bash
 release="$(dirname "$(dirname "$(readlink -f "$HOME/.local/bin/hypercolor")")")"
-sudo install -Dm644 \
-  "$release/lib/udev/rules.d/99-hypercolor.rules" \
-  /etc/udev/rules.d/99-hypercolor.rules
+sudo rm -f /etc/udev/rules.d/99-hypercolor.rules
+sudo install -Dm644 -t /etc/udev/rules.d \
+  "$release"/lib/udev/rules.d/*-hypercolor.rules
 sudo install -Dm644 \
   "$release/lib/udev/rules.d/70-hypercolor-input.rules" \
   /etc/udev/rules.d/70-hypercolor-input.rules
@@ -185,7 +185,7 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger
 ```
 
-The first rule covers lighting. The second lets effects react to supported keyboards and mice, so leave it out if you do not want that. The `i2c-dev` lines are for motherboard and memory lighting.
+The first file covers lighting. The second lets effects react to supported keyboards and mice, so leave it out if you do not want that. The `i2c-dev` lines are for motherboard and memory lighting. The `rm` line clears out the lighting file from Hypercolor 0.11.0 or older, which had a different name.
 
 From a source checkout, `just udev-install` copies both rules.
 
@@ -272,7 +272,7 @@ systemctl --user daemon-reload
 systemctl --user restart hypercolor.service
 ```
 
-If you copied the udev rules by hand, [copy them again](@/hardware/usb-devices.md#reinstall-the-rules-after-upgrading) after every upgrade, then replug your devices. This matters most when you come from 0.9 or older, because 0.10 narrowed which devices the rules open up.
+If you copied the udev rules by hand, [copy them again](@/hardware/usb-devices.md#reinstall-the-rules-after-upgrading) after every upgrade, then replug your devices. This matters most when you come from 0.11.0 or older, because newer rules work without joining a group, and from 0.9 or older, because 0.10 narrowed which devices the rules open up.
 
 ### From 0.6 or older
 

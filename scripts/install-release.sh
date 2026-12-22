@@ -38,8 +38,11 @@ LAUNCHD_DIR="${HOME}/Library/LaunchAgents"
 LAUNCHD_LABEL="tech.hyperbliss.hypercolor"
 LAUNCHD_PLIST="${LAUNCHD_DIR}/${LAUNCHD_LABEL}.plist"
 
-UDEV_RULES_PATH="/etc/udev/rules.d/99-hypercolor.rules"
+UDEV_RULES_PATH="/etc/udev/rules.d/70-hypercolor.rules"
 INPUT_UDEV_RULES_PATH="/etc/udev/rules.d/70-hypercolor-input.rules"
+# Releases up to 0.11.0 shipped the lighting rules under this name, which
+# sorts too late to grant uaccess.
+OLD_UDEV_RULES_PATH="/etc/udev/rules.d/99-hypercolor.rules"
 
 VERSION=""
 EXPLICIT_VERSION=false
@@ -314,6 +317,25 @@ check_path() {
     esac
 }
 
+# The installer never writes to /etc, so rules the user copied there for an
+# older release outlive the upgrade. Say how to replace them, unless this
+# release is itself old enough to ship the previous name.
+check_udev_rules() {
+    [[ "$OS" == Linux && -f "$OLD_UDEV_RULES_PATH" ]] || return 0
+    local cli release_rules
+    cli="$(readlink -f "${INSTALL_DIR}/hypercolor")" || return 0
+    release_rules="${cli%/bin/*}/lib/udev/rules.d/70-hypercolor.rules"
+    [[ -f "$release_rules" ]] || return 0
+
+    warn "${OLD_UDEV_RULES_PATH} is from an older release"
+    printf "\n"
+    info "Replace it with the rules from this release:"
+    printf "    ${DIM}sudo install -Dm644 %s %s${RESET}\n" "$release_rules" "$UDEV_RULES_PATH"
+    printf "    ${DIM}sudo rm -f %s${RESET}\n" "$OLD_UDEV_RULES_PATH"
+    printf "    ${DIM}sudo udevadm control --reload-rules && sudo udevadm trigger${RESET}\n"
+    printf "\n"
+}
+
 # ─── Main install flow ────────────────────────────────────────────────────────
 
 do_install() {
@@ -334,6 +356,7 @@ do_install() {
     download_release_verifier
     install_release_candidate
     check_path
+    check_udev_rules
 
     # ─── Success summary ──────────────────────────────────────────────────────
 
@@ -393,16 +416,16 @@ do_uninstall() {
         Linux)
             uninstall_raw_linux
 
-            # udev rules
-            if [[ -f "$UDEV_RULES_PATH" ]]; then
+            # udev rules, under the current name and the one older releases used
+            if [[ -f "$UDEV_RULES_PATH" || -f "$OLD_UDEV_RULES_PATH" ]]; then
                 printf "\n"
-                info "udev rules found at ${UDEV_RULES_PATH}"
+                info "udev rules found in ${UDEV_RULES_PATH%/*}"
                 if [[ "$SKIP_CONFIRM" != true ]]; then
                     printf "  Remove udev rules? (requires sudo) [y/N] "
                     read -r answer
                     case "$answer" in
                         [yY]|[yY][eE][sS])
-                            sudo rm -f "$UDEV_RULES_PATH" "$INPUT_UDEV_RULES_PATH"
+                            sudo rm -f "$UDEV_RULES_PATH" "$OLD_UDEV_RULES_PATH" "$INPUT_UDEV_RULES_PATH"
                             sudo udevadm control --reload-rules 2>/dev/null || true
                             success "Removed udev rules"
                             ;;
@@ -411,7 +434,7 @@ do_uninstall() {
                             ;;
                     esac
                 else
-                    sudo rm -f "$UDEV_RULES_PATH" "$INPUT_UDEV_RULES_PATH"
+                    sudo rm -f "$UDEV_RULES_PATH" "$OLD_UDEV_RULES_PATH" "$INPUT_UDEV_RULES_PATH"
                     sudo udevadm control --reload-rules 2>/dev/null || true
                     success "Removed udev rules"
                 fi

@@ -15,25 +15,25 @@ The `.deb`, AUR, and NixOS packages install the rules for you, so you can go str
 - **Release installer:** run the [copy commands in the installation guide](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access). The installer never asks for `sudo`, so it leaves this step to you.
 - **Source checkout:** run `just udev-install`.
 
-Both install two files. `99-hypercolor.rules` allows lighting, including [SMBus](@/hardware/smbus-i2c.md). `70-hypercolor-input.rules` lets effects react to your keys and mouse. Without the second one, lighting still works and reactive effects see no input.
+Both install two files. `70-hypercolor.rules` allows lighting, including [SMBus](@/hardware/smbus-i2c.md). `70-hypercolor-input.rules` lets effects react to your keys and mouse. Without the second one, lighting still works and reactive effects see no input.
 
 ### Check your access
 
-The lighting rules give access to the `users` group. See whether you are in it:
+Replug your device. The rules then let whoever is logged in at the computer use it, with no group to join.
+
+If it still does not open, look at which lighting rules you have:
 
 ```bash
-id -nG
+find /etc/udev/rules.d/ /usr/lib/udev/rules.d/ -name '*-hypercolor.rules'
 ```
 
-If `users` is listed, replug your device and it works. If not, add yourself, then log out and back in, or reboot if Hypercolor is set to keep running while you are logged out:
+`70-hypercolor.rules` is the current file. `99-hypercolor.rules` comes from Hypercolor 0.11.0 or older. On systemd 258 and newer, that older file gives access only to members of the `users` group. `systemctl --version` shows which systemd you have. To fix it, upgrade Hypercolor and [reinstall the rules](#reinstall-the-rules-after-upgrading), or join the group.
+
+You also need the group if the daemon runs while nobody is logged in at the computer, such as on a server you reach over SSH. To join it, run this, then log out and back in, or reboot if Hypercolor is set to keep running while you are logged out:
 
 ```bash
 sudo usermod -aG users $USER
 ```
-
-{% <callout type="info"> %}
-Logging out and back in only helps once you are in the group. On systemd 258 and newer, the group is the only way these rules give you access. Older versions could also grant it at login, which is why some guides leave the group out.
-{% </callout> %}
 
 ### Reinstall the rules after upgrading
 
@@ -42,6 +42,8 @@ Rules you copied into `/etc/udev/rules.d/` do not change when Hypercolor updates
 - **Release installer:** run the [copy commands](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access) again.
 - **Source checkout:** run `just udev-install`.
 - **Packages:** nothing to do. If you ever copied the rules into `/etc/udev/rules.d/` yourself, delete those copies so the packaged ones take effect.
+
+The copy commands and `just udev-install` also delete `/etc/udev/rules.d/99-hypercolor.rules`, the name used up to 0.11.0. If you copied the rules some other way, delete that file yourself, because it keeps granting whatever it granted before.
 
 Then replug your devices or reboot. A device keeps its old permissions until it is connected again.
 
@@ -70,7 +72,7 @@ Start with `hypercolor devices list`. What it shows tells you which problem you 
 1. The rules are installed, in one of these places:
 
    ```bash
-   ls /etc/udev/rules.d/99-hypercolor.rules /usr/lib/udev/rules.d/99-hypercolor.rules
+   find /etc/udev/rules.d/ /usr/lib/udev/rules.d/ -name '*-hypercolor.rules'
    ```
 
 2. The device's node belongs to `users`. Most devices use a `hidraw` node, serial ones use `ttyACM` or `ttyUSB`:
@@ -81,7 +83,7 @@ Start with `hypercolor devices list`. What it shows tells you which problem you 
 
    The right line reads `crw-rw----` and `root users`. If yours says `root root`, replug the device. Other hardware on your PC also has `hidraw` nodes, and those stay `root root`.
 
-3. You are in the `users` group, as shown [above](#check-your-access).
+3. That line has a `+` after `crw-rw----`, which means the person logged in at the computer has access. If there is no `+`, you need the current rules or the `users` group, as explained [above](#check-your-access).
 
 4. No other program is holding the device. See [Conflicting software](@/hardware/conflicting-software.md).
 
@@ -103,7 +105,7 @@ If it keeps happening, open an issue with the log lines that start `Push 2 ident
 
 ## What the rules allow
 
-Any program running as a member of `users` gets the same access Hypercolor does, so the rules open as little as they can. Keyboards, mice, and headsets carry keystrokes and pointer movement next to their lighting, and the rules open only the part Hypercolor uses.
+Any program run by the person logged in at the computer, or by a member of `users`, gets the same access Hypercolor does, so the rules open as little as they can. Keyboards, mice, and headsets carry keystrokes and pointer movement next to their lighting, and the rules open only the part Hypercolor uses.
 
 | Vendor | USB vendor ID | Access |
 |---|---|---|

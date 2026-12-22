@@ -44,7 +44,7 @@ require_path "./usr/share/applications/hypercolor.desktop"
 require_path "./usr/share/doc/hypercolor/copyright"
 require_path "./usr/share/hypercolor/ui/index.html"
 require_path "./usr/lib/systemd/user/hypercolor.service"
-require_path "./usr/lib/udev/rules.d/99-hypercolor.rules"
+require_path "./usr/lib/udev/rules.d/70-hypercolor.rules"
 require_path "./usr/lib/modules-load.d/i2c-dev.conf"
 
 printf 'verified Debian package hypercolor_%s_%s\n' "${VERSION}" "${ARCH}"

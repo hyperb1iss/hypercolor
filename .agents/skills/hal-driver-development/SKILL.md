@@ -189,7 +189,7 @@ and once more with `None` for the product string.
 
 ### 3. udev
 
-Every USB descriptor needs a grant in `udev/99-hypercolor.rules`, scoped to the
+Every USB descriptor needs a grant in `udev/70-hypercolor.rules`, scoped to the
 product and, on any vendor that also makes input devices, to the exact
 interface you open. `tests/udev_rules_tests.rs` evaluates the rules against
 every descriptor and prints the line to add when one is missing.

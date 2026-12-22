@@ -32,13 +32,9 @@ If there are still no nodes, load your chipset's driver too: `sudo modprobe i2c-
 
 ### Install the udev rules
 
-The rule for SMBus is in `99-hypercolor.rules`, the same file USB devices use. The `.deb`, AUR, and NixOS packages install it. After the release installer, [copy it yourself](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access).
+The rule for SMBus is in `70-hypercolor.rules`, the same file USB devices use. The `.deb`, AUR, and NixOS packages install it. After the release installer, [copy it yourself](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access).
 
-The rule gives the `users` group access to every `/dev/i2c-*` node. Check that you are in that group with `id -nG`. If you are not, add yourself, then log out and back in. Logging out without joining the group does not help.
-
-```bash
-sudo usermod -aG users $USER
-```
+The rule lets whoever is logged in at the computer, and members of the `users` group, open every `/dev/i2c-*` node. You need the group only if the daemon runs while nobody is logged in there, or if you still have the older `99-hypercolor.rules`. [Check your access](@/hardware/usb-devices.md#check-your-access) shows how to tell, and how to join.
 
 ### If the bus is blocked
 
@@ -77,7 +73,7 @@ sudo fuser -v /dev/i2c-*
 
 1. `ls /dev/i2c-*` lists nothing: [load the kernel modules](#load-the-kernel-modules).
 2. `ls -l /dev/i2c-*` does not show `crw-rw----` and `users`: the rule is missing or has not run. Install it, then run `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=i2c-dev`.
-3. `id -nG` does not include `users`: add yourself as shown [above](#install-the-udev-rules).
+3. That line has no `+` after `crw-rw----`, and `id -nG` does not include `users`: [check your access](@/hardware/usb-devices.md#check-your-access).
 4. All of that is right: turn on debug logging, scan again, and read the log.
 
    ```bash

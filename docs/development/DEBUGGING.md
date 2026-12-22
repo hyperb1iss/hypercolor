@@ -77,8 +77,8 @@ sweeps, and `--log-level` goes before `detect`.
 ## Permissions
 
 On Linux, `Permission denied` means the udev rules are missing, are out of date,
-or do not cover the device. It can also mean your account is not in the group
-they give access to.
+or do not cover the device. It can also mean the daemon runs outside a local
+login, such as over SSH, under an account that is not in the `users` group.
 [Check your access](../content/hardware/usb-devices.md#check-your-access) shows
 how to tell, and how to fix it.
 
@@ -86,7 +86,7 @@ From a checkout, `just udev-install` copies the current rules and applies them.
 It asks for sudo. Then replug the device, because it keeps its old permissions
 until it is connected again.
 
-`udev/99-hypercolor.rules` grants lighting access per product, never per vendor.
+`udev/70-hypercolor.rules` grants lighting access per product, never per vendor.
 `udev/70-hypercolor-input.rules` lets effects react to supported keyboards and
 mice. `udev/70-hypercolor-input-all.rules` does that for every keyboard and
 mouse. It is opt-in, nothing installs it, and you do not need it to debug

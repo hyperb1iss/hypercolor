@@ -1,9 +1,14 @@
 # Hypercolor device permissions
 # Install: just udev-install
-# Grants access to the physically logged-in user via systemd-logind (TAG+="uaccess").
-# Some hidraw nodes can miss their ACL replay on existing devices, so we also set a
-# conservative fallback group/mode for the supported vendor families.
+# TAG+="uaccess" gives the person logged in at the computer an ACL on each node.
+# GROUP and MODE are the fallback for a daemon with no local session, such as
+# one started over SSH or by a lingering user service before anyone logs in.
 # A replug or reboot is required after installation for existing devices.
+#
+# This file must sort before systemd's 73-seat-late.rules, which turns the
+# `uaccess` tag into the ACL. From systemd 258 on, a tag set after that file
+# grants nothing. It also sorts before 71-seat.rules, which assigns tagged
+# nodes to a seat.
 #
 # hidraw rules name the products Hypercolor registers, never a whole vendor,
 # and on keyboards, mice, and headsets they grant only the HID interface
@@ -585,9 +590,8 @@ SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v31E3p1232d*ic03isc00ip00in02", MODE=
 SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v31E3p1312d*ic03isc00ip00in02", MODE="0660", GROUP="users", TAG+="uaccess"
 
 # ─── Input event nodes ────────────────────────────────────────────────────────
-# Host keyboard/mouse capture lives in 70-hypercolor-input.rules, which MUST
-# sort before systemd's 73-seat-late.rules for `uaccess` to apply. See that
-# file for the vendor list and the ordering rationale.
+# Host keyboard/mouse capture lives in 70-hypercolor-input.rules, which grants
+# no fallback group. See that file for the vendor list and the reason.
 
 # ─── SMBus / I2C ──────────────────────────────────────────────────────────────
 SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", MODE="0660", GROUP="users", TAG+="uaccess"
