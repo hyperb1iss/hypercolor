@@ -540,17 +540,32 @@ fn a_single_channel_device_is_named_by_its_card() {
     assert!(layout_utils::card_lists_channels(2));
 }
 
+/// Whether a search for `query` finds an output of the panel device saved
+/// under `name`.
+fn search_finds(query: &str, name: &str) -> bool {
+    let output = plain_output(name, Some("Panel 22959"));
+    layout_utils::searched_output_names(&output, &panel_device(), query)
+        .iter()
+        .any(|name| name.to_lowercase().contains(query))
+}
+
+#[test]
+fn a_search_finds_an_output_by_any_name_it_has() {
+    assert!(search_finds("desk corner", "Desk corner"));
+    // Somebody chose it, though it reads like a generated one.
+    assert!(search_finds("desk corner", "Desk corner: Panel 22959"));
+    assert!(search_finds("panel 22959", "Desk corner: Panel 22959"));
+    // The device was called this when the output was named.
+    assert!(search_finds("449e.local", "Canvas-449E.local: Panel 22959"));
+}
+
 /// Searching a device by name must not single out the outputs whose saved
 /// names happen to repeat it.
 #[test]
-fn an_output_goes_by_its_own_name_without_the_devices() {
-    let devices = panel_device();
-    let shown = |name: &str| {
-        layout_utils::shown_output_name(&plain_output(name, Some("Panel 22959")), &devices)
-    };
-
-    assert_eq!(shown("Canvas 449E: Panel 22959"), "Panel 22959");
-    assert_eq!(shown("Desk corner"), "Desk corner");
+fn a_search_for_the_device_finds_none_of_its_outputs_by_that_name() {
+    assert!(!search_finds("canvas", "Canvas 449E: Panel 22959"));
+    assert!(!search_finds("canvas", "Canvas-449E.local: Panel 22959"));
+    assert!(search_finds("canvas", "Behind the canvas"));
 }
 
 #[test]

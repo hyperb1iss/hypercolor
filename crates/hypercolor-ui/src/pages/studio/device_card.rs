@@ -107,8 +107,8 @@ struct ComponentRow {
     /// `None` for an Unassigned card or a channel with no placed output,
     /// in which case the row offers no hide toggle.
     output_id: Option<String>,
-    /// What the channel's outputs in this zone are called. A name one was
-    /// given in the layout need not be the channel's.
+    /// What the search knows the channel's outputs in this zone by. A name
+    /// one was given in the layout need not be the channel's.
     output_names: Vec<String>,
     slot_id: String,
     zone_name: Option<String>,
@@ -312,7 +312,9 @@ pub fn StudioDeviceCard(
             let output_id = outputs.first().map(|output| output.id.clone());
             let output_names = outputs
                 .iter()
-                .map(|output| layout_utils::shown_output_name(output, from_ref(&device)))
+                .flat_map(|output| {
+                    layout_utils::searched_output_names(output, from_ref(&device), &query)
+                })
                 .collect();
             // A channel another zone holds belongs to that zone's card; one
             // no zone holds still shows, as it always has.

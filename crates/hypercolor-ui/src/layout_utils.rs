@@ -180,12 +180,29 @@ pub fn rail_output_name(zone: &Output, devices: &[api::DeviceSummary]) -> Option
     })
 }
 
-/// The name an output goes by: the rail's, else the one it is saved under.
-/// Unlike the saved name of an output nobody named, it does not repeat the
-/// device's.
+/// The names a normalized search for `query` knows an output by: the one it
+/// is saved under, and the one the rail shows for it.
+///
+/// Saved names nobody chose repeat the device's. A search the device's own
+/// name answers is for the device, so there a saved name the rail shortens
+/// is left out: it would single out the outputs that repeat the device's.
 #[must_use]
-pub fn shown_output_name(output: &Output, devices: &[api::DeviceSummary]) -> String {
-    rail_output_name(output, devices).map_or_else(|| output.name.clone(), |rail| rail.name)
+pub fn searched_output_names(
+    output: &Output,
+    devices: &[api::DeviceSummary],
+    query: &str,
+) -> Vec<String> {
+    let Some(rail) = rail_output_name(output, devices) else {
+        return vec![output.name.clone()];
+    };
+    let names_device = devices.iter().any(|device| {
+        device.layout_device_id == output.device_id && device.name.to_lowercase().contains(query)
+    });
+    if names_device {
+        vec![rail.name]
+    } else {
+        vec![rail.name, output.name.clone()]
+    }
 }
 
 /// Whether `name` is `channel` alone or behind a device prefix, in either

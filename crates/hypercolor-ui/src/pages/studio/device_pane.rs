@@ -328,7 +328,7 @@ pub fn DevicePane() -> impl IntoView {
                             .unwrap_or_default();
                         let names: Vec<Vec<String>> = own
                             .iter()
-                            .map(|output| output_names(output, devices, bindings))
+                            .map(|output| output_names(output, devices, bindings, &query))
                             .collect();
                         let flags =
                             found_outputs(&query, &names).unwrap_or_else(|| vec![true; own.len()]);
@@ -406,13 +406,14 @@ fn summary_for(registry: &[DeviceSummary], row: &ZoneDeviceRow) -> Option<Device
         .cloned()
 }
 
-/// Every name the pane's search knows an output by.
+/// Every name a search of the pane for `query` knows an output by.
 fn output_names(
     output: &Output,
     devices: &[DeviceSummary],
     bindings: &[api::ComponentBindingSummary],
+    query: &str,
 ) -> Vec<String> {
-    let mut names = vec![layout_utils::shown_output_name(output, devices)];
+    let mut names = layout_utils::searched_output_names(output, devices, query);
     names.extend(output.zone_name.clone());
     let slot = output
         .attachment
