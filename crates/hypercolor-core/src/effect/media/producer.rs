@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use image::ImageError;
 use thiserror::Error;
 
-use super::player::{Opened, Player};
+use super::player::{FrameTime, Opened, Player};
 use super::source::{
     AnimationFormat, AnimationSource, DEFAULT_FRAME_DURATION_US, MediaInput, decode_png_sequence,
     decode_png_sequence_dir, decode_still,
@@ -285,8 +286,29 @@ impl MediaProducer {
         playback: &MediaPlayback,
         elapsed_ms: u64,
     ) -> Option<Canvas> {
+        self.frame_at(
+            consumer,
+            playback,
+            FrameTime::Position(Duration::from_millis(elapsed_ms)),
+        )
+    }
+
+    /// Present a frame at the scheduled render time, excluding pauses.
+    /// Streamed GIF and WebP runs round to their encoded delay unit so
+    /// adjacent deadlines do not repeatedly skip short frames.
+    #[must_use]
+    pub fn frame_for_deadline(
+        &self,
+        consumer: u64,
+        playback: &MediaPlayback,
+        elapsed: Duration,
+    ) -> Option<Canvas> {
+        self.frame_at(consumer, playback, FrameTime::Deadline(elapsed))
+    }
+
+    fn frame_at(&self, consumer: u64, playback: &MediaPlayback, time: FrameTime) -> Option<Canvas> {
         match self.backend.as_ref() {
-            Backend::Player(player) => player.frame(consumer, playback, elapsed_ms),
+            Backend::Player(player) => player.frame(consumer, playback, time),
             Backend::LiveStream(live_stream) => live_stream.latest_frame(),
         }
     }

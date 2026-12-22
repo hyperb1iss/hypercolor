@@ -126,6 +126,10 @@ fn write_gif_frame(encoder: &mut Encoder<&mut Vec<u8>>, rgba: [u8; 4]) {
 }
 
 fn animated_webp_bytes() -> Vec<u8> {
+    animated_webp_run([100; 3], 1)
+}
+
+fn animated_webp_run(delays_ms: [u32; 3], repeats: usize) -> Vec<u8> {
     let frames = [
         encoded_still_webp([255, 0, 0, 255]),
         encoded_still_webp([0, 255, 0, 255]),
@@ -142,15 +146,15 @@ fn animated_webp_bytes() -> Vec<u8> {
         ],
     );
     push_chunk(&mut body, b"ANIM", &[0, 0, 0, 0, 0, 0]);
-    for frame in frames {
+    for (frame, delay) in frames.iter().zip(delays_ms).cycle().take(repeats * 3) {
         let mut payload = Vec::new();
         push_u24_le(&mut payload, 0);
         push_u24_le(&mut payload, 0);
         push_u24_le(&mut payload, 0);
         push_u24_le(&mut payload, 0);
-        push_u24_le(&mut payload, 100);
+        push_u24_le(&mut payload, delay);
         payload.push(0);
-        payload.extend_from_slice(webp_payload_chunks(&frame));
+        payload.extend_from_slice(webp_payload_chunks(frame));
         push_chunk(&mut body, b"ANMF", &payload);
     }
 
@@ -645,6 +649,78 @@ fn gif_ping_pong_timing_is_deterministic() {
         pixel_at(&producer, &playback, 600),
         Rgba::new(255, 0, 0, 255)
     );
+}
+
+fn wait_for_decoded_frames(producer: &MediaProducer, count: usize) {
+    assert!(producer.is_streaming());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while producer.frame_count() < count && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        producer.frame_count() >= count,
+        "stream should buffer {count} frames"
+    );
+}
+
+#[test]
+fn sampling_a_stream_at_an_exact_position_keeps_the_whole_delay() {
+    let colors = numbered_colors(16_400);
+    let producer = MediaProducer::from_bytes(&gif_bytes(1, &colors), "image/gif")
+        .expect("a long GIF should stream");
+    wait_for_decoded_frames(&producer, 2);
+    let playback = MediaPlayback::default();
+    assert_eq!(
+        first_streamed_pixel(&producer, &playback, 0),
+        Some(rgba(colors[0]))
+    );
+    assert_eq!(pixel_at(&producer, &playback, 99), rgba(colors[0]));
+    assert_eq!(
+        streamed_pixel(&producer, &playback, 100, colors[1]),
+        rgba(colors[1])
+    );
+}
+
+#[test]
+fn streamed_webp_preserves_each_frame_across_rounded_delays() {
+    let bytes = animated_webp_run([17, 16, 17], 5_500);
+    let producer = MediaProducer::from_bytes(&bytes, "image/webp").expect("animated WebP");
+    wait_for_decoded_frames(&producer, 30);
+    let playback = MediaPlayback::default();
+    let colors = [
+        Rgba::new(255, 0, 0, 255),
+        Rgba::new(0, 255, 0, 255),
+        Rgba::new(0, 0, 255, 255),
+    ];
+    for (step, expected) in colors.into_iter().cycle().take(30).enumerate() {
+        let tick = Duration::from_nanos(16_666_666);
+        let elapsed = tick * u32::try_from(step).expect("short test");
+        let frame = producer
+            .frame_for_deadline(0, &playback, elapsed)
+            .expect("buffered WebP frame");
+        assert_pixel_near(frame.get_pixel(0, 0), expected);
+    }
+}
+
+#[test]
+fn a_render_deadline_keeps_the_fraction_of_a_millisecond() {
+    let tempdir = tempfile::tempdir().expect("test directory");
+    let colors = numbered_colors(2);
+    write_png(&tempdir.path().join("0.png"), colors[0]);
+    write_png(&tempdir.path().join("1.png"), colors[1]);
+    let producer = MediaProducer::from_png_sequence_dir(tempdir.path(), 16_666)
+        .expect("a 60 fps sequence should decode");
+    let playback = MediaPlayback::default();
+    let pixel = |elapsed| {
+        producer
+            .frame_for_deadline(0, &playback, elapsed)
+            .expect("a resident frame")
+            .get_pixel(0, 0)
+    };
+
+    assert_eq!(pixel(Duration::from_nanos(16_665_999)), rgba(colors[0]));
+    assert_eq!(pixel(Duration::from_nanos(16_666_666)), rgba(colors[1]));
+    assert_eq!(pixel_at(&producer, &playback, 16), rgba(colors[0]));
 }
 
 #[test]

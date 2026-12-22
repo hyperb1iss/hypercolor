@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use hypercolor_types::canvas::Canvas;
 use image::codecs::gif::GifDecoder;
@@ -48,6 +49,11 @@ pub(super) struct RunSize {
 
 /// Frames in presentation order, decoded as they are asked for.
 pub(super) trait FrameSource {
+    /// Smallest delay the format can encode, when it has a fixed unit.
+    fn delay_unit(&self) -> Duration {
+        Duration::ZERO
+    }
+
     /// What one whole run decodes to, when the source can say without
     /// decoding it.
     fn run_size(&self) -> Option<RunSize>;
@@ -298,6 +304,14 @@ fn open_frames(
 }
 
 impl FrameSource for AnimationSource {
+    fn delay_unit(&self) -> Duration {
+        match self.format {
+            AnimationFormat::WebP => Duration::from_millis(1),
+            AnimationFormat::Gif => Duration::from_millis(10),
+            AnimationFormat::Apng => Duration::ZERO,
+        }
+    }
+
     fn run_size(&self) -> Option<RunSize> {
         Some(self.info.run_size())
     }
