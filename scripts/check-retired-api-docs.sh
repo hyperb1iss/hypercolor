@@ -74,12 +74,18 @@ done < <(
   # holding local review notes while CI, on a clean checkout, stayed green.
   if git -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     git -C "$repo_root" ls-files -z -- \
-      'AGENTS.md' '.agents/**/*.md' 'crates/**/*.md' 'docs/**/*.md' \
+      'AGENTS.md' 'README.md' 'CONTRIBUTING.md' '.agents/**/*.md' 'skills/**/*.md' \
+      'python/README.md' 'sdk/**/*.md' 'crates/**/*.md' 'docs/**/*.md' \
       | sed -z "s|^|$repo_root/|"
   else
     find \
       "$repo_root/AGENTS.md" \
+      "$repo_root/README.md" \
+      "$repo_root/CONTRIBUTING.md" \
       "$repo_root/.agents" \
+      "$repo_root/skills" \
+      "$repo_root/python/README.md" \
+      "$repo_root/sdk/packages" \
       "$repo_root/crates" \
       "$repo_root/docs" \
       -type f -name '*.md' -print0
