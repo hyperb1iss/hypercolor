@@ -254,11 +254,19 @@ impl GpuSparkleFlinger {
             return Ok(None);
         };
 
+        #[cfg(not(test))]
+        let timeout = Some(Duration::ZERO);
+        // A withheld map lands on the poll after its last withheld one, however
+        // slow the GPU is, so a test's readbacks are late by an exact count.
+        #[cfg(test)]
+        let timeout = (self.withheld_preview_map_polls.0 == 0
+            || self.withheld_preview_map_polls.1 > 0)
+            .then_some(Duration::ZERO);
         let poll_result =
             if let Some(submission_index) = pending_preview_map.submission_index.clone() {
                 self.device.poll(wgpu::PollType::Wait {
                     submission_index: Some(submission_index),
-                    timeout: Some(Duration::ZERO),
+                    timeout,
                 })
             } else {
                 self.device.poll(wgpu::PollType::Poll)

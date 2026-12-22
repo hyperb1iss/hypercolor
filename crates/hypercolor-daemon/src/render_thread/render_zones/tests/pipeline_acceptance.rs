@@ -423,8 +423,9 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
 }
 
 /// A pipeline on a stepped 60 fps clock showing two overlapping zones, blue
-/// at the canvas center, whose preview readbacks land `late_frames` frames
-/// after the one that composed them. A frame resolves a readback twice.
+/// at the canvas center, whose preview readbacks land exactly `late_frames`
+/// frames after the one that composed them, on a GPU of any speed. A frame
+/// resolves a readback twice.
 async fn late_preview_pipeline(late_frames: u32) -> Option<SteppedPipeline> {
     let registry = builtin_registry();
     let solid_id = builtin_effect_id(&registry, "solid_color");
@@ -588,10 +589,10 @@ async fn late_readbacks_shared_with_the_scene_canvas_keep_each_preview_at_its_ra
             at.len() == 24 / stride && at.windows(2).all(|pair| pair[1] - pair[0] == stride),
             "a {canvas_fps} fps canvas preview beside a {scene_size:?} scene canvas: {published}"
         );
-        assert!(
-            scene_frames >= 12,
-            "the {scene_size:?} scene canvas should keep publishing, not {scene_frames} of 24 \
-             beside a {canvas_fps} fps canvas: {published}"
+        assert_eq!(
+            scene_frames, 12,
+            "one readback at a time, each a frame late, brings the {scene_size:?} scene canvas \
+             a picture every other frame beside a {canvas_fps} fps canvas: {published}"
         );
     }
 }

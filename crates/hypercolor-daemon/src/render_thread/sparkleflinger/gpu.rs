@@ -306,7 +306,7 @@ pub(crate) struct GpuSparkleFlinger {
     #[cfg(test)]
     defer_preview_map_resolve_once: bool,
     /// Resolves each new preview map stays unfinished for, and the current
-    /// map's remaining ones.
+    /// map's remaining ones. A map with none remaining is waited for.
     #[cfg(test)]
     withheld_preview_map_polls: (u32, u32),
     #[cfg(test)]
