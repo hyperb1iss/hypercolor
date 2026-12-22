@@ -54,7 +54,7 @@ link against. On Debian/Ubuntu:
 
 ```bash
 sudo apt install \
-  build-essential pkg-config cmake nasm clang lld \
+  build-essential pkg-config cmake nasm clang lld jq dbus-daemon \
   libudev-dev libusb-1.0-0-dev libhidapi-dev \
   libasound2-dev libpulse-dev libpipewire-0.3-dev libssl-dev \
   libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
@@ -66,9 +66,9 @@ The last two lines (GTK, WebKitGTK, appindicator, rsvg) are only needed for the
 desktop app shell and tray; daemon-only work can skip them. `clang` and `lld`
 are load-bearing: the build wrapper selects them for linking.
 
-Two more worth having: `jq`, which `just verify` needs for the
-`api-doc-route-check` gate, and `ccache`, which the build wrapper picks up
-automatically when installed. Neither is installed by `just setup`.
+The API route check in `just verify` uses `jq`. The Wayland restart test
+uses `dbus-run-session` to launch a private bus with no desktop services.
+The build wrapper also picks up `ccache` when installed.
 
 Building the Servo HTML renderer needs more on top. Passing `--with-servo` to
 the setup script installs the same set:

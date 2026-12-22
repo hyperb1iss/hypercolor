@@ -211,6 +211,10 @@ just cli config set capture.letterbox false --live
 
 ### 3. Portal transitions
 
+- With no screen effect active, connect one screen preview. Close it after
+  the first live frame and wait for the portal session to close. Reopen the
+  preview in the same daemon. Verify a new portal session delivers pixels
+  and the capture status leaves `starting`.
 - Reopen the picker and cancel. Cancellation must not corrupt or partially
   replace the committed source. Record whether an existing last-good stream is
   retained and whether an initial cancelled selection becomes unavailable.
