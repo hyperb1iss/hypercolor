@@ -1,85 +1,27 @@
-//! Preset toolbar — compact single-line preset selector with save/create/edit/delete.
+//! Preset toolbar: the preset list with save, rename, and delete beside it.
 
-use leptos::ev;
 use leptos::prelude::*;
-use leptos_icons::Icon;
-use leptos_use_event_listener::{UseEventListenerOptions, use_event_listener_with_options};
 use std::collections::HashMap;
 
 use crate::api;
 use crate::control_value_json::controls_to_json;
-use crate::icons::{LuLock, LuZap};
 use crate::toasts;
 use crate::zones::shown::SceneEdit;
-use hypercolor_color::Hsl;
-use hypercolor_leptos_ext::events::{document as browser_document, target_closest};
 use hypercolor_types::control::ControlValue;
 
 mod actions;
+mod picker;
 
-use actions::{InlineNameInput, PresetActionButtons};
-
-// ── Per-preset swatch colouring ──────────────────────────────────────────────
-
-/// Derives a vivid, stable swatch colour from a preset's name so every
-/// row in the dropdown is visually distinct. Real control-value extraction
-/// was tried and rejected — most presets in an effect share one or two
-/// "primary palette" colours, which meant every row in a dropdown landed
-/// on the same shared hue. Name hashing gives guaranteed uniqueness across
-/// the group while still being deterministic across reloads, so users
-/// learn to recognise presets by their colour at a glance.
-///
-/// Returns an `"r, g, b"` string ready for interpolation into `rgb(...)`
-/// / `rgba(...)` CSS (including as the `--item-rgb` custom property on
-/// `.preset-option`).
-fn preset_swatch(name: &str) -> String {
-    // Two independent hashes so hue and saturation/lightness don't move in
-    // lockstep — otherwise similar names would produce colour pairs that
-    // sit suspiciously close in both hue and brightness.
-    let h1 = djb2_hash(name);
-    let h2 = djb2_hash_reversed(name);
-
-    let hue = (h1 % 360) as f32;
-    // Keep saturation vivid and lightness in the readable "neon" band so
-    // every swatch reads cleanly against the dropdown's dark background.
-    let saturation = 0.72 + ((h2 % 28) as f32) / 100.0; // 0.72 .. 0.99
-    let lightness = 0.58 + (((h2 / 31) % 18) as f32) / 100.0; // 0.58 .. 0.75
-    hsl_to_rgb_triplet(hue, saturation, lightness)
-}
-
-fn djb2_hash(s: &str) -> u32 {
-    let mut h: u32 = 5381;
-    for b in s.bytes() {
-        h = h.wrapping_mul(33).wrapping_add(u32::from(b));
-    }
-    h
-}
-
-fn djb2_hash_reversed(s: &str) -> u32 {
-    let mut h: u32 = 5381;
-    for b in s.bytes().rev() {
-        h = h.wrapping_mul(33).wrapping_add(u32::from(b));
-    }
-    h
-}
-
-/// Plain HSL → sRGB triplet string — vivid but still within a readable
-/// neon band once the saturation/lightness are pre-clamped by caller.
-///
-/// The kernel clamps saturation and lightness and wraps hue, so a
-/// caller that drifts out of range now degrades to the nearest legal
-/// color instead of relying on the byte cast to saturate for it.
-fn hsl_to_rgb_triplet(h: f32, s: f32, l: f32) -> String {
-    let rgb = Hsl::new(h, s, l).to_rgb();
-    format!("{}, {}, {}", rgb.r, rgb.g, rgb.b)
-}
+use actions::{DeletePrompt, InlineNameInput, PresetActionButtons};
+use picker::PresetPicker;
 
 /// Compact preset toolbar for the preview cabinet's preset strip.
 ///
-/// Single line: `[Preset dropdown] [Save] [+] [···]`. The strip is dark in
-/// both themes and scopes the dark tokens, so the toolbar reads semantic
-/// variables (`var(--text-tertiary)`) rather than Tailwind's root-resolved
-/// color aliases.
+/// The list and the actions share a line, and the actions wrap under the
+/// list where they don't fit. The strip is dark in both themes and scopes
+/// the dark tokens, so the toolbar reads semantic variables
+/// (`var(--text-tertiary)`) rather than Tailwind's root-resolved color
+/// aliases.
 #[component]
 pub fn PresetToolbar(
     /// The active effect's ID.
@@ -88,9 +30,8 @@ pub fn PresetToolbar(
     /// Current live control values — snapshotted when saving.
     #[prop(into)]
     control_values: Signal<HashMap<String, ControlValue>>,
-    /// Category accent color as "r, g, b" string. Drives the dropdown
-    /// chrome (trigger border, popover border, group header glyphs) so
-    /// the toolbar feels tied to whatever effect is currently rendering.
+    /// The effect's own color as "r, g, b", shown as a dot by the preset's
+    /// name.
     #[prop(into)]
     accent_rgb: Signal<String>,
     /// Callback fired after a preset is applied (so parent can refresh controls).
@@ -161,6 +102,7 @@ pub fn PresetToolbar(
         }
     });
 
+    let to_idle = Callback::new(move |()| set_mode.set(ToolbarMode::Idle));
     let selected_preset = Memo::new(move |_| {
         let sid = selected_id.get()?;
         presets.get().into_iter().find(|preset| preset.id == sid)
@@ -221,7 +163,7 @@ pub fn PresetToolbar(
                     Ok(target) => on_applied.run((observed_target, target)),
                     Err(error) => {
                         set_selected_id.set(previous_selection);
-                        toasts::toast_error(&format!("Failed to reset controls: {error}"));
+                        toasts::toast_error(&format!("Couldn't reset the controls: {error}"));
                     }
                 }
             });
@@ -248,14 +190,14 @@ pub fn PresetToolbar(
                 }
                 Err(error) => {
                     set_selected_id.set(previous_selection);
-                    toasts::toast_error(&format!("Failed to apply preset: {error}"));
+                    toasts::toast_error(&format!("Couldn't apply the preset: {error}"));
                 }
             }
         });
     };
 
     // Save over current preset
-    let on_save = move |_: leptos::ev::MouseEvent| {
+    let on_save = move |()| {
         let Some(preset) = selected_preset.get() else {
             return;
         };
@@ -276,9 +218,12 @@ pub fn PresetToolbar(
                 controls: Some(serde_json::Value::Object(controls_json)),
                 tags: None,
             };
-            if api::update_preset(&pid, &req).await.is_ok() {
-                toasts::toast_success("Preset saved");
-                refresh();
+            match api::update_preset(&pid, &req).await {
+                Ok(_) => {
+                    toasts::toast_success("Preset saved");
+                    refresh();
+                }
+                Err(error) => toasts::toast_error(&format!("Couldn't save the preset: {error}")),
             }
         });
     };
@@ -325,14 +270,14 @@ pub fn PresetToolbar(
                         }
                         Err(error) => {
                             toasts::toast_error(&format!(
-                                "Preset created but could not be selected: {error}"
+                                "Preset created, but it couldn't be selected: {error}"
                             ));
                             refresh();
                         }
                     }
                 }
                 Err(error) => {
-                    toasts::toast_error(&format!("Failed to create preset: {error}"));
+                    toasts::toast_error(&format!("Couldn't create the preset: {error}"));
                 }
             }
         });
@@ -360,15 +305,18 @@ pub fn PresetToolbar(
                 ))),
                 tags: None,
             };
-            if api::update_preset(&pid, &req).await.is_ok() {
-                toasts::toast_success("Preset renamed");
-                refresh();
+            match api::update_preset(&pid, &req).await {
+                Ok(_) => {
+                    toasts::toast_success("Preset renamed");
+                    refresh();
+                }
+                Err(error) => toasts::toast_error(&format!("Couldn't rename the preset: {error}")),
             }
         });
     };
 
     // Delete preset
-    let on_delete = move |_: leptos::ev::MouseEvent| {
+    let on_delete = move |()| {
         let Some(preset) = selected_preset.get() else {
             return;
         };
@@ -388,7 +336,7 @@ pub fn PresetToolbar(
                 }
                 Err(error) => {
                     set_selected_id.set(previous_selection);
-                    toasts::toast_error(&format!("Failed to delete preset: {error}"));
+                    toasts::toast_error(&format!("Couldn't delete the preset: {error}"));
                 }
             }
         });
@@ -397,58 +345,59 @@ pub fn PresetToolbar(
     view! {
         <div class="py-0.5">
             {move || {
+                // Untracked: a refreshed preset list must not rebuild a form
+                // someone is typing in.
+                let selected_name = selected_preset
+                    .with_untracked(|preset| preset.as_ref().map(|preset| preset.name.clone()))
+                    .unwrap_or_default();
                 match mode.get() {
-                    ToolbarMode::Idle => {
-                        let on_save = on_save;
-                        let on_delete = on_delete;
-                        view! {
-                            <div class="animate-swap-in">
-                                <PresetSelectorRow
-                                    presets=presets
-                                    selected_id=selected_id
-                                    active_preset_modified=active_preset_modified
-                                    has_editable_selection=has_editable_selection
-                                    reset_refusal=reset_refusal
-                                    accent_rgb=accent_rgb
-                                    on_select=Callback::new(on_select_value)
-                                    on_save=on_save
-                                    on_new=move |_| set_mode.set(ToolbarMode::Creating)
-                                    on_edit=move |_| set_mode.set(ToolbarMode::Renaming)
-                                    on_delete=on_delete
-                                />
-                            </div>
-                        }.into_any()
+                    ToolbarMode::Idle => view! {
+                        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <PresetPicker
+                                presets=presets
+                                selected_id=selected_id
+                                modified=active_preset_modified
+                                reset_refusal=reset_refusal
+                                accent_rgb=accent_rgb
+                                on_select=Callback::new(on_select_value)
+                            />
+                            <PresetActionButtons
+                                editable=has_editable_selection
+                                modified=active_preset_modified
+                                on_save=Callback::new(on_save)
+                                on_new=Callback::new(move |()| set_mode.set(ToolbarMode::Creating))
+                                on_rename=Callback::new(move |()| set_mode.set(ToolbarMode::Renaming))
+                                on_delete=Callback::new(move |()| set_mode.set(ToolbarMode::Deleting))
+                            />
+                        </div>
                     }
-                    ToolbarMode::Creating => {
-                        let on_create = on_create;
-                        view! {
-                            <div class="animate-swap-in">
-                                <InlineNameInput
-                                    placeholder="New preset name..."
-                                    initial=""
-                                    on_submit=Callback::new(move |name: String| on_create(name))
-                                    on_cancel=Callback::new(move |()| set_mode.set(ToolbarMode::Idle))
-                                />
-                            </div>
-                        }.into_any()
+                        .into_any(),
+                    ToolbarMode::Creating => view! {
+                        <InlineNameInput
+                            prompt="Name this preset"
+                            initial=""
+                            on_submit=Callback::new(on_create)
+                            on_cancel=to_idle
+                        />
                     }
-                    ToolbarMode::Renaming => {
-                        let current_name = selected_preset
-                            .get()
-                            .map(|p| p.name.clone())
-                            .unwrap_or_default();
-                        let on_rename = on_rename;
-                        view! {
-                            <div class="animate-swap-in">
-                                <InlineNameInput
-                                    placeholder="Rename preset..."
-                                    initial=current_name
-                                    on_submit=Callback::new(move |name: String| on_rename(name))
-                                    on_cancel=Callback::new(move |()| set_mode.set(ToolbarMode::Idle))
-                                />
-                            </div>
-                        }.into_any()
+                        .into_any(),
+                    ToolbarMode::Renaming => view! {
+                        <InlineNameInput
+                            prompt="Rename this preset"
+                            initial=selected_name
+                            on_submit=Callback::new(on_rename)
+                            on_cancel=to_idle
+                        />
                     }
+                        .into_any(),
+                    ToolbarMode::Deleting => view! {
+                        <DeletePrompt
+                            name=selected_name
+                            on_confirm=Callback::new(on_delete)
+                            on_cancel=to_idle
+                        />
+                    }
+                        .into_any(),
                 }
             }}
         </div>
@@ -460,382 +409,7 @@ enum ToolbarMode {
     Idle,
     Creating,
     Renaming,
-}
-
-/// The main selector row: custom dropdown + action buttons.
-#[component]
-fn PresetSelectorRow(
-    presets: ReadSignal<Vec<api::EffectPresetSummary>>,
-    selected_id: ReadSignal<Option<String>>,
-    active_preset_modified: Signal<bool>,
-    has_editable_selection: Memo<bool>,
-    reset_refusal: Memo<Option<String>>,
-    accent_rgb: Signal<String>,
-    on_select: Callback<String>,
-    on_save: impl Fn(leptos::ev::MouseEvent) + 'static,
-    on_new: impl Fn(leptos::ev::MouseEvent) + 'static,
-    on_edit: impl Fn(leptos::ev::MouseEvent) + 'static,
-    on_delete: impl Fn(leptos::ev::MouseEvent) + 'static,
-) -> impl IntoView {
-    let (is_open, set_is_open) = signal(false);
-
-    // Build the display label for the currently selected item
-    let selected_label = Memo::new(move |_| {
-        let sid = selected_id.get();
-        let Some(ref sid) = sid else {
-            return "Default".to_string();
-        };
-
-        let name = presets
-            .get()
-            .iter()
-            .find(|p| p.id == *sid)
-            .map(|p| p.name.as_str().to_owned());
-        preset_display_label(Some(sid), name.as_deref(), active_preset_modified.get())
-    });
-
-    // The swatch the trigger shows — pulled from whichever preset is
-    // currently selected so the trigger button itself is tinted to match
-    // the row that's "active" in the dropdown.
-    let selected_swatch = Memo::new(move |_| {
-        let sid = selected_id.get()?;
-        presets
-            .get()
-            .iter()
-            .find(|p| p.id == sid)
-            .map(|p| preset_swatch(&p.name))
-    });
-
-    // Has a real (non-Default) preset been picked? Drives the trigger
-    // indicator dot and the accent-leaning background gradient.
-    let has_selection = Memo::new(move |_| selected_id.get().is_some());
-
-    // Close on Escape
-    let on_keydown = move |ev: web_sys::KeyboardEvent| {
-        if ev.key() == "Escape" && is_open.get_untracked() {
-            set_is_open.set(false);
-            ev.prevent_default();
-        }
-    };
-
-    view! {
-        // Phones give the dropdown its own row and drop the actions to a
-        // second row at finger size.
-        <div class="flex items-center gap-2 max-md:flex-wrap max-md:gap-y-1" on:keydown=on_keydown>
-            <Show when=move || is_open.get()>
-                <PresetDropdownDismissHandler set_open=set_is_open />
-            </Show>
-            // Custom dropdown
-            <div class="relative flex-1 min-w-0 preset-dropdown max-md:basis-full">
-                // Trigger button — accent-tinted with the selected preset's
-                // own swatch falling back to the effect category accent.
-                <button
-                    type="button"
-                    class="w-full flex items-center gap-2 border pl-2.5 pr-2 py-[7px] \
-                           text-xs cursor-pointer select-silk-trigger transition-all \
-                           pointer-coarse:min-h-[44px]"
-                    class=("rounded-t-lg", move || is_open.get())
-                    class=("rounded-b-none", move || is_open.get())
-                    class=("rounded-lg", move || !is_open.get())
-                    style=move || {
-                        let tint = selected_swatch.get().unwrap_or_else(|| accent_rgb.get());
-                        let active = has_selection.get() || is_open.get();
-                        let border_alpha = if active { 0.42 } else { 0.18 };
-                        let glow_alpha = if active { 0.12 } else { 0.05 };
-                        format!(
-                            "background: linear-gradient(135deg, \
-                               rgba({tint}, 0.08) 0%, \
-                               rgba(10, 9, 16, 0.72) 60%, \
-                               rgba(10, 9, 16, 0.82) 100%); \
-                             border-color: rgba({tint}, {border_alpha}); \
-                             box-shadow: 0 0 14px rgba({tint}, {glow_alpha}), \
-                                         inset 0 1px 0 rgba(255, 255, 255, 0.04)"
-                        )
-                    }
-                    on:click=move |_| set_is_open.update(|v| *v = !*v)
-                >
-                    // Leading accent dot — pulses when a real preset is active
-                    <span
-                        class="w-1.5 h-1.5 rounded-full shrink-0 transition-all"
-                        class=("animate-pulse", move || has_selection.get())
-                        style=move || {
-                            let tint = selected_swatch.get().unwrap_or_else(|| accent_rgb.get());
-                            let sat = if has_selection.get() { 1.0 } else { 0.4 };
-                            format!(
-                                "background: rgb({tint}); \
-                                 box-shadow: 0 0 8px rgba({tint}, {sat}), \
-                                             0 0 2px rgba({tint}, 1); \
-                                 opacity: {}",
-                                if has_selection.get() { "1" } else { "0.55" }
-                            )
-                        }
-                    />
-
-                    <span
-                        class="flex-1 min-w-0 text-left truncate"
-                        style=move || {
-                            if has_selection.get() {
-                                "color: var(--text-primary); font-weight: 500".to_string()
-                            } else {
-                                "color: var(--text-secondary)".to_string()
-                            }
-                        }
-                    >
-                        {move || selected_label.get()}
-                    </span>
-
-                    <svg
-                        class="w-3 h-3 shrink-0 transition-transform duration-200"
-                        class=("rotate-180", move || is_open.get())
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        style=move || {
-                            let tint = selected_swatch.get().unwrap_or_else(|| accent_rgb.get());
-                            format!("color: rgba({tint}, 0.85)")
-                        }
-                    >
-                        <path d="m6 9 6 6 6-6" />
-                    </svg>
-                </button>
-
-                // Dropdown popover — glass with category-tinted border.
-                <Show when=move || is_open.get()>
-                    <div
-                        class="absolute left-0 right-0 top-full
-                               rounded-b-lg
-                               backdrop-blur-xl
-                               border border-t-0
-                               animate-enter-down
-                               max-h-[340px] overflow-y-auto scrollbar-dropdown py-1"
-                        style=move || {
-                            let tint = accent_rgb.get();
-                            format!(
-                                "z-index: 9999; \
-                                 margin-top: -1px; \
-                                 background: linear-gradient(180deg, \
-                                   rgba(14, 12, 22, 0.92) 0%, \
-                                   rgba(10, 9, 16, 0.94) 100%); \
-                                 border-color: rgba({tint}, 0.38); \
-                                 box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55), \
-                                             0 0 32px rgba({tint}, 0.10), \
-                                             inset 0 1px 0 rgba(255, 255, 255, 0.04)"
-                            )
-                        }
-                        on:pointerdown=|ev: leptos::ev::PointerEvent| ev.stop_propagation()
-                    >
-                        // Default preset option — resets controls to effect defaults
-                        {
-                            let default_swatch = preset_swatch("Default");
-                            view! {
-                                <DropdownItem
-                                    value="".to_string()
-                                    label="Default".to_string()
-                                    swatch_rgb=default_swatch
-                                    refusal=reset_refusal
-                                    is_selected=Signal::derive(move || selected_id.get().is_none())
-                                    on_click=Callback::new(move |val: String| {
-                                        on_select.run(val);
-                                        set_is_open.set(false);
-                                    })
-                                />
-                            }
-                        }
-
-                        // Bundled presets group
-                        {move || {
-                            let all_presets = presets.get();
-                            let bp = all_presets
-                                .iter()
-                                .filter(|preset| preset.origin == api::EffectPresetOrigin::Bundled)
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            let has_user = all_presets
-                                .iter()
-                                .any(|preset| preset.origin == api::EffectPresetOrigin::Saved);
-                            if bp.is_empty() {
-                                return {
-                                    let _: () = view! { <></> };
-                                    ().into_any()
-                                };
-                            }
-                            let tint = accent_rgb.get();
-                            view! {
-                                <>
-                                    {(has_user).then(|| {
-                                        let label_style = format!(
-                                            "color: rgba({tint}, 0.72); \
-                                             text-shadow: 0 0 6px rgba({tint}, 0.3)"
-                                        );
-                                        view! {
-                                            <div class="px-3 pt-2.5 pb-1 flex items-center gap-1.5">
-                                                <div
-                                                    class="h-px flex-1"
-                                                    style=format!(
-                                                        "background: linear-gradient(90deg, \
-                                                           transparent 0%, \
-                                                           rgba({tint}, 0.35) 50%, \
-                                                           transparent 100%)"
-                                                    )
-                                                />
-                                                <span
-                                                    class="text-micro font-mono uppercase tracking-[0.18em]"
-                                                    style=label_style
-                                                >
-                                                    "Built-in"
-                                                </span>
-                                                <div
-                                                    class="h-px flex-1"
-                                                    style=format!(
-                                                        "background: linear-gradient(90deg, \
-                                                           transparent 0%, \
-                                                           rgba({tint}, 0.35) 50%, \
-                                                           transparent 100%)"
-                                                    )
-                                                />
-                                            </div>
-                                        }
-                                    })}
-                                    {bp.into_iter().map(|p| {
-                                        let val = p.id;
-                                        let swatch = preset_swatch(&p.name);
-                                        let option_value = val.clone();
-                                        view! {
-                                            <DropdownItem
-                                                value=val
-                                                label=p.name
-                                                description=p.description.unwrap_or_default()
-                                                swatch_rgb=swatch
-                                                is_selected=Signal::derive(move || selected_id.get().as_deref() == Some(option_value.as_str()))
-                                                on_click=Callback::new(move |val: String| {
-                                                    on_select.run(val);
-                                                    set_is_open.set(false);
-                                                })
-                                            />
-                                        }
-                                    }).collect_view()}
-                                </>
-                            }.into_any()
-                        }}
-
-                        // User presets group
-                        {move || {
-                            let all_presets = presets.get();
-                            let user = all_presets
-                                .iter()
-                                .filter(|preset| preset.origin == api::EffectPresetOrigin::Saved)
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            let has_bundled = all_presets
-                                .iter()
-                                .any(|preset| preset.origin == api::EffectPresetOrigin::Bundled);
-                            if user.is_empty() {
-                                return {
-                                    let _: () = view! { <></> };
-                                    ().into_any()
-                                };
-                            }
-                            let tint = accent_rgb.get();
-                            view! {
-                                <>
-                                    {(has_bundled).then(|| {
-                                        let label_style = format!(
-                                            "color: rgba({tint}, 0.72); \
-                                             text-shadow: 0 0 6px rgba({tint}, 0.3)"
-                                        );
-                                        view! {
-                                            <div class="px-3 pt-2.5 pb-1 flex items-center gap-1.5">
-                                                <div
-                                                    class="h-px flex-1"
-                                                    style=format!(
-                                                        "background: linear-gradient(90deg, \
-                                                           transparent 0%, \
-                                                           rgba({tint}, 0.35) 50%, \
-                                                           transparent 100%)"
-                                                    )
-                                                />
-                                                <span
-                                                    class="text-micro font-mono uppercase tracking-[0.18em]"
-                                                    style=label_style
-                                                >
-                                                    "My Presets"
-                                                </span>
-                                                <div
-                                                    class="h-px flex-1"
-                                                    style=format!(
-                                                        "background: linear-gradient(90deg, \
-                                                           transparent 0%, \
-                                                           rgba({tint}, 0.35) 50%, \
-                                                           transparent 100%)"
-                                                    )
-                                                />
-                                            </div>
-                                        }
-                                    })}
-                                    {user.into_iter().map(|p| {
-                                        let id = p.id.clone();
-                                        let swatch = preset_swatch(&p.name);
-                                        let option_value = id.clone();
-                                        view! {
-                                            <DropdownItem
-                                                value=id
-                                                label=p.name
-                                                description=p.description.unwrap_or_default()
-                                                swatch_rgb=swatch
-                                                is_selected=Signal::derive(move || selected_id.get().as_deref() == Some(option_value.as_str()))
-                                                on_click=Callback::new(move |val: String| {
-                                                    on_select.run(val);
-                                                    set_is_open.set(false);
-                                                })
-                                            />
-                                        }
-                                    }).collect_view()}
-                                </>
-                            }.into_any()
-                        }}
-                    </div>
-                </Show>
-            </div>
-
-            // Phones: the cabinet's preset label leads the actions row.
-            <span
-                class="md:hidden mr-auto inline-flex items-center gap-1.5 text-micro font-mono \
-                       uppercase tracking-[0.18em] font-semibold"
-                style=move || format!("color: rgb({})", accent_rgb.get())
-            >
-                <Icon icon=LuZap width="12px" height="12px" />
-                "Preset"
-            </span>
-
-            // Action buttons
-            <PresetActionButtons
-                has_selection=has_editable_selection
-                on_save=on_save
-                on_new=on_new
-                on_edit=on_edit
-                on_delete=on_delete
-            />
-        </div>
-    }
-}
-
-fn preset_display_label(
-    selected_id: Option<&str>,
-    selected_name: Option<&str>,
-    modified: bool,
-) -> String {
-    let Some(_) = selected_id else {
-        return "Default".to_owned();
-    };
-    let label = selected_name.unwrap_or("Preset unavailable");
-    if modified {
-        format!("{label} (Modified)")
-    } else {
-        label.to_owned()
-    }
+    Deleting,
 }
 
 fn preset_controls_modified(
@@ -845,120 +419,13 @@ fn preset_controls_modified(
     preset != live
 }
 
-/// A single item in the custom dropdown. Painted with its preset's own
-/// swatch colour via the `--item-rgb` custom property on `.preset-option`.
-#[component]
-fn DropdownItem(
-    #[prop(into)] value: String,
-    #[prop(into)] label: String,
-    #[prop(optional, into)] description: String,
-    #[prop(into)] swatch_rgb: String,
-    #[prop(into)] is_selected: Signal<bool>,
-    /// Why the item can't be chosen, when it can't.
-    #[prop(optional, into)]
-    refusal: Signal<Option<String>>,
-    on_click: Callback<String>,
-) -> impl IntoView {
-    let val = value.clone();
-    let swatch_for_dot = swatch_rgb.clone();
-    let has_description = !description.trim().is_empty();
-    view! {
-        <button
-            type="button"
-            class="preset-option w-full text-left pl-4 pr-3 py-[9px] text-xs cursor-pointer \
-                   flex items-center gap-2.5 disabled:cursor-not-allowed disabled:opacity-60"
-            disabled=move || refusal.with(Option::is_some)
-            title=move || refusal.get()
-            class=("preset-option-active", move || is_selected.get())
-            class=("text-[var(--text-tertiary)]", move || !is_selected.get())
-            style=format!("--item-rgb: {swatch_rgb}")
-            on:click=move |_| on_click.run(val.clone())
-        >
-            <span class="flex-1 min-w-0">
-                <span class="block truncate">{label}</span>
-                {has_description.then(|| view! {
-                    <span class="block text-caption leading-relaxed text-[var(--text-tertiary)]/70 mt-0.5 whitespace-normal">
-                        {description.clone()}
-                    </span>
-                })}
-            </span>
-
-            {move || refusal.with(Option::is_some).then(|| view! {
-                <span class="flex shrink-0 text-[var(--status-warning)]">
-                    <Icon icon=LuLock width="11px" height="11px" />
-                </span>
-            })}
-
-            // Right-side "● Now" dot when selected — pulses in the item's
-            // own colour, so the active row's accent bleeds all the way
-            // across from the left bar to the right-side marker.
-            {move || is_selected.get().then(|| {
-                let rgb = swatch_for_dot.clone();
-                view! {
-                    <span
-                        class="w-1.5 h-1.5 rounded-full shrink-0 animate-pulse"
-                        style=format!(
-                            "background: rgb({rgb}); \
-                             box-shadow: 0 0 8px rgba({rgb}, 0.95), \
-                                         0 0 2px rgba({rgb}, 1)"
-                        )
-                    />
-                }
-            })}
-        </button>
-    }
-}
-
-/// Install a one-time document-level pointerdown listener that closes the
-/// dropdown when a press lands outside `.preset-dropdown`. Pointer, not
-/// mouse: a press that starts a drag cancels `pointerdown`, which
-/// suppresses `mousedown`.
-fn install_dropdown_outside_handler(set_open: WriteSignal<bool>) {
-    let Some(doc) = browser_document() else {
-        return;
-    };
-
-    let _ = use_event_listener_with_options(
-        doc,
-        ev::pointerdown,
-        move |ev: leptos::ev::PointerEvent| {
-            let inside = ev
-                .target()
-                .is_some_and(|target| target_closest(Some(target), ".preset-dropdown"));
-
-            if !inside {
-                set_open.set(false);
-            }
-        },
-        UseEventListenerOptions::default().capture(true),
-    );
-}
-
-#[component]
-fn PresetDropdownDismissHandler(set_open: WriteSignal<bool>) -> impl IntoView {
-    install_dropdown_outside_handler(set_open);
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
     use hypercolor_types::control::ControlValue;
 
-    use super::{preset_controls_modified, preset_display_label};
-
-    #[test]
-    fn selected_preset_label_keeps_provenance_when_modified() {
-        assert_eq!(
-            preset_display_label(Some("preset-id"), Some("Night Drive"), true),
-            "Night Drive (Modified)"
-        );
-        assert_eq!(
-            preset_display_label(Some("missing-id"), None, true),
-            "Preset unavailable (Modified)"
-        );
-        assert_eq!(preset_display_label(None, None, false), "Default");
-    }
+    use super::preset_controls_modified;
 
     #[test]
     fn preset_modification_compares_live_layer_controls() {
