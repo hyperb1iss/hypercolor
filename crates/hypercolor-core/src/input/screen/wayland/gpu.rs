@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{Context, ensure};
 use hypercolor_linux_gpu_interop::{
     dmabuf::{CaptureDevice, DmaBufError, DmaBufImporter, texture_format},
-    reduction::capture_textures,
+    reduction::{ReductionPipeline, capture_textures},
 };
 use hypercolor_pipewire_interop::{DmaBufFormat, DmaBufPlane, PackedVideoFormat};
 
@@ -22,6 +22,7 @@ use crate::input::screen::{PlatformGpuApi, PlatformGpuSurface};
 
 pub(super) struct Capture {
     device: CaptureDevice,
+    pipeline: ReductionPipeline,
     importer: DmaBufImporter,
     formats: Vec<DmaBufFormat>,
     slots: Option<[Arc<Slot>; 2]>,
@@ -30,7 +31,7 @@ pub(super) struct Capture {
 struct Slot {
     texture: wgpu::Texture,
     format: NegotiatedFormat,
-    device: CaptureDevice,
+    pipeline: ReductionPipeline,
     _lease: ScreenByteLease,
 }
 
@@ -54,6 +55,9 @@ impl Capture {
         let device = CaptureDevice::try_new()
             .inspect_err(|error| tracing::debug!(%error, "Using shared memory for Wayland capture"))
             .ok()?;
+        let pipeline = ReductionPipeline::new(device.device(), device.queue())
+            .inspect_err(|error| tracing::debug!(%error, "Using shared memory for Wayland capture"))
+            .ok()?;
         let formats = [
             PackedVideoFormat::Bgrx,
             PackedVideoFormat::Bgra,
@@ -72,6 +76,7 @@ impl Capture {
         Some(Self {
             importer: DmaBufImporter::new(&device),
             device,
+            pipeline,
             formats,
             slots: None,
         })
@@ -124,7 +129,7 @@ impl Capture {
             Arc::new(Slot {
                 texture,
                 format,
-                device: self.device.clone(),
+                pipeline: self.pipeline.clone(),
                 _lease: lease.clone(),
             })
         }));
@@ -198,7 +203,7 @@ impl Reduction {
     ) -> anyhow::Result<Self> {
         let quote = PreparedWaylandReduction::quote(fanout.batch())?;
         let lease = admission.try_acquire(quote)?.freeze();
-        let batch = PreparedWaylandReduction::new(slot.device.device(), fanout.batch())?;
+        let batch = PreparedWaylandReduction::new(&slot.pipeline, fanout.batch())?;
         Ok(Self {
             batch,
             _lease: lease,
@@ -223,16 +228,10 @@ impl Reduction {
             slot.format.format,
             PackedVideoFormat::Rgbx | PackedVideoFormat::Bgrx
         );
-        match reduction.batch.publish(
-            slot.device.device(),
-            slot.device.queue(),
-            &slot.texture,
-            opaque,
-            fanout,
-            hub,
-            sequence,
-            captured_at,
-        ) {
+        match reduction
+            .batch
+            .publish(&slot.texture, opaque, fanout, hub, sequence, captured_at)
+        {
             Ok(bytes) => Ok(bytes),
             Err(ReductionError::Gpu(error)) => {
                 *active = None;

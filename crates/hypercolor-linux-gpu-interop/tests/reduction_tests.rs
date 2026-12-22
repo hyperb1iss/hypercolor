@@ -1,7 +1,7 @@
 //! Screen reductions use synthetic pixels and never request a portal session.
 
 use hypercolor_linux_gpu_interop::reduction::{
-    ReductionBatch, ReductionError, SamplingGrid, SamplingSpan, capture_textures,
+    ReductionBatch, ReductionError, ReductionPipeline, SamplingGrid, SamplingSpan, capture_textures,
 };
 
 fn span(start: u32, end: u32) -> SamplingSpan {
@@ -55,6 +55,7 @@ fn selected_planes_reuse_staging_and_preserve_bgra_orientation_and_alpha() {
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .expect("open Vulkan device");
+    let pipeline = ReductionPipeline::new(&device, &queue).expect("compile reduction pipeline");
 
     for (width, height, format) in [
         (0, 3, wgpu::TextureFormat::Rgba8Unorm),
@@ -95,7 +96,11 @@ fn selected_planes_reuse_staging_and_preserve_bgra_orientation_and_alpha() {
         },
     ] {
         assert!(matches!(
-            ReductionBatch::new(&device, [2, 2], std::iter::once(grid(invalid, span(0, 1)))),
+            ReductionBatch::new(
+                &pipeline,
+                [2, 2],
+                std::iter::once(grid(invalid, span(0, 1)))
+            ),
             Err(ReductionError::Span)
         ));
     }
@@ -105,19 +110,18 @@ fn selected_planes_reuse_staging_and_preserve_bgra_orientation_and_alpha() {
         grid(span(1, 2), span(0, 1)),
         grid(span(0, 1), span(1, 2)),
     ];
-    let mut batch = ReductionBatch::new(&device, [2, 2], grids.into_iter()).expect("three routes");
+    let mut batch =
+        ReductionBatch::new(&pipeline, [2, 2], grids.into_iter()).expect("three routes");
     let [wrong, _] =
         capture_textures(&device, 1, 2, wgpu::TextureFormat::Rgba8Unorm).expect("smaller");
     assert!(matches!(
-        batch.execute(&device, &queue, &wrong, false, |_| true),
+        batch.execute(&wrong, false, |_| true),
         Err(ReductionError::Texture)
     ));
     for mask in [0, 1, 2, 4, 0b111, 0b101, 0b011] {
         for opaque in [false, true] {
             let due = |i| mask & (1 << i) != 0;
-            let mapped = batch
-                .execute(&device, &queue, &frame, opaque, due)
-                .expect("reduce");
+            let mapped = batch.execute(&frame, opaque, due).expect("reduce");
             let expected = [[188, 188, 137, 60], [255, 0, 0, 50], [0, 255, 0, 70]];
             assert_eq!(mapped.iter().count(), (0..3).filter(|&i| due(i)).count());
             for (i, pixels) in mapped.iter() {

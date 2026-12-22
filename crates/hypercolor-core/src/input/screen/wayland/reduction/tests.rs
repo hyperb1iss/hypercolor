@@ -2,7 +2,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hypercolor_linux_gpu_interop::reduction::capture_textures;
+use hypercolor_linux_gpu_interop::reduction::{ReductionPipeline, capture_textures};
 
 use super::super::{
     CaptureExactRuntimeOwner, ScreenComputeCapacityPolicy, WaylandExactPublicationShared,
@@ -26,6 +26,7 @@ use crate::input::screen::{
 struct Fixture {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    pipeline: ReductionPipeline,
     cpu: CpuReductionExecutor,
 }
 
@@ -52,7 +53,13 @@ impl Fixture {
             NonZeroU32::new(8).expect("positive tile height"),
         )
         .expect("CPU reduction worker pool");
-        Some(Self { device, queue, cpu })
+        let pipeline = ReductionPipeline::new(&device, &queue).expect("compile reduction pipeline");
+        Some(Self {
+            device,
+            queue,
+            pipeline,
+            cpu,
+        })
     }
 
     fn source(
@@ -154,7 +161,7 @@ impl Fixture {
         let resolved = source.resolved(ScreenSourceSelector::Exact(source.epoch.source_id.clone()));
         let batch = self.cpu.prepare_batch(&resolved, plan.candidate_plan())?;
         assert_eq!(batch.len(), 1);
-        let mut gpu = PreparedWaylandReduction::new(&self.device, &batch)?;
+        let mut gpu = PreparedWaylandReduction::new(&self.pipeline, &batch)?;
         let (width, height) = (native.width(), native.height());
         let pixels: Arc<[u8]> = (0..width * height)
             .flat_map(|n| n.wrapping_mul(0x9E37_79B9).to_le_bytes())
@@ -196,9 +203,7 @@ impl Fixture {
             )?;
             let cpu_time = start.elapsed();
             let start = Instant::now();
-            let reduced = gpu
-                .0
-                .execute(&self.device, &self.queue, &texture, false, |_| true)?;
+            let reduced = gpu.0.execute(&texture, false, |_| true)?;
             let gpu_time = start.elapsed();
             let (index, actual) = reduced.iter().next().expect("mapped output");
             assert_eq!(index, 0);
@@ -350,7 +355,7 @@ fn due_routes_publish_only_the_requested_planes_and_reuse_staging() -> anyhow::R
     let fanout = runtime.fanout.as_mut().expect("bound fanout");
     assert_eq!(fanout.len(), 2);
     assert_eq!(fanout.branch_count(), 3);
-    let mut gpu = PreparedWaylandReduction::new(&fixture.device, fanout.batch())?;
+    let mut gpu = PreparedWaylandReduction::new(&fixture.pipeline, fanout.batch())?;
     let [texture, _] = capture_textures(&fixture.device, 8, 4, wgpu::TextureFormat::Rgba8Unorm)?;
     // Advance only the scheduler, keeping frame timestamps fresh without sleeps.
     let start = Instant::now() + Duration::from_secs(10);
@@ -362,16 +367,7 @@ fn due_routes_publish_only_the_requested_planes_and_reuse_staging() -> anyhow::R
             start + Duration::from_millis(ms),
             ScreenPublicationHealth::Healthy,
         )?;
-        gpu.publish(
-            &fixture.device,
-            &fixture.queue,
-            &texture,
-            true,
-            fanout,
-            &hub,
-            sequence,
-            Instant::now(),
-        )
+        gpu.publish(&texture, true, fanout, &hub, sequence, Instant::now())
     };
     assert!(matches!(
         publish(0, 0, 20),
@@ -407,16 +403,7 @@ fn due_routes_publish_only_the_requested_planes_and_reuse_staging() -> anyhow::R
     // Only the 2 Hz surface follows that tick. Both 1 Hz consumers wait.
     fanout.note_capture_tick(crate::input::screen::CaptureCadence::new(2)?);
     assert_eq!(
-        gpu.publish(
-            &fixture.device,
-            &fixture.queue,
-            &texture,
-            true,
-            fanout,
-            &hub,
-            5,
-            Instant::now(),
-        )?,
+        gpu.publish(&texture, true, fanout, &hub, 5, Instant::now(),)?,
         32
     );
     for branch in builder.current().branches() {

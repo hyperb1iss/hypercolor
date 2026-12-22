@@ -85,10 +85,48 @@ struct Route {
     selected: bool,
 }
 
+/// The shader and submission queue shared by every plan on a capture device.
+#[derive(Clone)]
+pub struct ReductionPipeline {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    compute: wgpu::ComputePipeline,
+}
+
+impl ReductionPipeline {
+    /// Compile before the producer starts sending frames. The shader is
+    /// independent of both the captured display and the requested planes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the device error if the shader or pipeline cannot be created.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self> {
+        checked(device, || {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("screen reduction"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("reduction.wgsl").into()),
+            });
+            let compute = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("screen reduction"),
+                layout: None,
+                module: &module,
+                entry_point: Some("reduce"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            });
+            Ok(Self {
+                device: device.clone(),
+                queue: queue.clone(),
+                compute,
+            })
+        })
+    }
+}
+
 /// Device resources for one set of physical screen reductions.
 pub struct ReductionBatch {
     source_extent: [u32; 2],
-    pipeline: wgpu::ComputePipeline,
+    pipeline: ReductionPipeline,
     transfer: wgpu::Buffer,
     opacity: [wgpu::Buffer; 2],
     routes: Box<[Route]>,
@@ -236,7 +274,7 @@ impl ReductionBatch {
     ///
     /// Returns an error if a grid escapes the source or exceeds device limits.
     pub fn new<X, Y>(
-        device: &wgpu::Device,
+        pipeline: &ReductionPipeline,
         source_extent: [u32; 2],
         grids: impl ExactSizeIterator<Item = SamplingGrid<X, Y>>,
     ) -> Result<Self>
@@ -244,6 +282,7 @@ impl ReductionBatch {
         X: ExactSizeIterator<Item = SamplingSpan>,
         Y: ExactSizeIterator<Item = SamplingSpan>,
     {
+        let device = &pipeline.device;
         let limits = device.limits();
         if source_extent
             .iter()
@@ -252,19 +291,7 @@ impl ReductionBatch {
             return Err(ReductionError::Geometry);
         }
         checked(device, || {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("screen reduction"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("reduction.wgsl").into()),
-            });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("screen reduction"),
-                layout: None,
-                module: &module,
-                entry_point: Some("reduce"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
-            });
-            let layout = pipeline.get_bind_group_layout(1);
+            let layout = pipeline.compute.get_bind_group_layout(1);
             let mut routes = Vec::new();
             routes
                 .try_reserve_exact(grids.len())
@@ -282,7 +309,7 @@ impl ReductionBatch {
             });
             Ok(Self {
                 source_extent,
-                pipeline,
+                pipeline: pipeline.clone(),
                 transfer,
                 opacity,
                 routes: routes.into_boxed_slice(),
@@ -291,15 +318,13 @@ impl ReductionBatch {
     }
 
     /// Dispatch only due physical routes in one submission and map just
-    /// their output planes. The source and queue must use the plan's device.
+    /// their output planes. The source must use the plan's device.
     ///
     /// # Errors
     ///
     /// Rejects a mismatched texture, device errors and unsuccessful readbacks.
     pub fn execute(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         frame: &wgpu::Texture,
         force_opaque: bool,
         selected: impl Fn(usize) -> bool,
@@ -326,11 +351,12 @@ impl ReductionBatch {
                 routes: &mut self.routes,
             });
         }
+        let device = &self.pipeline.device;
         let submitted = checked(device, || {
             let view = frame.create_view(&wgpu::TextureViewDescriptor::default());
             let source = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("screen source"),
-                layout: &self.pipeline.get_bind_group_layout(0),
+                layout: &self.pipeline.compute.get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -351,7 +377,7 @@ impl ReductionBatch {
             });
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-                pass.set_pipeline(&self.pipeline);
+                pass.set_pipeline(&self.pipeline.compute);
                 pass.set_bind_group(0, &source, &[]);
                 for route in self.routes.iter().filter(|route| route.selected) {
                     pass.set_bind_group(1, &route.bindings, &[]);
@@ -379,7 +405,7 @@ impl ReductionBatch {
                 // on its own thread. Check the mapping itself after the wait.
                 encoder.map_buffer_on_submit(&route.readback, wgpu::MapMode::Read, .., |_| {});
             }
-            Ok(queue.submit([encoder.finish()]))
+            Ok(self.pipeline.queue.submit([encoder.finish()]))
         })?;
         device.poll(wgpu::PollType::Wait {
             submission_index: Some(submitted),

@@ -4,7 +4,8 @@
 use std::time::Instant;
 
 use hypercolor_linux_gpu_interop::reduction::{
-    ReductionBatch, ReductionError as GpuError, SamplingGrid, SamplingSpan, SdrCalibration,
+    ReductionBatch, ReductionError as GpuError, ReductionPipeline, SamplingGrid, SamplingSpan,
+    SdrCalibration,
 };
 
 use crate::input::screen::sampling::{CpuAxisInterpolation, CpuStorageAxis, CpuStorageSpan};
@@ -45,7 +46,7 @@ impl PreparedWaylandReduction {
     }
 
     pub(super) fn new(
-        device: &wgpu::Device,
+        pipeline: &ReductionPipeline,
         batch: &PreparedCpuReductionBatch,
     ) -> anyhow::Result<Self> {
         let source = batch.source().config().geometry().storage_extent();
@@ -100,17 +101,14 @@ impl PreparedWaylandReduction {
             }
         });
         Ok(Self(ReductionBatch::new(
-            device,
+            pipeline,
             [source.width(), source.height()],
             grids,
         )?))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn publish(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         frame: &wgpu::Texture,
         force_opaque: bool,
         fanout: &mut PreparedCpuPublicationFanout,
@@ -127,9 +125,7 @@ impl PreparedWaylandReduction {
         }
         let planes = self
             .0
-            .execute(device, queue, frame, force_opaque, |index| {
-                fanout.physical_pending(index)
-            })?;
+            .execute(frame, force_opaque, |index| fanout.physical_pending(index))?;
         let mut readback_bytes = 0;
         for (index, pixels) in planes.iter() {
             readback_bytes += pixels.len() as u64;
