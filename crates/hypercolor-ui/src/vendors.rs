@@ -22,8 +22,9 @@
 //!   originality threshold, with the standard `Restrictions: trademarked`
 //!   caveat). Same nominative-use posture as above.
 //! - **English Wikipedia uploads** — `Fnatic` (SVG), `Roccat` (PNG),
-//!   `Nanoleaf` (PNG). Trademarks of their respective owners; included here
-//!   solely to identify supported hardware.
+//!   `Nanoleaf` (PNG), the last two cropped to their emblems. Trademarks of
+//!   their respective owners; included here solely to identify supported
+//!   hardware.
 //! - **Vendor CDN** — `Glorious` SVG served from the official Glorious
 //!   storefront CDN. Trademark of Glorious LLC, used for nominative
 //!   identification of supported hardware.
@@ -49,8 +50,6 @@ pub enum VendorFont {
     Mono,
     /// Satoshi (loaded via bunny.net) — default cleanly-cut sans
     Sans,
-    /// Orbitron — futuristic / gaming
-    Display,
 }
 
 impl VendorFont {
@@ -58,7 +57,6 @@ impl VendorFont {
         match self {
             Self::Mono => "'JetBrains Mono', ui-monospace, monospace",
             Self::Sans => "'Satoshi', ui-sans-serif, system-ui, sans-serif",
-            Self::Display => "'Orbitron', 'Satoshi', ui-sans-serif, system-ui, sans-serif",
         }
     }
 }
@@ -107,7 +105,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "0, 174, 239",
         secondary_rgb: "30, 215, 255",
         monogram: "AW",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/alienware.svg"),
         image_path: None,
         website: "https://dell.com/alienware",
@@ -143,7 +141,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "255, 16, 16",
         secondary_rgb: "0, 174, 239",
         monogram: "A",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/asus.svg"),
         image_path: None,
         website: "https://asus.com",
@@ -167,7 +165,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "255, 235, 16",
         secondary_rgb: "255, 200, 0",
         monogram: "C",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/corsair.svg"),
         image_path: None,
         website: "https://corsair.com",
@@ -191,7 +189,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "43, 111, 182",
         secondary_rgb: "80, 150, 220",
         monogram: "E",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/evga.svg"),
         image_path: None,
         website: "https://evga.com",
@@ -203,7 +201,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "255, 89, 0",
         secondary_rgb: "255, 140, 60",
         monogram: "FN",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/fnatic.svg"),
         image_path: None,
         website: "https://fnatic.com",
@@ -215,7 +213,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "110, 51, 204",
         secondary_rgb: "250, 117, 0",
         monogram: "GB",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/gigabyte.svg"),
         image_path: None,
         website: "https://gigabyte.com",
@@ -251,7 +249,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "218, 27, 44",
         secondary_rgb: "255, 80, 90",
         monogram: "HX",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/hyperx.svg"),
         image_path: None,
         website: "https://hyperx.com",
@@ -263,7 +261,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "0, 230, 230",
         secondary_rgb: "80, 250, 200",
         monogram: "HY",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: None,
         image_path: None,
         website: "https://hyte.com",
@@ -311,7 +309,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "255, 0, 0",
         secondary_rgb: "220, 30, 30",
         monogram: "MSI",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/msi.svg"),
         image_path: None,
         website: "https://msi.com",
@@ -347,7 +345,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "110, 0, 200",
         secondary_rgb: "165, 80, 255",
         monogram: "NZ",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/nzxt.svg"),
         image_path: None,
         website: "https://nzxt.com",
@@ -371,7 +369,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "225, 53, 255",
         secondary_rgb: "128, 255, 234",
         monogram: "PRSM",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: None,
         image_path: None,
         website: "",
@@ -395,7 +393,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "68, 214, 44",
         secondary_rgb: "100, 240, 80",
         monogram: "R",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/razer.svg"),
         image_path: None,
         website: "https://razer.com",
@@ -407,7 +405,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "0, 144, 220",
         secondary_rgb: "60, 180, 240",
         monogram: "ROC",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: None,
         image_path: Some("/assets/vendors/roccat.png"),
         website: "https://roccat.com",
@@ -431,7 +429,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "255, 84, 0",
         secondary_rgb: "255, 140, 50",
         monogram: "SS",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/steelseries.svg"),
         image_path: None,
         website: "https://steelseries.com",
@@ -443,7 +441,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "220, 20, 60",
         secondary_rgb: "255, 90, 90",
         monogram: "TT",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: Some("/assets/vendors/thermaltake.svg"),
         image_path: None,
         website: "https://thermaltake.com",
@@ -467,7 +465,7 @@ pub const VENDORS: &[VendorBrand] = &[
         primary_rgb: "255, 95, 0",
         secondary_rgb: "255, 150, 60",
         monogram: "WOOT",
-        mark_font: VendorFont::Display,
+        mark_font: VendorFont::Sans,
         svg_path: None,
         image_path: None,
         website: "https://wooting.io",
@@ -521,7 +519,7 @@ impl VendorMarkSize {
         let (chip, base_font, radius) = match self {
             Self::Xs => (16, 9, 4),
             Self::Sm => (24, 12, 6),
-            Self::Md => (40, 18, 10),
+            Self::Md => (40, 18, 8),
         };
         // Shrink font as the wordmark gets longer so it stays inside the chip.
         let font = match monogram_len {
@@ -544,34 +542,37 @@ impl VendorMarkSize {
     }
 }
 
-/// Vendor brand mark — colored chip with embedded SVG (preferred), embedded
-/// image, or wordmark fallback. Tints SVG content via `currentColor` cascade.
+/// Vendor brand mark: a flat, faintly tinted chip with an embedded SVG
+/// (preferred), an embedded image, or a wordmark. The mark leans toward the
+/// theme's text color, so yellow holds up on white and violet on black.
 #[component]
 pub fn VendorMark(
     vendor: VendorBrand,
     #[prop(default = VendorMarkSize::Md)] size: VendorMarkSize,
 ) -> impl IntoView {
     let primary = vendor.primary_rgb;
-    let secondary = vendor.secondary_rgb;
     let display_name = vendor.display_name;
     let (chip_px, font_px, radius_px) = size.dimensions(vendor.monogram.len());
     let inner_px = size.inner_px();
 
     let chip_style = format!(
         "width: {chip_px}px; height: {chip_px}px; border-radius: {radius_px}px; \
-         background: linear-gradient(135deg, rgba({primary}, 0.22) 0%, rgba({secondary}, 0.10) 100%); \
-         border: 1px solid rgba({primary}, 0.55); \
-         box-shadow: inset 0 0 8px rgba({primary}, 0.10), 0 0 8px rgba({primary}, 0.18)"
+         background: rgba({primary}, 0.12)"
+    );
+    let ink = format!("color-mix(in oklab, rgb({primary}) 72%, var(--color-fg-primary))");
+    let label_style = format!(
+        "font-family: {}; font-size: {font_px}px; font-weight: 700; \
+         letter-spacing: -0.04em; line-height: 1; color: {ink}",
+        vendor.mark_font.css_value()
     );
 
     if let Some(svg_path) = vendor.svg_path {
         let svg_href = crate::route_ui::asset_href(svg_path);
         let svg_style = format!(
-            "width: {inner_px}px; height: {inner_px}px; color: rgb({primary}); \
+            "width: {inner_px}px; height: {inner_px}px; color: {ink}; \
              background-color: currentColor; \
              mask: url('{svg_href}') center / contain no-repeat; \
-             -webkit-mask: url('{svg_href}') center / contain no-repeat; \
-             filter: drop-shadow(0 0 3px rgba({primary}, 0.35))"
+             -webkit-mask: url('{svg_href}') center / contain no-repeat"
         );
         return view! {
             <div
@@ -587,16 +588,7 @@ pub fn VendorMark(
 
     if let Some(image_path) = vendor.image_path {
         let image_failed = RwSignal::new(false);
-        let img_style = format!(
-            "width: {inner_px}px; height: {inner_px}px; object-fit: contain; \
-             filter: drop-shadow(0 0 4px rgba({primary}, 0.45))"
-        );
-        let label_style = format!(
-            "font-family: {}; font-size: {font_px}px; font-weight: 700; \
-             letter-spacing: -0.04em; line-height: 1; color: rgb({primary}); \
-             text-shadow: 0 0 6px rgba({primary}, 0.45)",
-            vendor.mark_font.css_value()
-        );
+        let img_style = format!("width: {inner_px}px; height: {inner_px}px; object-fit: contain");
         let mark = vendor.monogram;
         return view! {
             <div
@@ -622,14 +614,7 @@ pub fn VendorMark(
         .into_any();
     }
 
-    let font_family = vendor.mark_font.css_value();
     let mark = vendor.monogram;
-    let label_style = format!(
-        "font-family: {font_family}; font-size: {font_px}px; font-weight: 700; \
-         letter-spacing: -0.04em; line-height: 1; \
-         color: rgb({primary}); \
-         text-shadow: 0 0 6px rgba({primary}, 0.45)"
-    );
 
     view! {
         <div
