@@ -141,7 +141,7 @@ pub(crate) async fn apply_capture_config_transaction(
         .map(|gate| (gate.epoch(), gate.source_identity()));
     let input_manager = state.input_manager();
     let retirement = match input_manager.commit_screen_source_swap(&mut prepared, |commit| {
-        manager
+        let (_, retirement) = manager
             .commit_staged_capture_if_current(
                 expected_config,
                 persistence_authority,
@@ -149,8 +149,24 @@ pub(crate) async fn apply_capture_config_transaction(
                 |install_live| commit.commit(install_live),
             )
             .map_err(CaptureConfigTransactionError::Persist)?
-            .map(|(_, retirement)| retirement)
-            .ok_or(CaptureConfigTransactionError::Conflict)
+            .ok_or(CaptureConfigTransactionError::Conflict)?;
+        // The lifecycle lock still orders these notifications. Detached
+        // workers can finish stopping in the opposite order.
+        if !capture.enabled {
+            state
+                .preview_runtime
+                .retire_screen_previews(input_manager.screen_publication_hub().generation());
+        }
+        if let Err(error) =
+            state
+                .scene_transactions
+                .push(SceneTransaction::SetScreenCaptureConfigured(
+                    capture.enabled,
+                ))
+        {
+            warn!(%error, "Render pipeline stopped before capture state publication");
+        }
+        Ok(retirement)
     }) {
         Ok(retirement) => retirement,
         Err(ScreenSourceSwapCommitError::Conflict(error)) => {
@@ -181,14 +197,6 @@ pub(crate) async fn apply_capture_config_transaction(
         .await
     {
         warn!(%error, "Capture identity persistence task failed");
-    }
-    if let Err(error) = state
-        .scene_transactions
-        .push(SceneTransaction::SetScreenCaptureConfigured(
-            capture.enabled,
-        ))
-    {
-        warn!(%error, "Render pipeline stopped before capture state publication");
     }
     info!(
         enabled = capture.enabled,

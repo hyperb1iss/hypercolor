@@ -1869,7 +1869,7 @@ async fn screen_previews_follow_exact_leases_and_cadence_without_a_scene_lease()
         let assert_pixels = |receiver: &ScreenPreviewWatch, pixels: &[u8]| {
             let frame = receiver.borrow();
             let screen = frame.as_ref().expect("screen frame");
-            assert!(screen.fresh_until.is_some());
+            assert_eq!(screen.plan, hub.generation());
             assert_eq!(screen.canvas.rgba_bytes(), pixels);
         };
         assert_pixels(&high, &a);

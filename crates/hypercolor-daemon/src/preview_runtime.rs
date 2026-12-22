@@ -7,6 +7,7 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 use hypercolor_core::bus::{
     CanvasFrame, HypercolorBus, PreviewKind, WatchLaneStats, ZonePreviewFrame,
 };
+use hypercolor_core::input::screen::planner::ScreenPlanGeneration;
 use hypercolor_types::scene::{SceneId, Zone, ZoneId};
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -328,22 +329,15 @@ pub struct PreviewFrameReceiver {
     demand_registration: PreviewDemandRegistration,
 }
 
-/// An exact capture can expire while its watch stays quiet. Shared
-/// compositor surfaces follow the renderer's own continuity policy.
+/// An exact capture can expire while its watch stays quiet.
 #[derive(Clone, Debug)]
 pub(crate) struct ScreenPreviewFrame {
     pub canvas: CanvasFrame,
-    pub fresh_until: Option<Instant>,
+    pub fresh_until: Instant,
+    pub plan: ScreenPlanGeneration,
 }
 
 pub(crate) type ScreenPreviewWatch = watch::Receiver<Option<ScreenPreviewFrame>>;
-
-impl ScreenPreviewFrame {
-    pub(crate) fn is_fresh(&self) -> bool {
-        self.fresh_until
-            .is_none_or(|deadline| Instant::now() <= deadline)
-    }
-}
 
 enum ScreenPreviewFrames {
     Branch(ScreenPreviewWatch),
@@ -363,15 +357,24 @@ impl ScreenPreviewReceiver {
         }
     }
 
-    pub(crate) fn latest(&mut self) -> Option<ScreenPreviewFrame> {
-        let frame = match &mut self.frames {
-            ScreenPreviewFrames::Branch(rx) => rx.borrow_and_update().clone()?,
-            ScreenPreviewFrames::Shared(rx) => ScreenPreviewFrame {
-                canvas: rx.borrow_and_update().clone(),
-                fresh_until: None,
-            },
+    pub(crate) fn latest(
+        &mut self,
+        retired: Option<ScreenPlanGeneration>,
+    ) -> Option<(CanvasFrame, Option<Instant>)> {
+        let (canvas, deadline) = match &mut self.frames {
+            ScreenPreviewFrames::Branch(rx) => {
+                let frame = rx.borrow_and_update().clone()?;
+                if retired.is_some_and(|plan| frame.plan <= plan)
+                    || Instant::now() > frame.fresh_until
+                {
+                    return None;
+                }
+                (frame.canvas, Some(frame.fresh_until))
+            }
+            // The renderer fences its shared lane at publication.
+            ScreenPreviewFrames::Shared(rx) => (rx.borrow_and_update().clone(), None),
         };
-        (frame.canvas.width > 0 && frame.canvas.height > 0 && frame.is_fresh()).then_some(frame)
+        (canvas.width > 0 && canvas.height > 0).then_some((canvas, deadline))
     }
 }
 
@@ -521,6 +524,7 @@ impl Drop for FramePublicationHold {
 #[derive(Clone, Debug)]
 pub struct PreviewRuntime {
     event_bus: Arc<HypercolorBus>,
+    retired_screen: watch::Sender<Option<ScreenPlanGeneration>>,
     telemetry: Arc<PreviewRuntimeTelemetry>,
     demand_state: Arc<PreviewRuntimeDemandState>,
     interactive_executor: Arc<ArcSwapOption<InteractivePreviewExecutor>>,
@@ -533,6 +537,7 @@ impl PreviewRuntime {
     pub fn new(event_bus: Arc<HypercolorBus>) -> Self {
         Self {
             event_bus,
+            retired_screen: watch::channel(None).0,
             telemetry: Arc::new(PreviewRuntimeTelemetry::default()),
             demand_state: Arc::new(PreviewRuntimeDemandState::default()),
             interactive_executor: Arc::new(ArcSwapOption::empty()),
@@ -706,6 +711,43 @@ impl PreviewRuntime {
     #[must_use]
     pub fn screen_canvas_receiver_count(&self) -> usize {
         usize::try_from(self.screen_canvas_demand().subscribers).unwrap_or(usize::MAX)
+    }
+
+    /// A successful disable invalidates the old plan even if a new capture
+    /// starts before the next relay wake. Stalls and resizes leave it alone.
+    pub(crate) fn retire_screen_previews(&self, through: ScreenPlanGeneration) {
+        self.retired_screen.send_modify(|retired| {
+            *retired = Some(through);
+            // A watch retains its picture even with no subscribers.
+            self.event_bus
+                .screen_canvas_lane()
+                .send_if_modified(|frame| {
+                    if frame.width == 0 {
+                        return false;
+                    }
+                    *frame = CanvasFrame::empty();
+                    true
+                });
+        });
+    }
+
+    pub(crate) fn screen_retirements(&self) -> watch::Receiver<Option<ScreenPlanGeneration>> {
+        self.retired_screen.subscribe()
+    }
+
+    pub(crate) fn screen_plan_retired(&self, plan: ScreenPlanGeneration) -> bool {
+        self.retired_screen
+            .borrow()
+            .is_some_and(|retired| plan <= retired)
+    }
+
+    pub(crate) fn publish_shared_screen(&self, plan: ScreenPlanGeneration, frame: CanvasFrame) {
+        // Serialize the last check and the watch write with a concurrent
+        // disable. A frame composed before the swap can finish after it.
+        let retired = self.retired_screen.borrow();
+        if retired.is_none_or(|through| plan > through) {
+            self.event_bus.screen_canvas_lane().send_replace(frame);
+        }
     }
 
     pub(crate) fn screen_preview_receiver(

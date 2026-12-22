@@ -357,9 +357,8 @@ pub(crate) fn publish_frame_updates(
                 );
             }
             state
-                .event_bus
-                .screen_canvas_lane()
-                .send_replace(screen_frame);
+                .preview_runtime
+                .publish_shared_screen(publication_cadence.screen_preview_plan, screen_frame);
         }
     }
     state

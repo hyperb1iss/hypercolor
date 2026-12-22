@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::ws::Utf8Bytes;
-use hypercolor_core::bus::{PreviewKind, PublicationClock};
+use hypercolor_core::bus::{CanvasFrame, PreviewKind, PublicationClock};
 use hypercolor_core::device::usb_actor_metrics_snapshot;
 use hypercolor_core::engine::RenderLoopState;
 use hypercolor_core::input::{BrowserInputPublicationId, DataSourceKind, InputGraphHandle};
@@ -29,7 +29,7 @@ use hypercolor_leptos_ext::ws::{
     PreviewTransportLimits, ScreenZonesFrame as WireScreenZonesFrame,
     ZonePreviewFrame as WireZonePreviewFrame,
 };
-use hypercolor_types::canvas::{PublishedSurfaceStorageIdentity, SurfaceDescriptor};
+use hypercolor_types::canvas::{Canvas, PublishedSurfaceStorageIdentity, SurfaceDescriptor};
 use hypercolor_types::event::HypercolorEvent;
 use hypercolor_types::sensor::SystemSnapshot;
 use thiserror::Error;
@@ -44,8 +44,9 @@ use super::cache::{
     WS_CANVAS_PAYLOAD_CACHE_HIT_COUNT, WS_CLIENT_COUNT, WS_FRAME_PAYLOAD_BUILD_COUNT,
     WS_FRAME_PAYLOAD_CACHE_HIT_COUNT, WS_SCREEN_CANVAS_HEADER, WS_TOTAL_BYTES_SENT,
     WS_WEB_VIEWPORT_CANVAS_HEADER, cached_display_preview_payload, cached_frame_payload,
-    cached_spectrum_payload, try_encode_cached_canvas_binary_with_header_scaled,
-    try_encode_cached_canvas_preview_binary, try_encode_cached_zone_preview_binary_scaled,
+    cached_spectrum_payload, resolve_canvas_output_size,
+    try_encode_cached_canvas_binary_with_header_scaled, try_encode_cached_canvas_preview_binary,
+    try_encode_cached_zone_preview_binary_scaled,
 };
 use super::protocol::{
     ActiveFramesConfig, MetricsCopies, MetricsDevices, MetricsDisplayLane, MetricsDisplayOutput,
@@ -1361,13 +1362,29 @@ pub(super) async fn publish_preview(
 ) -> bool {
     let payload: PreviewPayload = payload.into();
     loop {
+        // Encoding or a capacity wait may outlive an exact capture.
+        if payload
+            .fresh_until
+            .is_some_and(|until| tokio::time::Instant::now() > until)
+        {
+            return false;
+        }
         let capacity_available = preview_tx.shared.capacity_notify.notified();
         tokio::pin!(capacity_available);
         capacity_available.as_mut().enable();
         match preview_tx.publish(stream.clone(), payload.clone(), None) {
             Ok(_) => return true,
             Err(PreviewOutboundError::ConnectionBusy { .. }) => {
-                capacity_available.await;
+                if let Some(until) = payload.fresh_until {
+                    if tokio::time::timeout_at(until, capacity_available)
+                        .await
+                        .is_err()
+                    {
+                        return false;
+                    }
+                } else {
+                    capacity_available.await;
+                }
             }
             Err(error) => {
                 warn!(channel, %error, "Rejected WebSocket preview publication");
@@ -1821,7 +1838,100 @@ pub(super) async fn relay_canvas(
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScreenPicture {
+    surface: PreviewSurfaceIdentity,
+    config: CanvasConfig,
+    number: u32,
+    timestamp_ms: u32,
+}
+
+impl ScreenPicture {
+    fn shape(config: CanvasConfig) -> (u32, u32, CanvasFormat) {
+        (config.width, config.height, config.format)
+    }
+
+    fn clear(self, format: CanvasFormat) -> Option<Bytes> {
+        let size = resolve_canvas_output_size(
+            self.surface.width,
+            self.surface.height,
+            self.config.width,
+            self.config.height,
+        )
+        .ok()?;
+        // An empty frame cannot be displayed. Scale one opaque pixel to
+        // the last resolved picture size, even during a pending resize.
+        // Keep the next source number free for the first frame on reopen.
+        let black = CanvasFrame::from_owned_canvas(
+            Canvas::try_new(1, 1).ok()?,
+            u32::from(self.number == 0),
+            self.timestamp_ms,
+        );
+        try_encode_cached_canvas_binary_with_header_scaled(
+            &black,
+            format,
+            WS_SCREEN_CANVAS_HEADER,
+            size.width,
+            size.height,
+        )
+    }
+}
+
+/// A new capture may expire in the queue. Finish the clear first so expiry
+/// can never leave the old desktop on screen. Only this viewer waits.
+async fn clear_screen_picture(
+    picture: ScreenPicture,
+    format: CanvasFormat,
+    tx: &PreviewOutboundSender,
+    subscriptions: &mut watch::Receiver<SubscriptionState>,
+) -> PreviewRelayPublish {
+    let stream = PreviewStreamId::Passive(PreviewFrameChannel::ScreenCanvas);
+    // A partial image can fill the connection by itself.
+    if let Err(error) = tx.cancel(&stream) {
+        warn!(%error, "Could not cancel the retired screen preview");
+    }
+    let Some(black) = picture.clear(format) else {
+        return PreviewRelayPublish::Rejected;
+    };
+    let result =
+        publish_preview_while_subscribed(tx, stream.clone(), black, "screen_canvas", subscriptions)
+            .await;
+    if result != PreviewRelayPublish::Published {
+        return result;
+    }
+    loop {
+        let completed = tx.shared.capacity_notify.notified();
+        tokio::pin!(completed);
+        completed.as_mut().enable();
+        if !tx
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .current
+            .contains_key(&stream)
+        {
+            return PreviewRelayPublish::Published;
+        }
+        tokio::select! {
+            () = completed => {}
+            changed = subscriptions.changed() => {
+                if changed.is_err() {
+                    return PreviewRelayPublish::SubscriptionsClosed;
+                }
+                if !subscriptions.borrow().contains(TopicId::ScreenCanvas) {
+                    return PreviewRelayPublish::SubscriptionChanged;
+                }
+            }
+        }
+    }
+}
+
 /// Relay raw screen-source canvas updates to the WebSocket client.
+#[expect(
+    clippy::too_many_lines,
+    reason = "subscription, capture lifetime and send pacing share one relay"
+)]
 pub(super) async fn relay_screen_canvas(
     preview_runtime: Arc<crate::preview_runtime::PreviewRuntime>,
     demands: crate::render_thread::InputPublicationDemandHandle,
@@ -1831,12 +1941,14 @@ pub(super) async fn relay_screen_canvas(
     use hypercolor_core::input::screen::planner::ScreenNativeExecutionPolicy;
 
     let mut active = None::<(CanvasConfig, crate::preview_runtime::ScreenPreviewReceiver)>;
-    let mut last_sent_surface = None::<PreviewSurfaceIdentity>;
+    let mut retirements = preview_runtime.screen_retirements();
+    let mut retired = *retirements.borrow_and_update();
+    let mut visible = None::<ScreenPicture>;
     let mut pending_send = false;
     let mut pacer = PreviewPacer::new();
     let mut refresh = true;
 
-    'relay: loop {
+    loop {
         if refresh {
             refresh = false;
             let config = {
@@ -1844,11 +1956,12 @@ pub(super) async fn relay_screen_canvas(
                 subs.contains(TopicId::ScreenCanvas)
                     .then(|| subs.config_of::<CanvasConfig>(TopicId::ScreenCanvas, None))
             };
+            if config.is_none() {
+                visible = None;
+            }
             let previous = active.as_ref().map(|(config, _)| *config);
             if previous != config {
-                let surface = |config: CanvasConfig| (config.width, config.height, config.format);
-                if previous.map(surface) != config.map(surface) {
-                    last_sent_surface = None;
+                if previous.map(ScreenPicture::shape) != config.map(ScreenPicture::shape) {
                     pacer = PreviewPacer::new();
                 }
                 active = config.and_then(|config| {
@@ -1876,7 +1989,31 @@ pub(super) async fn relay_screen_canvas(
             continue;
         };
 
+        let through = *retirements.borrow_and_update();
+        if through != retired {
+            if let Some(picture) = visible {
+                refresh = true;
+                match clear_screen_picture(
+                    picture,
+                    canvas_config.format,
+                    &preview_tx,
+                    &mut subscriptions,
+                )
+                .await
+                {
+                    PreviewRelayPublish::SubscriptionsClosed => break,
+                    PreviewRelayPublish::SubscriptionChanged => continue,
+                    PreviewRelayPublish::Published | PreviewRelayPublish::Rejected => {}
+                }
+            }
+            retired = through;
+            visible = None;
+            pacer = PreviewPacer::new();
+            pending_send = true;
+            continue;
+        }
         tokio::select! {
+            _ = retirements.changed() => continue,
             changed = receiver.changed() => {
                 if changed.is_err() {
                     // A resize or unsubscribe retires the old route before
@@ -1894,60 +2031,56 @@ pub(super) async fn relay_screen_canvas(
                 refresh = true;
             }
             () = tokio::time::sleep_until(pacer.deadline(canvas_config.fps)), if pending_send => {
-                let Some(frame) = receiver.latest() else {
-                    last_sent_surface = None;
-                    pending_send = false;
+                pending_send = false;
+                let Some((frame, deadline)) = receiver.latest(retired) else {
                     continue;
                 };
-                let surface_identity = preview_surface_identity(&frame.canvas);
-                if last_sent_surface == Some(surface_identity) {
-                    pending_send = false;
+                let surface = preview_surface_identity(&frame);
+                if visible.is_some_and(|last| last.surface == surface
+                    && ScreenPicture::shape(last.config) == ScreenPicture::shape(*canvas_config)) {
                     continue;
                 }
-
-                let payload = try_encode_cached_canvas_binary_with_header_scaled(
-                    &frame.canvas,
+                let Some(encoded) = try_encode_cached_canvas_binary_with_header_scaled(
+                    &frame,
                     canvas_config.format,
                     WS_SCREEN_CANVAS_HEADER,
                     canvas_config.width,
                     canvas_config.height,
-                );
-
-                let Some(payload) = payload.filter(|_| frame.is_fresh()) else {
-                    pending_send = false;
+                ) else {
                     continue;
                 };
-
-                let fresh_until = frame.fresh_until.map(tokio::time::Instant::from_std);
+                let picture = ScreenPicture {
+                    surface,
+                    config: *canvas_config,
+                    number: frame.frame_number,
+                    timestamp_ms: frame.timestamp_ms,
+                };
+                drop(frame);
+                let fresh_until = deadline.map(tokio::time::Instant::from_std);
                 let send = publish_preview_while_subscribed(
                     &preview_tx,
                     PreviewStreamId::Passive(PreviewFrameChannel::ScreenCanvas),
-                    PreviewPayload { encoded: payload, fresh_until },
+                    PreviewPayload { encoded, fresh_until },
                     "screen_canvas",
                     &mut subscriptions,
                 );
-                // A full connection can outlive the source's delivery window.
-                let outcome = if let Some(until) = fresh_until {
-                    let Ok(result) = tokio::time::timeout_at(until, send).await else {
-                        pending_send = false;
-                        continue;
-                    };
-                    result
-                } else {
-                    send.await
+                let outcome = tokio::select! {
+                    biased;
+                    _ = retirements.changed() => continue,
+                    outcome = send => outcome,
                 };
                 match outcome {
-                    PreviewRelayPublish::Published => last_sent_surface = Some(surface_identity),
+                    PreviewRelayPublish::Published => {
+                        visible = Some(picture);
+                        pacer.advance(tokio::time::Instant::now());
+                    }
                     PreviewRelayPublish::Rejected => {}
                     PreviewRelayPublish::SubscriptionChanged => {
+                        pending_send = true;
                         refresh = true;
-                        continue 'relay;
                     }
-                    PreviewRelayPublish::SubscriptionsClosed => break 'relay,
+                    PreviewRelayPublish::SubscriptionsClosed => break,
                 }
-
-                pacer.advance(tokio::time::Instant::now());
-                pending_send = false;
             }
         }
     }
