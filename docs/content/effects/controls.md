@@ -282,7 +282,7 @@ In a shader effect, declare one uniform per control. Its name is `i` plus the ke
 | `text`, `sensor`, `rect` | `float` | Always 0. Read the value in a [hook](@/effects/glsl-effects.md#setup-and-frame-hooks) instead |
 | `asset` | none | Needs no uniform |
 
-The build fails if a control has no uniform. To use another name, set the `uniform` option. The name has to start with `i`, for example `uniform: "iBackgroundColor"`.
+The build fails if a control has no uniform, unless the shader declares no `i` uniforms at all. To use another name, set the `uniform` option. The name has to start with `i`, for example `uniform: "iBackgroundColor"`.
 
 ## Presets
 

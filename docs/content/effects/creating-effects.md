@@ -7,7 +7,7 @@ template = "page.html"
 
 This page takes you from an empty folder to an effect of your own running in Hypercolor. You need [Bun](@/effects/setup.md#install-bun) and a running Hypercolor. You do not need any RGB hardware, because the app shows a live preview of everything it renders.
 
-You will write a canvas effect: a TypeScript function that draws a picture, many times a second. Hypercolor stretches that picture over your layout and gives each LED the color underneath it. If you would rather write a shader, a face for an LCD, or plain HTML, [the overview](@/effects/_index.md#pick-an-authoring-path) compares the options. The build and install steps below stay the same.
+You will write a canvas effect: a TypeScript function that draws a picture, many times a second. Hypercolor stretches that picture over your layout and gives each LED the color underneath it. If you would rather write a shader, a face for an LCD, or plain HTML, [the overview](@/effects/_index.md#pick-an-authoring-path) compares the options. Shaders and faces build and install with the same steps as below. A plain HTML effect needs no build: [install the file itself](@/effects/publishing.md).
 
 ## Scaffold a workspace
 
@@ -106,7 +106,7 @@ Result: PASS
 If the build stops with an error, [effect troubleshooting](@/effects/troubleshooting.md) explains the common ones.
 
 {% <callout type="warning" title="Reacting to sound or input"> %}
-An effect that reads audio must set `audio: true` in its options, and one that reads the keyboard, mouse, or touch must set `input: true`. The build fails if you forget. See [audio](@/effects/audio.md) and [input and touch](@/effects/typescript-effects.md#input-and-touch).
+An effect that reads audio must set `audio: true` in its options, and one that reads the keyboard, mouse, or touch must set `input: true`. The build fails if you forget, but it checks only `main.ts`. If a helper file does the reading, nothing warns you and the effect gets no data. See [audio](@/effects/audio.md) and [input and touch](@/effects/typescript-effects.md#input-and-touch).
 {% </callout> %}
 
 ## Put it on your lights

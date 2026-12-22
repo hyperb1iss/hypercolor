@@ -57,7 +57,8 @@ It prints a line for each file. A check mark is an effect, a diamond a display f
 
 The build stops at the first effect that
 
-- reads sound without `audio: true`, or input without `input: true`,
+- reads sound without `audio: true`, or input without `input: true` (it checks the
+  entry file only, not your helper files),
 - has a control with no matching uniform in its shader,
 - or never calls `canvas()`, `effect()`, or `face()`.
 

@@ -79,16 +79,19 @@ Install one HTML effect. Send a multipart form with the file in a field named `f
 curl -F "file=@dist/aurora.html" http://localhost:9420/api/v1/effects/install
 ```
 
-It answers `201` with the installed effect in `data`:
+It answers `201` with the installed effect:
 
 ```json
 {
-  "id": "e77d0339-0967-495f-bf5c-b57fcfbc5faf",
-  "name": "Aurora",
-  "path": "/home/you/.local/share/hypercolor/effects/user/aurora.html",
-  "controls": 3,
-  "presets": 1,
-  "console_after": 42
+  "data": {
+    "id": "e77d0339-0967-495f-bf5c-b57fcfbc5faf",
+    "name": "Aurora",
+    "path": "/home/you/.local/share/hypercolor/effects/user/aurora.html",
+    "controls": 3,
+    "presets": 1,
+    "console_after": 42
+  },
+  "meta": { "api_version": "1.0", "request_id": "req_…", "timestamp": "…Z" }
 }
 ```
 

@@ -232,11 +232,11 @@ export default canvas(
 );
 ```
 
-The build fails if you read sound and forget the option. With nothing playing, levels and beats fall to 0, so give the effect some life of its own for quiet moments. [Audio](@/effects/audio.md) lists every field and helps you pick one.
+The build fails if `main.ts` reads sound and you forget the option. It does not look into helper files. With nothing playing, levels and beats fall to 0, so give the effect some life of its own for quiet moments. [Audio](@/effects/audio.md) lists every field and helps you pick one.
 
 ## Input and touch
 
-An effect can react to the keyboard, the mouse, and to devices with their own touch surfaces and buttons, such as a ROLI Lightpad or an Ableton Push 2. Set `input: true` and call `getInputData()` inside your draw function. This effect starts a ring wherever something is touched, clicked, or pressed:
+An effect can react to the keyboard, the mouse, and to devices with their own touch surfaces and buttons, such as a ROLI Lightpad or an Ableton Push 2. Set `input: true` and call `getInputData()` inside your draw function. This effect starts a ring wherever something is touched or clicked:
 
 ```typescript
 import { canvas, getInputData, num } from "hypercolor";
@@ -289,7 +289,7 @@ export default canvas.stateful(
 );
 ```
 
-The build fails if you read input and forget the option. People also have to allow keyboard and mouse capture before those reach any effect, and the app asks them when they apply yours. [Input and screen capture](@/guide/input-capture.md) shows what they see. Touch surfaces and device buttons work without that permission.
+The build fails if `main.ts` reads input and you forget the option. It does not look into helper files. People also have to allow keyboard and mouse capture before those reach any effect, and the app asks them when they apply yours. [Input and screen capture](@/guide/input-capture.md) shows what they see. Touch surfaces and device buttons work without that permission.
 
 ### Keys
 

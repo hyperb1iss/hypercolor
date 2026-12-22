@@ -107,7 +107,7 @@ Describe a scene and how it moves. "A molten ring that throws off flares" gives 
 
 ### For a shader
 
-Shaders suit pictures where every pixel is computed, such as noise, tunnels, and plasma. Replace the lines about `canvas.stateful`, `setup`, and `paletteControl` with this:
+Shaders suit pictures where every pixel is computed, such as noise, tunnels, and plasma. Take out the lines about `canvas.stateful`, `setup`, and `paletteControl`, the rules about reading `ctx.canvas`, clearing, and `dt`, and the last line. Put this in their place:
 
 ```text
 Write two files: effects/<folder-name>/main.ts and
@@ -129,7 +129,7 @@ Every control needs a uniform named i plus its key with a capital letter:
 With audio: true you can declare these float uniforms, from 0 to 1:
 iAudioLevel, iAudioBass, iAudioMid, iAudioTreble, iAudioBeatPulse,
 iAudioOnsetPulse.
-Drop the rules about dt and clearing. Compute everything from iTime.
+Compute everything from iTime. Reply with both complete files and nothing else.
 ```
 
 ## Give it an example
@@ -146,7 +146,7 @@ A model copies good habits from good code. Paste one of these below the prompt a
 
 ```bash
 bunx tsc --noEmit            # finds functions the model made up
-bun run build                # finds missing flags and uniforms
+bun run build                # finds missing uniforms, and missing flags in main.ts
 bun run ship:daemon          # sends it to Hypercolor
 hypercolor effects activate "Ember Halo"
 hypercolor effects console --level warn

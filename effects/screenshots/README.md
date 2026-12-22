@@ -51,8 +51,9 @@ Leave out `--effect` to do them all. Then commit the `cover.webp` files.
 - `sync-covers` leaves existing covers alone unless you pass `--force`. Without a
   draft it falls back to `docs/static/img/effects/<slug>.webp`. `--dry-run` only
   prints what it would do. Note that `--effect` takes the folder name here.
-- Effects that show your screen are skipped on purpose, so nothing from your
-  desktop ends up in published art. So are utility effects.
+- The built-in effects that show your screen are skipped on purpose, so nothing
+  from your desktop ends up in published art. So are utility effects. An effect of
+  your own that reads the screen is not recognized, so check its pictures.
 - An effect that needs sound looks empty in a capture. Play something while it
   runs.
 - For an effect that reacts to keys or touch, skip the daemon and take one frame of

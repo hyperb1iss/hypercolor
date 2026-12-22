@@ -69,7 +69,7 @@ The render pipeline runs on its own thread. On every tick:
 3. The **spatial sampler** reads that canvas at the position of every LED.
 4. Encoded frames go out to all devices in parallel over USB, SMBus, serial, or the network.
 
-Effects use normalized coordinates, so the same effect fits any canvas size. Canvas size and
+Layouts store positions as fractions of the canvas, so the same layout fits any canvas size. Canvas size and
 target frame rate both change live. [Architecture](@/architecture/_index.md) goes deeper.
 
 ---
