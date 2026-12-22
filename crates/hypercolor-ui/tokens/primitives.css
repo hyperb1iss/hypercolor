@@ -39,7 +39,11 @@
     /* The two steps below Tailwind's text-xs. Micro is the floor: nothing in
        the UI renders smaller. */
     --text-micro:   10px;
+    --text-micro--font-weight: 500;
+    --text-micro--letter-spacing: 0.02em;
     --text-caption: 11px;
+    --text-caption--font-weight: 500;
+    --text-caption--letter-spacing: 0.01em;
 
     /* ── Motion ── */
     --ease-silk:    cubic-bezier(0.4, 0, 0.2, 1);

@@ -137,9 +137,16 @@
 html {
     font-size: 112.5%;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
-    text-rendering: optimizeLegibility;
+    /* Subpixel glyph positioning. Without it Chromium on Linux snaps every
+       advance to a whole pixel at 1x, and small Satoshi loses its spaces. */
+    text-rendering: geometricPrecision;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+}
+
+/* The browser resets text-rendering on form controls, so they opt back in. */
+button, input, select, textarea {
+    text-rendering: inherit;
 }
 
 body {

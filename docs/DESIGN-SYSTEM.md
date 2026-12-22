@@ -363,6 +363,11 @@ in a stack without one of those three behind it silently falls back. Because
 Satoshi is variable, every weight the type scale asks for (including 600)
 renders as a true instance rather than a synthesized one.
 
+Text renders with `text-rendering: geometricPrecision`. Chromium on Linux
+otherwise snaps glyph advances to whole pixels on a 1x display, which closes up
+the word spaces in small Satoshi. Form controls reset the property, so the base
+styles hand it back to them.
+
 **Sora** is the display face, and it has exactly one job: `.page-title` in
 `input.css`, at 21px, weight 500, +0.02em tracking, with an accent-forward
 gradient clipped to the glyphs (a bright tint of the page's accent leading into
