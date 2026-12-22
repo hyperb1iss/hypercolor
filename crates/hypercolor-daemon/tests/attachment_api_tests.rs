@@ -13,6 +13,8 @@ use tower::ServiceExt;
 use hypercolor_core::config::ConfigManager;
 use hypercolor_daemon::api;
 use hypercolor_daemon::app_state::AppState;
+use hypercolor_daemon::attachment_profiles::ComponentProfileStore;
+use hypercolor_daemon::persistence::AtomicFileWriter;
 use hypercolor_driver_api::{BackendInfo, DeviceBackend};
 use hypercolor_types::device::{
     ConnectionType, DeviceCapabilities, DeviceColorFormat, DeviceError, DeviceFamily,
@@ -636,17 +638,17 @@ async fn device_attachment_profile_flow_persists_and_clears() {
     );
 }
 
-/// A client that lost the answer asks again, so what a device lists has to
-/// be what will still be there after a restart.
+/// A write that fails stays queued until storage takes it, so a device has to
+/// go on listing the change: the file will hold it, and so will a restart.
 #[tokio::test]
-async fn a_profile_change_that_cannot_be_stored_is_not_listed() {
+async fn a_profile_change_storage_refuses_is_listed_as_it_will_land() {
     let guard = TestDataDirGuard::new().await;
     let state = Arc::new(AppState::new_with_data_dir(guard.data_dir.clone()));
     let app = test_app_with_state(Arc::clone(&state));
     let device_id = insert_test_device(&state, "Desk Strip").await;
     let uri = format!("/api/v1/devices/{device_id}/attachments");
-    let template_id = "unstored-test-strip";
-    create_template(&app, template_id, "Unstored Test Strip", 12).await;
+    let template_id = "refused-test-strip";
+    create_template(&app, template_id, "Refused Test Strip", 12).await;
     let named = |name: &str| {
         json!({ "bindings": [{
             "slot_id": "main",
@@ -656,22 +658,34 @@ async fn a_profile_change_that_cannot_be_stored_is_not_listed() {
             "led_offset": 0
         }] })
     };
-    let stored = send_json(&app, "PUT", uri.as_str(), named("Stored")).await;
+    let stored = send_json(&app, "PUT", uri.as_str(), named("Before")).await;
     assert_eq!(stored.status(), StatusCode::OK);
 
-    // A directory in the file's place refuses every write to it.
-    std::fs::remove_file(guard.attachment_profiles_path()).expect("profiles should be stored");
-    std::fs::create_dir(guard.attachment_profiles_path()).expect("path should be free");
+    let path = guard.attachment_profiles_path();
+    let writer = AtomicFileWriter::new(&path).expect("profiles should have a writer");
+    let landed = || {
+        writer
+            .flush(Duration::from_secs(10))
+            .expect("the queued write should land");
+        ComponentProfileStore::load(&path)
+            .expect("profiles should load")
+            .get(&device_id.to_string())
+            .map(|profile| profile.bindings[0].name.clone())
+    };
 
-    let changed = send_json(&app, "PUT", uri.as_str(), named("Never stored")).await;
+    writer.set_injected_replace_failures(1);
+    let changed = send_json(&app, "PUT", uri.as_str(), named("After")).await;
     assert_eq!(changed.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let listed = body_json(send_empty(&app, "GET", uri.as_str()).await).await;
-    assert_eq!(listed["data"]["bindings"][0]["name"], "Stored");
+    assert_eq!(landed(), Some(Some("After".to_owned())));
+    assert_eq!(listed["data"]["bindings"][0]["name"], "After");
 
+    writer.set_injected_replace_failures(1);
     let cleared = send_empty(&app, "DELETE", uri.as_str()).await;
     assert_eq!(cleared.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let listed = body_json(send_empty(&app, "GET", uri.as_str()).await).await;
-    assert_eq!(listed["data"]["bindings"][0]["name"], "Stored");
+    assert_eq!(landed(), None);
+    assert_eq!(listed["data"]["bindings"], json!([]));
 }
 
 #[tokio::test]
