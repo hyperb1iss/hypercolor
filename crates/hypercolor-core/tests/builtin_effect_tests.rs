@@ -761,6 +761,40 @@ fn audio_pulse_responds_to_beat() {
 }
 
 #[test]
+fn audio_pulse_can_widen_an_offscreen_ring_back_into_view() {
+    let mut renderer = AudioPulseRenderer::new();
+    let mut audio = AudioData::silence();
+    audio.rms_level = 0.125;
+    let floor = renderer
+        .render_frame(&frame_with_audio(0.0, &audio))
+        .expect("ambient floor");
+
+    // At radius 1.296 even the inner edge of the default ring is past the corners.
+    audio.beat_detected = true;
+    let beat = FrameInput {
+        delta_secs: 0.6,
+        ..frame_with_audio(0.6, &audio)
+    };
+    let mut canvas = renderer.render_frame(&beat).expect("offscreen ring");
+    assert_eq!(canvas.as_rgba_bytes(), floor.as_rgba_bytes());
+
+    renderer.apply_test_control("wave_width", &ControlValue::Float(0.5));
+    audio.beat_detected = false;
+    let paused = FrameInput {
+        delta_secs: 0.0,
+        ..frame_with_audio(0.6, &audio)
+    };
+    renderer
+        .render_into(&paused, &mut canvas)
+        .expect("wider ring");
+    assert_ne!(top_left(&canvas), top_left(&floor));
+    assert_eq!(
+        canvas.get_pixel(W / 2, H / 2),
+        floor.get_pixel(W / 2, H / 2)
+    );
+}
+
+#[test]
 fn audio_pulse_beat_does_not_brighten_far_field() {
     let mut r = AudioPulseRenderer::new();
     r.init(&make_metadata("audio_pulse")).expect("init");
