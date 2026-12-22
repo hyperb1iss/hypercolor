@@ -1,6 +1,8 @@
 #![deny(missing_docs)]
 
-//! Linux GPU interop helpers for Servo effect frames.
+//! Linux GPU interop for Servo effect frames and PipeWire screen capture.
+
+pub mod reduction;
 
 pub use hypercolor_gpu_frame::{
     FrameOrigin, GpuFrameImportError, GpuFrameImportFallbackReason, ImportedEffectFrame,

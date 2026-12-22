@@ -511,6 +511,68 @@ fn surface_letterbox_fill_modes_preserve_content_and_alpha() {
 }
 
 #[test]
+fn portrait_rows_keep_their_own_edges_and_alpha_with_asymmetric_padding() {
+    let solid = [9, 49, 123, 71];
+    for format in [CapturePixelFormat::Rgba8, CapturePixelFormat::Bgra8] {
+        for fill in [
+            ScreenLetterboxFill::Transparent,
+            ScreenLetterboxFill::Solid(solid),
+            ScreenLetterboxFill::EdgeExtend,
+        ] {
+            let fixture = SurfaceFixture::new(
+                2,
+                5,
+                5,
+                5,
+                ScreenAspectPolicy::Contain,
+                ScreenProcessingProfileConfig {
+                    target_pixel_format: format,
+                    letterbox_fill: fill,
+                    ..ScreenProcessingProfileConfig::default()
+                },
+            );
+            let mut materializer = PreparedCpuSurfaceMaterializer::prepare_stateful(
+                &fixture.descriptor,
+                fixture.generation,
+            )
+            .expect("portrait surface prepares");
+            let mut physical = Vec::new();
+            let mut expected = Vec::new();
+            for y in 0..5 {
+                let a = encoded_pixel([16 + y, 53, 83, 19 + y], format);
+                let b = encoded_pixel([91, 137, 181 + y, 213 - y], format);
+                physical.extend([a, b]);
+                let (left, right) = match fill {
+                    ScreenLetterboxFill::Transparent => ([0; 4], [0; 4]),
+                    ScreenLetterboxFill::Solid(color) => {
+                        let pixel = encoded_pixel(color, format);
+                        (pixel, pixel)
+                    }
+                    ScreenLetterboxFill::EdgeExtend => (a, b),
+                };
+                expected.extend([left, a, b, right, right]);
+            }
+            let now = Instant::now();
+            let mut publication = fixture.publication(1, now);
+            materializer
+                .stage(
+                    fixture.generation,
+                    &fixture.physical,
+                    physical.as_flattened(),
+                    now,
+                    false,
+                    &mut publication,
+                )
+                .expect("portrait rows stage");
+            assert_eq!(
+                publication.surface_pixels_mut().expect("writable plane"),
+                expected.as_flattened(),
+            );
+        }
+    }
+}
+
+#[test]
 fn surface_fill_is_exact_after_tuning_for_rgba_and_bgra() {
     let tuning = ColorTuning {
         saturation: 1.6,
@@ -1473,6 +1535,48 @@ fn prepared_smoothing_is_equivalent_at_30_60_and_120_hz() {
     let at_120_hz = response(120);
     assert!(at_30_hz.abs_diff(at_60_hz) <= 1);
     assert!(at_60_hz.abs_diff(at_120_hz) <= 1);
+}
+
+#[test]
+fn scene_cut_at_the_exact_threshold_blends_without_quantizing_history() {
+    use hypercolor_types::canvas::linear_to_srgb_u8;
+
+    let policy = ScreenSmoothingPolicy::Exponential {
+        time_constant: Duration::from_secs(1),
+        scene_cut: ScreenSceneCutPolicy::MeanAbsoluteDelta {
+            threshold: scalar(0.5),
+        },
+    };
+    let mut smoother = PreparedTemporalSmoother::try_new(policy, 2, 1).expect("smoother prepares");
+    let capacities = smoother.capacities();
+    let mut stage = |mut pixels: [[u8; 3]; 2]| {
+        smoother
+            .stage(
+                &mut pixels,
+                2,
+                1,
+                CaptureTransferFunction::Srgb,
+                Duration::from_millis(125),
+                false,
+                false,
+            )
+            .expect("frame stages");
+        assert!(smoother.commit_staged());
+        assert_eq!(smoother.capacities(), capacities);
+        pixels
+    };
+    assert_eq!(stage([[0; 3]; 2]), [[0; 3]; 2]);
+    let alpha = (1.0 - (-0.125_f64).exp()) as f32;
+    let mut linear = 0.0;
+    for _ in 0..3 {
+        linear += alpha * (1.0 - linear);
+        let value = linear_to_srgb_u8(linear);
+        assert_eq!(
+            stage([[255, 0, 255], [0, 255, 0]]),
+            [[value, 0, value], [0, value, 0]]
+        );
+    }
+    assert_eq!(stage([[255; 3]; 2]), [[255; 3]; 2]);
 }
 
 #[test]

@@ -58,17 +58,19 @@ link against. On Debian/Ubuntu:
 
 ```bash
 sudo apt install \
-  build-essential pkg-config cmake nasm clang lld jq \
+  build-essential pkg-config cmake nasm clang lld jq dbus-daemon \
   libudev-dev libusb-1.0-0-dev libhidapi-dev \
   libasound2-dev libpulse-dev libpipewire-0.3-dev libssl-dev \
   libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
   libayatana-appindicator3-dev librsvg2-dev
 ```
 
-`just setup` installs the same set, `jq` included. The last two lines are for the desktop app
+`just setup` installs the same set. The last two lines are for the desktop app
 and its tray, so daemon-only work can skip them. The build wrapper links with
-`clang` and `lld`, and `just verify` needs `jq`. Installing `ccache` as well is
-worth it: `just setup` does not, and the build wrapper uses it for C and C++.
+`clang` and `lld`. `just verify` needs `jq` for the API route check, and
+`dbus-daemon` for a Wayland test that starts a private bus. Installing `ccache`
+as well is worth it: `just setup` does not, and the build wrapper uses it for C
+and C++.
 
 Servo, which the daemon includes by default, can need a few more. Plain
 `just setup` leaves them out, and `just setup --with-servo` installs them:

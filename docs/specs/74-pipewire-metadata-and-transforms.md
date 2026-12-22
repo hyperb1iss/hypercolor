@@ -161,10 +161,11 @@ against stale extents, so topology truth must land first.
   per-iteration access to the revision (a mirrored atomic or the
   existing reader; the value currently sits behind the manager lock).
   The transition retires the stale-epoch branches and re-prepares
-  against the new topology through the existing transactional path. The worker-internal
-  `RequiresNativeExtent` restart from `ba15626f` remains the
-  pre-publication path; post-publication changes go through the pump
-  replan.
+  against the new topology through the existing transactional path.
+  Before the first publication, the portal's logical size is a hint.
+  PipeWire selects the physical extent on the original grant. The worker
+  reserves storage for that extent before it enables decoding. Later
+  geometry changes trigger the pump replan.
 
 Verification: the `PipeWireFormatState` machine fixtures from the Wave 5
 list pull forward into this wave's budget (they drive a plain struct and

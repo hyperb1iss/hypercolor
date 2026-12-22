@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use hypercolor_color::lut::SrgbTables;
 use hypercolor_types::canvas::{SurfaceResourceError, linear_to_srgb_u8, srgb_u8_to_linear};
 
 use super::{CaptureTransferFunction, ScreenSceneCutPolicy, ScreenSmoothingPolicy};
@@ -148,14 +149,15 @@ impl PreparedTemporalSmoother {
         if self.staged_shape.is_some() {
             return Err(PreparedTemporalSmoothingError::StagePending);
         }
-        if !matches!(
-            transfer,
-            CaptureTransferFunction::Srgb | CaptureTransferFunction::Linear
-        ) {
-            return Err(PreparedTemporalSmoothingError::UnsupportedTransferFunction(
-                transfer,
-            ));
-        }
+        let srgb = match transfer {
+            CaptureTransferFunction::Srgb => true,
+            CaptureTransferFunction::Linear => false,
+            _ => {
+                return Err(PreparedTemporalSmoothingError::UnsupportedTransferFunction(
+                    transfer,
+                ));
+            }
+        };
         let expected = checked_sample_count(width, height)
             .map_err(|_| PreparedTemporalSmoothingError::GeometryOverflow { width, height })?;
         if expected != colors.len() {
@@ -182,31 +184,63 @@ impl PreparedTemporalSmoother {
         let shape = (width, height);
         self.staged.clear();
         self.staged_shape = Some(shape);
-        let reset = reset_history
+        // Scene detection and the EMA share the same linear-light samples.
+        // On reset the decoded frame is already the next history.
+        let tables = srgb.then(SrgbTables::get);
+        let decoded = colors.iter().map(|&[r, g, b]| match tables {
+            Some(lut) => [lut.decode(r), lut.decode(g), lut.decode(b)],
+            None => [
+                f32::from(r) / 255.0,
+                f32::from(g) / 255.0,
+                f32::from(b) / 255.0,
+            ],
+        });
+        if reset_history
+            || expected == 0
             || self.committed.len() != expected
             || self.committed_shape != Some(shape)
-            || !suppress_scene_cut_bypass
-                && scene_cut_detected(scene_cut, transfer, &self.committed, colors);
-        if reset {
-            self.staged.extend(
-                colors
-                    .iter()
-                    .copied()
-                    .map(|color| decode_rgb(color, transfer)),
-            );
+        {
+            self.staged.extend(decoded);
             return Ok(());
+        }
+        if !suppress_scene_cut_bypass
+            && let ScreenSceneCutPolicy::MeanAbsoluteDelta { threshold } = scene_cut
+        {
+            let mut total = 0.0_f32;
+            self.staged
+                .extend(decoded.zip(&self.committed).map(|(incoming, previous)| {
+                    total += (previous[0] - incoming[0]).abs()
+                        + (previous[1] - incoming[1]).abs()
+                        + (previous[2] - incoming[2]).abs();
+                    incoming
+                }));
+            #[expect(
+                clippy::cast_precision_loss,
+                clippy::as_conversions,
+                reason = "admitted sample counts are normalized only for a bounded color metric"
+            )]
+            let channel_count = (expected * 3) as f32;
+            if total / channel_count > threshold.value().clamp(0.0, 1.0) {
+                return Ok(());
+            }
+        } else {
+            self.staged.extend(decoded);
         }
 
         let alpha = time_constant.map_or(0.0, |value| time_constant_alpha(value, elapsed));
-        for (color, previous) in colors.iter_mut().zip(&self.committed) {
-            let incoming = decode_rgb(*color, transfer);
-            let next = [
-                previous[0] + alpha * (incoming[0] - previous[0]),
-                previous[1] + alpha * (incoming[1] - previous[1]),
-                previous[2] + alpha * (incoming[2] - previous[2]),
+        for ((color, next), previous) in
+            colors.iter_mut().zip(&mut self.staged).zip(&self.committed)
+        {
+            *next = [
+                previous[0] + alpha * (next[0] - previous[0]),
+                previous[1] + alpha * (next[1] - previous[1]),
+                previous[2] + alpha * (next[2] - previous[2]),
             ];
-            self.staged.push(next);
-            *color = encode_rgb(next, transfer);
+            let [r, g, b] = *next;
+            *color = match tables {
+                Some(lut) => [lut.encode(r), lut.encode(g), lut.encode(b)],
+                None => [linear_u8(r), linear_u8(g), linear_u8(b)],
+            };
         }
         Ok(())
     }
@@ -267,53 +301,6 @@ fn checked_sample_count(width: u32, height: u32) -> Result<usize, SurfaceResourc
                 .and_then(|height| width.checked_mul(height))
         })
         .ok_or(SurfaceResourceError::ByteLengthOverflow { width, height })
-}
-
-fn scene_cut_detected(
-    policy: ScreenSceneCutPolicy,
-    transfer: CaptureTransferFunction,
-    committed: &[[f32; 3]],
-    colors: &[[u8; 3]],
-) -> bool {
-    let ScreenSceneCutPolicy::MeanAbsoluteDelta { threshold } = policy else {
-        return false;
-    };
-    if colors.is_empty() {
-        return false;
-    }
-    let total = committed
-        .iter()
-        .zip(colors)
-        .map(|(previous, color)| {
-            let incoming = decode_rgb(*color, transfer);
-            (previous[0] - incoming[0]).abs()
-                + (previous[1] - incoming[1]).abs()
-                + (previous[2] - incoming[2]).abs()
-        })
-        .sum::<f32>();
-    #[expect(
-        clippy::cast_precision_loss,
-        clippy::as_conversions,
-        reason = "admitted sample counts are normalized only for a bounded color metric"
-    )]
-    let channel_count = (colors.len() * 3) as f32;
-    total / channel_count > threshold.value().clamp(0.0, 1.0)
-}
-
-fn decode_rgb(color: [u8; 3], transfer: CaptureTransferFunction) -> [f32; 3] {
-    color.map(|channel| match transfer {
-        CaptureTransferFunction::Srgb => srgb_u8_to_linear(channel),
-        CaptureTransferFunction::Linear => f32::from(channel) / 255.0,
-        _ => unreachable!("unsupported transfers are rejected before decoding"),
-    })
-}
-
-fn encode_rgb(color: [f32; 3], transfer: CaptureTransferFunction) -> [u8; 3] {
-    color.map(|channel| match transfer {
-        CaptureTransferFunction::Srgb => linear_to_srgb_u8(channel.clamp(0.0, 1.0)),
-        CaptureTransferFunction::Linear => linear_u8(channel),
-        _ => unreachable!("unsupported transfers are rejected before encoding"),
-    })
 }
 
 #[expect(

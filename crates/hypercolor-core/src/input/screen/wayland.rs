@@ -5,6 +5,11 @@
 //! publication hub, while capture demand is toggled at runtime by the
 //! daemon depending on the active effect.
 
+#[cfg(feature = "screen-gpu-import")]
+mod gpu;
+#[cfg(feature = "screen-gpu-import")]
+mod reduction;
+
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -16,13 +21,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
+#[cfg(feature = "screen-gpu-import")]
+use hypercolor_linux_gpu_interop::dmabuf::DmaBufError;
 pub use hypercolor_pipewire_interop::PackedVideoFormat;
 use hypercolor_pipewire_interop::{
     BufferFault, CallbackAction, CaptureFormatRequest, D4Transform, DequeueOutcome, FormatEvent,
     FormatFault, FormatOffer, LoopReceiver, LoopSender, MetaFault, NegotiatedVideoFormat,
     PixelCrop, PortalRemote, PortalRequest, PortalSession, PortalStreamDescriptor, ProcessBuffer,
-    StateChange, StreamControl, StreamEventHandler, StreamState, connect_stream, loop_channel,
-    open_portal_session,
+    SpaBufferView, StateChange, StreamControl, StreamEventHandler, StreamState, connect_stream,
+    loop_channel, open_portal_session,
 };
 use hypercolor_types::source_status::SourceDiagnosticsEnvelope;
 use serde_json::{Map, Value, json};
@@ -156,10 +163,12 @@ pub enum ChunkDropReason {
     BufferUnavailable,
     /// The negotiated frame exceeds the capacity prepared outside the callback.
     BufferTooSmall,
+    /// The producer did not finish writing the DMA-BUF in time.
+    ProducerTimeout,
 }
 
 impl ChunkDropReason {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::MissingBuffer,
         Self::MissingPlane,
         Self::MissingNativeBuffer,
@@ -177,29 +186,12 @@ impl ChunkDropReason {
         Self::VisitorPanicked,
         Self::BufferUnavailable,
         Self::BufferTooSmall,
+        Self::ProducerTimeout,
     ];
     const COUNT: usize = Self::ALL.len();
 
     const fn index(self) -> usize {
-        match self {
-            Self::MissingBuffer => 0,
-            Self::MissingPlane => 1,
-            Self::MissingNativeBuffer => 2,
-            Self::MissingChunk => 3,
-            Self::MissingFormat => 4,
-            Self::UnmappedPlane => 5,
-            Self::InvalidExtent => 6,
-            Self::InvalidChunkBounds => 7,
-            Self::InvalidBufferLayout => 8,
-            Self::InvalidDmaBuf => 9,
-            Self::InvalidStride => 10,
-            Self::TruncatedChunk => 11,
-            Self::InvalidCrop => 12,
-            Self::InvalidTransform => 13,
-            Self::VisitorPanicked => 14,
-            Self::BufferUnavailable => 15,
-            Self::BufferTooSmall => 16,
-        }
+        self as usize
     }
 
     const fn name(self) -> &'static str {
@@ -221,6 +213,7 @@ impl ChunkDropReason {
             Self::VisitorPanicked => "visitor_panicked",
             Self::BufferUnavailable => "buffer_unavailable",
             Self::BufferTooSmall => "buffer_too_small",
+            Self::ProducerTimeout => "producer_timeout",
         }
     }
 }
@@ -434,6 +427,40 @@ impl DecodedChunk {
     }
 }
 
+enum CallbackFrame {
+    Shared(DecodedChunk),
+    #[cfg(feature = "screen-gpu-import")]
+    Texture(gpu::CopiedFrame),
+}
+
+enum CopyError {
+    Drop(ChunkDropReason),
+    #[cfg(feature = "screen-gpu-import")]
+    Import(DmaBufError),
+}
+
+impl From<ChunkDropReason> for CopyError {
+    fn from(reason: ChunkDropReason) -> Self {
+        Self::Drop(reason)
+    }
+}
+
+impl From<DecodedChunk> for CallbackFrame {
+    fn from(frame: DecodedChunk) -> Self {
+        Self::Shared(frame)
+    }
+}
+
+fn crop_fits(crop: PixelRect, width: u32, height: u32) -> bool {
+    crop.x()
+        .checked_add(crop.extent().width())
+        .is_some_and(|right| right <= width)
+        && crop
+            .y()
+            .checked_add(crop.extent().height())
+            .is_some_and(|bottom| bottom <= height)
+}
+
 /// Validate and copy one SPA chunk without allocating or performing analysis.
 pub fn decode_chunk(view: &SpaChunkView<'_>, buffers: &mut DoubleBuffer) -> CopyStats {
     let Some(width) = usize::try_from(view.width).ok().filter(|width| *width > 0) else {
@@ -482,14 +509,11 @@ pub fn decode_chunk(view: &SpaChunkView<'_>, buffers: &mut DoubleBuffer) -> Copy
     if required > view.size {
         return CopyStats::dropped(ChunkDropReason::TruncatedChunk);
     }
-    if let Some(crop) = view.crop {
-        let right = crop.x().checked_add(crop.extent().width());
-        let bottom = crop.y().checked_add(crop.extent().height());
-        if right.is_none_or(|right| right > view.width)
-            || bottom.is_none_or(|bottom| bottom > view.height)
-        {
-            return CopyStats::dropped(ChunkDropReason::InvalidCrop);
-        }
+    if view
+        .crop
+        .is_some_and(|crop| !crop_fits(crop, view.width, view.height))
+    {
+        return CopyStats::dropped(ChunkDropReason::InvalidCrop);
     }
     if total_bytes > buffers.inner.capacity {
         return CopyStats::dropped(ChunkDropReason::BufferTooSmall);
@@ -498,16 +522,20 @@ pub fn decode_chunk(view: &SpaChunkView<'_>, buffers: &mut DoubleBuffer) -> Copy
         return CopyStats::dropped(ChunkDropReason::BufferUnavailable);
     };
     let chunk = &view.data[view.offset..chunk_end];
-    for row in 0..height {
-        let source_row = if view.stride < 0 {
-            height - 1 - row
-        } else {
-            row
-        };
-        let source_start = source_row * stride;
-        let destination_start = row * row_bytes;
-        output[destination_start..destination_start + row_bytes]
-            .copy_from_slice(&chunk[source_start..source_start + row_bytes]);
+    if view.stride >= 0 && stride == row_bytes {
+        output[..total_bytes].copy_from_slice(&chunk[..total_bytes]);
+    } else {
+        for row in 0..height {
+            let source_row = if view.stride < 0 {
+                height - 1 - row
+            } else {
+                row
+            };
+            let source_start = source_row * stride;
+            let destination_start = row * row_bytes;
+            output[destination_start..destination_start + row_bytes]
+                .copy_from_slice(&chunk[source_start..source_start + row_bytes]);
+        }
     }
     buffers.completed = Some(DecodedChunk {
         plane: DoubleBufferedPlane {
@@ -633,48 +661,20 @@ struct CaptureRuntimeSettings {
     demand: ScreenCaptureDemand,
 }
 
-struct PreparedWaylandSettings {
-    config: CaptureConfig,
-    cadence: CaptureCadence,
-    demand: ScreenCaptureDemand,
-    pipewire_format: Option<PreparedPipeWireFormat>,
-}
-
-struct PreparedPipeWireFormat {
-    callback_buffers: DoubleBuffer,
-    offer: FormatOffer,
-    request: PipeWireFormatRequest,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PipeWireFormatRequest {
-    extent: PixelExtent,
-    target_fps: u32,
-}
-
-impl PipeWireFormatRequest {
-    const fn new(extent: PixelExtent, config: &CaptureConfig) -> Self {
-        Self {
-            extent,
-            target_fps: config.target_fps,
-        }
-    }
-
-    fn matches(self, negotiated: NegotiatedVideoFormat) -> bool {
-        // The transport tick rate is advisory: compositors negotiate 0/1
-        // (variable) or their own display rate, and CapturePacer governs the
-        // capture cadence regardless. Extent stays exact.
-        let rate = negotiated.framerate;
-        negotiated.width == self.extent.width()
-            && negotiated.height == self.extent.height()
-            && rate.denominator != 0
-    }
+// Compositors negotiate variable or display rates. CapturePacer owns the
+// capture cadence, so only a malformed transport rate prevents a match.
+fn format_matches(offer: FormatOffer, negotiated: NegotiatedVideoFormat) -> bool {
+    let request = offer.request();
+    negotiated.width == request.width
+        && negotiated.height == request.height
+        && negotiated.framerate.denominator != 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PipeWireFormatAcknowledgment {
     Pending,
     Current,
+    Resized,
     Restored,
     Restoring,
     CancelledCurrent,
@@ -684,9 +684,7 @@ enum PipeWireFormatAcknowledgment {
 
 struct PendingPipeWireAdoption {
     id: u64,
-    request: PipeWireFormatRequest,
     offer: FormatOffer,
-    callback_buffers: DoubleBuffer,
     analysis: CaptureSettingsAdopter<bool>,
     done: mpsc::SyncSender<Result<(), String>>,
     authority: Arc<AdoptionAuthority>,
@@ -698,44 +696,85 @@ struct RestoringPipeWireAdoption {
 }
 
 struct PipeWireFormatState {
-    current: PipeWireFormatRequest,
-    current_offer: FormatOffer,
+    current: FormatOffer,
     current_acknowledged: bool,
     pending: Option<PendingPipeWireAdoption>,
     restoring: Option<RestoringPipeWireAdoption>,
 }
 
 impl PipeWireFormatState {
-    fn acknowledgment(&self, negotiated: NegotiatedVideoFormat) -> PipeWireFormatAcknowledgment {
+    fn acknowledge(&mut self, negotiated: NegotiatedVideoFormat) -> PipeWireFormatAcknowledgment {
+        let resized = !format_matches(self.current, negotiated)
+            && negotiated.framerate.denominator != 0
+            && self.follow_native_size(negotiated);
         if self.restoring.is_some() {
-            return if self.current.matches(negotiated) {
+            return if format_matches(self.current, negotiated) {
                 PipeWireFormatAcknowledgment::Restored
             } else {
                 PipeWireFormatAcknowledgment::Restoring
             };
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.authority.is_cancelled())
-        {
-            return if self.current.matches(negotiated) {
-                PipeWireFormatAcknowledgment::CancelledCurrent
-            } else {
-                PipeWireFormatAcknowledgment::Cancelled
-            };
+        if let Some(pending) = self.pending.as_ref() {
+            if pending.authority.is_cancelled() {
+                return if format_matches(self.current, negotiated) {
+                    PipeWireFormatAcknowledgment::CancelledCurrent
+                } else {
+                    PipeWireFormatAcknowledgment::Cancelled
+                };
+            }
+            if format_matches(pending.offer, negotiated) {
+                return PipeWireFormatAcknowledgment::Pending;
+            }
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.request.matches(negotiated))
-        {
-            PipeWireFormatAcknowledgment::Pending
-        } else if self.current.matches(negotiated) {
+        if resized {
+            PipeWireFormatAcknowledgment::Resized
+        } else if format_matches(self.current, negotiated) {
             PipeWireFormatAcknowledgment::Current
         } else {
             PipeWireFormatAcknowledgment::Rejected
         }
+    }
+
+    // A producer can select physical pixels on the first grant or replace
+    // its buffer pool during a rate change. Both rates must follow the new
+    // size, so cancellation can restore the old rate on the same stream.
+    fn follow_native_size(&mut self, negotiated: NegotiatedVideoFormat) -> bool {
+        let resized = |offer: FormatOffer| {
+            FormatOffer::new(CaptureFormatRequest {
+                width: negotiated.width,
+                height: negotiated.height,
+                ..offer.request()
+            })
+        };
+        let Ok(current) = resized(self.current) else {
+            return false;
+        };
+        let transaction = self
+            .pending
+            .as_mut()
+            .or_else(|| self.restoring.as_mut().map(|restore| &mut restore.pending));
+        if let Some(pending) = transaction {
+            let prior = self.current.request();
+            let requested = pending.offer.request();
+            // An explicit size request still needs its exact acknowledgment.
+            if (prior.width, prior.height) != (requested.width, requested.height) {
+                return false;
+            }
+            let Ok(offer) = resized(pending.offer) else {
+                return false;
+            };
+            pending.offer = offer;
+        }
+        self.current = current;
+        true
+    }
+
+    #[cfg(feature = "screen-gpu-import")]
+    fn recovery_offer(&self) -> FormatOffer {
+        self.pending
+            .as_ref()
+            .filter(|pending| !pending.authority.is_cancelled())
+            .map_or(self.current, |pending| pending.offer)
     }
 
     fn cancel(&mut self, adoption_id: u64) -> Option<PendingPipeWireAdoption> {
@@ -756,7 +795,7 @@ impl PipeWireFormatState {
         failure: String,
     ) -> FormatOffer {
         self.restoring = Some(RestoringPipeWireAdoption { pending, failure });
-        self.current_offer
+        self.current
     }
 
     fn restoring_id(&self) -> Option<u64> {
@@ -767,6 +806,26 @@ impl PipeWireFormatState {
 
     fn can_begin_adoption(&self) -> bool {
         self.current_acknowledged && self.pending.is_none() && self.restoring.is_none()
+    }
+
+    fn prepare_cadence(&self, config: &CaptureConfig) -> Result<Option<FormatOffer>, String> {
+        if self.current.request().target_fps == config.target_fps {
+            return Ok(None);
+        }
+        if !self.current_acknowledged {
+            return Err("PipeWire has not acknowledged the initial exact format".to_owned());
+        }
+        if !self.can_begin_adoption() {
+            return Err("PipeWire already has an unsettled format adoption".to_owned());
+        }
+        // A resize can precede its first published frame. Only the stream
+        // knows the native dimensions to use for the new cadence.
+        FormatOffer::new(CaptureFormatRequest {
+            target_fps: config.target_fps,
+            ..self.current.request()
+        })
+        .map(Some)
+        .map_err(|error| error.to_string())
     }
 
     fn settle_restoration(&mut self) -> Option<RestoringPipeWireAdoption> {
@@ -1572,51 +1631,7 @@ impl WaylandScreenCaptureInput {
         self
     }
 
-    fn prepare_active_settings(
-        &self,
-        config: CaptureConfig,
-        demand: ScreenCaptureDemand,
-        format_changed: bool,
-    ) -> anyhow::Result<PreparedWaylandSettings> {
-        let cadence = CaptureCadence::new(config.target_fps)?;
-        let source = self.shell.adapter.exact_source();
-        let acquisition_extent = source
-            .as_ref()
-            .map_or_else(default_acquisition_extent, |source| {
-                source.config.logical_extent()
-            });
-        let pipewire_format = if format_changed {
-            let callback_capacity = NegotiatedFormat {
-                width: acquisition_extent.width(),
-                height: acquisition_extent.height(),
-                format: PackedVideoFormat::Rgba,
-            }
-            .byte_len()
-            .ok_or(CaptureFrameError::StorageSizeOverflow)?;
-            Some(PreparedPipeWireFormat {
-                callback_buffers: DoubleBuffer::try_with_capacity_and_admission(
-                    callback_capacity,
-                    &self.settings.admission_coordinator,
-                )?,
-                offer: FormatOffer::new(CaptureFormatRequest {
-                    width: acquisition_extent.width(),
-                    height: acquisition_extent.height(),
-                    target_fps: config.target_fps,
-                })?,
-                request: PipeWireFormatRequest::new(acquisition_extent, &config),
-            })
-        } else {
-            None
-        };
-        Ok(PreparedWaylandSettings {
-            config,
-            cadence,
-            demand,
-            pipewire_format,
-        })
-    }
-
-    fn adopt_worker_settings(&mut self, prepared: PreparedWaylandSettings) -> anyhow::Result<()> {
+    fn adopt_worker_settings(&mut self, prepared: PreparedAnalysisSettings) -> anyhow::Result<()> {
         self.next_adoption_id = self.next_adoption_id.wrapping_add(1).max(1);
         let adoption_id = self.next_adoption_id;
         let worker =
@@ -1695,41 +1710,26 @@ impl WaylandScreenCaptureInput {
     /// Analysis settings and PipeWire format changes are prepared together,
     /// then adopted by both workers without interrupting the portal session.
     fn reconfigure(&mut self, config: CaptureConfig) -> anyhow::Result<()> {
-        CaptureCadence::new(config.target_fps)?;
+        let cadence = CaptureCadence::new(config.target_fps)?;
         config.exact_processing_profile(&ScreenProcessingProfile::default())?;
         let current = self.settings.config_snapshot();
         let processing_changed = current.processing_controls_differ(&config);
         let demand = self.settings.demand();
         let reconnecting =
             self.shell.running && demand.is_active() && self.request_active_worker_demand();
-        if reconnecting {
-            let prepared = self.prepare_active_settings(config, demand, false)?;
-            let next = PreparedAnalysisSettings {
-                config: prepared.config,
-                cadence: prepared.cadence,
-                demand: prepared.demand,
-            };
-            self.settings.commit_runtime(&next);
-            if processing_changed {
-                self.settings.exact.advance_resolution_revision();
-            }
-            return Ok(());
-        }
-        if current == config {
+        if !reconnecting && current == config {
             return Ok(());
         }
         if demand.is_active() {
-            let format_changed = current.target_fps != config.target_fps;
-            let prepared = self.prepare_active_settings(config, demand, format_changed)?;
-            if self.shell.running {
+            let prepared = PreparedAnalysisSettings {
+                config,
+                cadence,
+                demand,
+            };
+            if self.shell.running && !reconnecting {
                 self.adopt_worker_settings(prepared)?;
             } else {
-                let next = PreparedAnalysisSettings {
-                    config: prepared.config,
-                    cadence: prepared.cadence,
-                    demand: prepared.demand,
-                };
-                self.settings.commit_runtime(&next);
+                self.settings.commit_runtime(&prepared);
             }
             if processing_changed {
                 self.settings.exact.advance_resolution_revision();
@@ -1822,16 +1822,15 @@ impl WaylandScreenCaptureInput {
 
         if previous.is_active() && demand.is_active() {
             let config = self.settings.config_snapshot();
-            let prepared = self.prepare_active_settings(config, demand, false)?;
+            let prepared = PreparedAnalysisSettings {
+                cadence: CaptureCadence::new(config.target_fps)?,
+                config,
+                demand,
+            };
             if self.shell.running {
                 self.adopt_worker_settings(prepared)?;
             } else {
-                let next = PreparedAnalysisSettings {
-                    config: prepared.config,
-                    cadence: prepared.cadence,
-                    demand: prepared.demand,
-                };
-                self.settings.commit_runtime(&next);
+                self.settings.commit_runtime(&prepared);
             }
             return Ok(());
         }
@@ -2431,13 +2430,17 @@ enum BackendWorkerCommand {
     Reselect,
     AdoptSettings {
         adoption_id: u64,
-        adoption: CaptureSettingsAdoption<PreparedWaylandSettings, Result<(), String>>,
+        adoption: CaptureSettingsAdoption<PreparedAnalysisSettings, Result<(), String>>,
         authority: Arc<AdoptionAuthority>,
     },
     CancelAdoption {
         adoption_id: u64,
     },
     AnalysisExited,
+    #[cfg(feature = "screen-gpu-import")]
+    UseSharedMemory {
+        session_generation: u64,
+    },
 }
 
 type WorkerCommand = CaptureWorkerCommand<BackendWorkerCommand>;
@@ -2479,6 +2482,7 @@ struct WaylandSourceMetadata {
     signature: WaylandTopologySignature,
     session_generation: u64,
     topology: Option<ResolvedWaylandTopology>,
+    portal_scale: Option<SourceScale>,
 }
 
 impl WaylandSourceMetadata {
@@ -2503,22 +2507,48 @@ impl WaylandSourceMetadata {
             },
             session_generation,
             topology: None,
+            portal_scale: None,
         })
     }
 
-    fn source_scale(&self) -> SourceScale {
-        let physical_width = self
-            .signature
-            .native_extent
-            .map(|extent| self.signature.transform.apply_to_extent(extent).width())
-            .unwrap_or(1);
-        self.signature
-            .logical_extent
-            .and_then(|logical_extent| {
-                SourceScale::new(logical_extent.width(), physical_width).ok()
-            })
-            .unwrap_or(SourceScale::ONE)
+    fn logical_geometry(
+        &mut self,
+        native: PixelExtent,
+        crop: Option<PixelRect>,
+        transform: CaptureRotation,
+    ) -> (PixelExtent, SourceScale) {
+        // The portal describes the output once. Derive a uniform scale from
+        // the first oriented frame, then follow the producer's visible area.
+        let scale = *self.portal_scale.get_or_insert_with(|| {
+            let physical = transform.apply_to_extent(native);
+            self.signature
+                .logical_extent
+                .and_then(|logical| {
+                    let scale = SourceScale::new(logical.width(), physical.width()).ok()?;
+                    (scaled_extent(physical, scale) == Some(logical)).then_some(scale)
+                })
+                .unwrap_or(SourceScale::ONE)
+        });
+        let visible = transform.apply_to_extent(crop.map_or(native, PixelRect::extent));
+        // A fractional crop or a rounded portal size may have no exact pair
+        // of logical axes. Keep every visible pixel in that case.
+        scaled_extent(visible, scale).map_or((visible, SourceScale::ONE), |extent| (extent, scale))
     }
+}
+
+fn scaled_extent(extent: PixelExtent, scale: SourceScale) -> Option<PixelExtent> {
+    if scale.numerator() == scale.denominator() {
+        return Some(extent);
+    }
+    let axis = |value: u32| {
+        let product = u64::from(value) * u64::from(scale.numerator());
+        let divisor = u64::from(scale.denominator());
+        if !product.is_multiple_of(divisor) {
+            return None;
+        }
+        u32::try_from(product / divisor).ok()
+    };
+    PixelExtent::new(axis(extent.width())?, axis(extent.height())?).ok()
 }
 
 struct WaylandCaptureUserData {
@@ -2528,6 +2558,8 @@ struct WaylandCaptureUserData {
     metrics: Arc<CaptureCallbackMetrics>,
     decoding_enabled: Arc<AtomicBool>,
     admission_coordinator: ScreenByteAdmissionCoordinator,
+    #[cfg(feature = "screen-gpu-import")]
+    gpu: Option<gpu::Capture>,
 }
 
 impl WaylandCaptureUserData {
@@ -2541,6 +2573,8 @@ impl WaylandCaptureUserData {
             metrics,
             decoding_enabled: Arc::new(AtomicBool::new(false)),
             admission_coordinator: ScreenByteAdmissionCoordinator::default(),
+            #[cfg(feature = "screen-gpu-import")]
+            gpu: None,
         }
     }
 
@@ -2550,6 +2584,7 @@ impl WaylandCaptureUserData {
         buffers: DoubleBuffer,
         decoding_enabled: Arc<AtomicBool>,
         admission_coordinator: ScreenByteAdmissionCoordinator,
+        #[cfg(feature = "screen-gpu-import")] gpu: Option<gpu::Capture>,
     ) -> Self {
         Self {
             negotiated: None,
@@ -2558,25 +2593,37 @@ impl WaylandCaptureUserData {
             metrics,
             decoding_enabled,
             admission_coordinator,
+            #[cfg(feature = "screen-gpu-import")]
+            gpu,
         }
     }
 
-    fn set_negotiated_format(&mut self, format: NegotiatedFormat) -> Result<(), CaptureFrameError> {
-        let Some(capacity) = format.byte_len() else {
-            return Err(CaptureFrameError::StorageSizeOverflow);
-        };
-        if self.buffers.capacity() < capacity {
-            self.buffers = DoubleBuffer::try_with_capacity_and_admission(
-                capacity,
-                &self.admission_coordinator,
-            )?;
+    // Wait for fixation to choose the actual storage and byte width. A
+    // cadence-only change can keep the existing pool on either path.
+    fn prepare_planes(
+        &self,
+        format: NegotiatedFormat,
+    ) -> Result<Option<DoubleBuffer>, CaptureFrameError> {
+        #[cfg(feature = "screen-gpu-import")]
+        if self.gpu.as_ref().is_some_and(gpu::Capture::active) {
+            return (self.buffers.capacity() != 0)
+                .then(|| DoubleBuffer::try_with_capacity(0))
+                .transpose();
         }
-        self.negotiated = Some(format);
-        Ok(())
+        let capacity = format
+            .byte_len()
+            .ok_or(CaptureFrameError::StorageSizeOverflow)?;
+        (self.buffers.capacity() < capacity)
+            .then(|| {
+                DoubleBuffer::try_with_capacity_and_admission(capacity, &self.admission_coordinator)
+            })
+            .transpose()
     }
 
-    fn install_prepared_format(&mut self, format: NegotiatedFormat, buffers: DoubleBuffer) {
-        self.buffers = buffers;
+    fn install_prepared_format(&mut self, format: NegotiatedFormat, buffers: Option<DoubleBuffer>) {
+        if let Some(buffers) = buffers {
+            self.buffers = buffers;
+        }
         self.negotiated = Some(format);
         self.decoding_enabled.store(true, Ordering::Release);
     }
@@ -2585,8 +2632,8 @@ impl WaylandCaptureUserData {
         &mut self,
         format: NegotiatedFormat,
     ) -> Result<(), CaptureFrameError> {
-        self.set_negotiated_format(format)?;
-        self.decoding_enabled.store(true, Ordering::Release);
+        let buffers = self.prepare_planes(format)?;
+        self.install_prepared_format(format, buffers);
         Ok(())
     }
 
@@ -2598,6 +2645,51 @@ impl WaylandCaptureUserData {
 
     fn record_drop(&self, reason: ChunkDropReason) {
         self.metrics.record(CopyStats::dropped(reason));
+    }
+
+    fn copy_frame(&mut self, native: SpaBufferView<'_>) -> Result<CallbackFrame, CopyError> {
+        if !self.decoding_enabled.load(Ordering::Acquire) {
+            return Err(ChunkDropReason::MissingFormat.into());
+        }
+        let negotiated = self.negotiated.ok_or(ChunkDropReason::MissingFormat)?;
+        let crop = native
+            .crop()
+            .transpose()
+            .map_err(|error| meta_drop_reason(error, true))?
+            .map(pixel_rect_from_native)
+            .transpose()?;
+        let transform = native
+            .transform()
+            .transpose()
+            .map_err(|error| meta_drop_reason(error, false))?
+            .map_or(CaptureRotation::Identity, capture_rotation);
+        #[cfg(feature = "screen-gpu-import")]
+        if let Some(plane) = native.dma_buf() {
+            if crop.is_some_and(|crop| !crop_fits(crop, negotiated.width, negotiated.height)) {
+                return Err(ChunkDropReason::InvalidCrop.into());
+            }
+            let gpu = self.gpu.as_mut().ok_or(DmaBufError::InvalidLayout)?;
+            return gpu.copy(plane, crop, transform).map(CallbackFrame::Texture);
+        }
+        let chunk = native.chunk();
+        let view = SpaChunkView::new(
+            native.bytes(),
+            chunk.offset,
+            chunk.size,
+            chunk.stride,
+            negotiated.width,
+            negotiated.height,
+            negotiated.format,
+            crop,
+            transform,
+        );
+        if let Some(reason) = decode_chunk(&view, &mut self.buffers).drop_reason() {
+            return Err(reason.into());
+        }
+        self.buffers
+            .take_completed()
+            .map(CallbackFrame::Shared)
+            .ok_or(CopyError::Drop(ChunkDropReason::BufferUnavailable))
     }
 }
 
@@ -2632,6 +2724,14 @@ struct WaylandStreamEvents {
 }
 
 impl StreamEventHandler for WaylandStreamEvents {
+    #[cfg(feature = "screen-gpu-import")]
+    fn dma_buf_formats(&self) -> &[hypercolor_pipewire_interop::DmaBufFormat] {
+        self.callback
+            .gpu
+            .as_ref()
+            .map_or(&[], gpu::Capture::formats)
+    }
+
     fn format_changed(
         &mut self,
         control: &StreamControl<'_>,
@@ -2662,9 +2762,29 @@ impl StreamEventHandler for WaylandStreamEvents {
             .format_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .acknowledgment(negotiated);
+            .acknowledge(negotiated);
+        if acknowledgment == PipeWireFormatAcknowledgment::Resized {
+            self.callback.fence_decoding();
+        }
+        #[cfg(feature = "screen-gpu-import")]
+        if matches!(
+            acknowledgment,
+            PipeWireFormatAcknowledgment::Current
+                | PipeWireFormatAcknowledgment::Resized
+                | PipeWireFormatAcknowledgment::Pending
+                | PipeWireFormatAcknowledgment::Restored
+                | PipeWireFormatAcknowledgment::CancelledCurrent
+        ) && let Some(gpu) = &mut self.callback.gpu
+            && let Err(error) = gpu.prepare(
+                frame,
+                control.dma_buf_modifier(),
+                &self.callback.admission_coordinator,
+            )
+        {
+            return self.fallback(control, error);
+        }
         match acknowledgment {
-            PipeWireFormatAcknowledgment::Current => {
+            PipeWireFormatAcknowledgment::Current | PipeWireFormatAcknowledgment::Resized => {
                 if let Err(error) = self.callback.activate_negotiated_format(frame) {
                     return terminate_pipewire_loop(
                         &self.loop_exit,
@@ -2732,14 +2852,18 @@ impl StreamEventHandler for WaylandStreamEvents {
                         ),
                     );
                 };
-                let _ = self
-                    .format_state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .begin_restoring(pending, "PipeWire format adoption timed out".to_owned());
-                if let Err(reason) =
+                // The dimensions already match, but the stream may still
+                // prefer the cancelled rate. Restore the offer before
+                // resuming without waiting for a duplicate size event.
+                if let Err(reason) = request_pipewire_restoration(
+                    control,
+                    &self.format_state,
+                    pending,
+                    "PipeWire format adoption timed out".to_owned(),
+                )
+                .and_then(|()| {
                     settle_pipewire_restoration(&mut self.callback, &self.format_state, frame)
-                {
+                }) {
                     return terminate_pipewire_loop(
                         &self.loop_exit,
                         PipeWireLoopExit::Terminal(reason),
@@ -2747,16 +2871,6 @@ impl StreamEventHandler for WaylandStreamEvents {
                 }
             }
             PipeWireFormatAcknowledgment::Cancelled | PipeWireFormatAcknowledgment::Rejected => {
-                if acknowledgment == PipeWireFormatAcknowledgment::Rejected
-                    && let Some(extent) =
-                        initial_native_extent_correction(&self.format_state, negotiated)
-                {
-                    self.callback.fence_decoding();
-                    return terminate_pipewire_loop(
-                        &self.loop_exit,
-                        PipeWireLoopExit::RequiresNativeExtent(extent),
-                    );
-                }
                 return self.reject_format(
                     control,
                     format!(
@@ -2796,65 +2910,34 @@ impl StreamEventHandler for WaylandStreamEvents {
     }
 
     fn process(&mut self, buffer: ProcessBuffer<'_>) -> CallbackAction {
-        let outcome = buffer.visit(|native| {
-            if !self.callback.decoding_enabled.load(Ordering::Acquire) {
-                return (CopyStats::dropped(ChunkDropReason::MissingFormat), None);
-            }
-            let Some(negotiated) = self.callback.negotiated else {
-                return (CopyStats::dropped(ChunkDropReason::MissingFormat), None);
-            };
-            if native.dma_buf_identity().is_err() {
-                return (CopyStats::dropped(ChunkDropReason::InvalidDmaBuf), None);
-            }
-            let crop = match native.crop() {
-                None => None,
-                Some(Ok(crop)) => match pixel_rect_from_native(crop) {
-                    Ok(crop) => Some(crop),
-                    Err(reason) => return (CopyStats::dropped(reason), None),
-                },
-                Some(Err(error)) => {
-                    return (CopyStats::dropped(meta_drop_reason(error, true)), None);
-                }
-            };
-            let transform = match native.transform() {
-                None => CaptureRotation::Identity,
-                Some(Ok(transform)) => capture_rotation(transform),
-                Some(Err(error)) => {
-                    return (CopyStats::dropped(meta_drop_reason(error, false)), None);
-                }
-            };
-            let chunk = native.chunk();
-            let view = SpaChunkView::new(
-                native.bytes(),
-                chunk.offset,
-                chunk.size,
-                chunk.stride,
-                negotiated.width,
-                negotiated.height,
-                negotiated.format,
-                crop,
-                transform,
-            );
-            let stats = decode_chunk(&view, &mut self.callback.buffers);
-            let completed = if stats.drop_reason().is_none() {
-                self.callback.buffers.take_completed()
-            } else {
-                None
-            };
-            (stats, completed)
-        });
+        let (outcome, control) =
+            buffer.visit_with_control(|native| self.callback.copy_frame(native));
+        #[cfg(not(feature = "screen-gpu-import"))]
+        let _ = control;
         match outcome {
-            DequeueOutcome::Empty => {
-                self.callback.record_drop(ChunkDropReason::MissingBuffer);
-            }
+            DequeueOutcome::Empty => self.callback.record_drop(ChunkDropReason::MissingBuffer),
             DequeueOutcome::Faulted(error) => {
                 self.callback.record_drop(buffer_drop_reason(error));
-            }
-            DequeueOutcome::Visited((stats, completed)) => {
-                self.callback.metrics.record(stats);
-                if let Some(frame) = completed {
-                    self.callback.exchange.publish(frame);
+                #[cfg(feature = "screen-gpu-import")]
+                if error == BufferFault::InvalidDmaBuf && control.dma_buf_modifier().is_some() {
+                    return self.fallback(&control, "unusable DMA-BUF layout");
                 }
+            }
+            DequeueOutcome::Visited(Ok(frame)) => {
+                self.callback.metrics.record_frame(&frame);
+                self.callback.exchange.publish(frame);
+            }
+            DequeueOutcome::Visited(Err(CopyError::Drop(reason))) => {
+                self.callback.record_drop(reason);
+            }
+            #[cfg(feature = "screen-gpu-import")]
+            DequeueOutcome::Visited(Err(CopyError::Import(DmaBufError::ProducerTimeout))) => {
+                self.callback.record_drop(ChunkDropReason::ProducerTimeout);
+            }
+            #[cfg(feature = "screen-gpu-import")]
+            DequeueOutcome::Visited(Err(CopyError::Import(error))) => {
+                self.callback.record_drop(ChunkDropReason::InvalidDmaBuf);
+                return self.fallback(&control, error);
             }
             DequeueOutcome::VisitorPanicked => {
                 self.callback.record_drop(ChunkDropReason::VisitorPanicked);
@@ -2872,12 +2955,52 @@ impl StreamEventHandler for WaylandStreamEvents {
 }
 
 impl WaylandStreamEvents {
+    #[cfg(feature = "screen-gpu-import")]
+    fn fallback(
+        &mut self,
+        control: &StreamControl<'_>,
+        error: impl std::fmt::Display,
+    ) -> CallbackAction {
+        warn!(%error, "Switching Wayland capture to shared memory");
+        self.callback.gpu = None;
+        self.callback.fence_decoding();
+        request_shared_memory(
+            control,
+            &self.format_state,
+            &self.loop_exit,
+            &self.callback.metrics,
+        )
+    }
+
     fn reject_format(&mut self, control: &StreamControl<'_>, reason: String) -> CallbackAction {
         reject_pipewire_format(control, &mut self.callback, &self.format_state, reason)
             .map_or(CallbackAction::Continue, |outcome| {
                 terminate_pipewire_loop(&self.loop_exit, outcome)
             })
     }
+}
+
+#[cfg(feature = "screen-gpu-import")]
+fn request_shared_memory(
+    control: &StreamControl<'_>,
+    state: &Mutex<PipeWireFormatState>,
+    loop_exit: &Mutex<Option<PipeWireLoopExit>>,
+    metrics: &CaptureCallbackMetrics,
+) -> CallbackAction {
+    let offer = state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .recovery_offer();
+    metrics.dma_buf_fallbacks.fetch_add(1, Ordering::Relaxed);
+    if let Err(error) = control.use_shared_memory(&offer) {
+        return terminate_pipewire_loop(
+            loop_exit,
+            PipeWireLoopExit::Terminal(format!(
+                "PipeWire shared memory renegotiation failed: {error}"
+            )),
+        );
+    }
+    CallbackAction::Continue
 }
 
 fn format_fault_reason(fault: FormatFault) -> String {
@@ -2932,6 +3055,9 @@ const fn buffer_drop_reason(error: BufferFault) -> ChunkDropReason {
 struct CaptureCallbackMetrics {
     copied_frames: AtomicU64,
     copied_bytes: AtomicU64,
+    dma_buf_frames: AtomicU64,
+    dma_buf_fallbacks: AtomicU64,
+    gpu_readback_bytes: AtomicU64,
     drop_reasons: [AtomicU64; ChunkDropReason::COUNT],
 }
 
@@ -2940,6 +3066,9 @@ struct CaptureCallbackMetricsSnapshot {
     copied_frames: u64,
     dropped_frames: u64,
     copied_bytes: u64,
+    dma_buf_frames: u64,
+    dma_buf_fallbacks: u64,
+    gpu_readback_bytes: u64,
     drop_reasons: [u64; ChunkDropReason::COUNT],
 }
 
@@ -2948,12 +3077,29 @@ impl Default for CaptureCallbackMetrics {
         Self {
             copied_frames: AtomicU64::new(0),
             copied_bytes: AtomicU64::new(0),
+            dma_buf_frames: AtomicU64::new(0),
+            dma_buf_fallbacks: AtomicU64::new(0),
+            gpu_readback_bytes: AtomicU64::new(0),
             drop_reasons: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
 }
 
 impl CaptureCallbackMetrics {
+    fn record_frame(&self, frame: &CallbackFrame) {
+        match frame {
+            CallbackFrame::Shared(decoded) => self.record(CopyStats {
+                bytes_copied: decoded.byte_len,
+                rows_copied: decoded.height,
+                drop_reason: None,
+            }),
+            #[cfg(feature = "screen-gpu-import")]
+            CallbackFrame::Texture(_) => {
+                self.dma_buf_frames.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     fn record(&self, stats: CopyStats) {
         if let Some(reason) = stats.drop_reason() {
             self.drop_reasons[reason.index()].fetch_add(1, Ordering::Relaxed);
@@ -2973,6 +3119,9 @@ impl CaptureCallbackMetrics {
             copied_frames: self.copied_frames.load(Ordering::Relaxed),
             dropped_frames: drop_reasons.iter().copied().sum(),
             copied_bytes: self.copied_bytes.load(Ordering::Relaxed),
+            dma_buf_frames: self.dma_buf_frames.load(Ordering::Relaxed),
+            dma_buf_fallbacks: self.dma_buf_fallbacks.load(Ordering::Relaxed),
+            gpu_readback_bytes: self.gpu_readback_bytes.load(Ordering::Relaxed),
             drop_reasons,
         }
     }
@@ -2995,6 +3144,9 @@ impl CaptureCallbackMetricsSnapshot {
                 "copied_frames": self.copied_frames,
                 "dropped_frames": self.dropped_frames,
                 "copied_bytes": self.copied_bytes,
+                "dma_buf_frames": self.dma_buf_frames,
+                "dma_buf_fallbacks": self.dma_buf_fallbacks,
+                "gpu_readback_bytes": self.gpu_readback_bytes,
                 "drop_reasons": drop_reasons,
             }),
         )
@@ -3013,7 +3165,7 @@ fn publish_callback_diagnostics(
 
 #[derive(Default)]
 struct AnalysisExchangeState {
-    latest: Option<DecodedChunk>,
+    latest: Option<CallbackFrame>,
     adoption: Option<AnalysisAdoption>,
     exact_commands: VecDeque<CaptureExactCommand>,
     stopped: bool,
@@ -3026,7 +3178,7 @@ struct AnalysisAdoption {
 }
 
 enum AnalysisEvent {
-    Frame(DecodedChunk),
+    Frame(CallbackFrame),
     Adoption(AnalysisAdoption),
     Exact(CaptureExactCommand),
     Diagnostics,
@@ -3052,7 +3204,8 @@ fn analysis_wait_timeout(
 }
 
 impl AnalysisExchange {
-    fn publish(&self, frame: DecodedChunk) {
+    fn publish(&self, frame: impl Into<CallbackFrame>) {
+        let frame = frame.into();
         let replaced = {
             let mut state = self
                 .state
@@ -3130,13 +3283,14 @@ impl AnalysisExchange {
                 return Some(AnalysisEvent::Exact(command));
             }
             let now = Instant::now();
+            // A full-rate producer can keep a frame ready on every turn.
+            if now >= diagnostics_deadline {
+                return Some(AnalysisEvent::Diagnostics);
+            }
             if now >= deadline
                 && let Some(frame) = state.latest.take()
             {
                 return Some(AnalysisEvent::Frame(frame));
-            }
-            if now >= diagnostics_deadline {
-                return Some(AnalysisEvent::Diagnostics);
             }
             let timeout = analysis_wait_timeout(deadline, diagnostics_deadline, now);
             let waited = self
@@ -3173,6 +3327,8 @@ struct WaylandExactRuntime {
     _lifetimes: Box<[ScreenResourceLifetime]>,
     fanout_candidate: Option<PreparedCpuPublicationFanoutCandidate>,
     fanout: Option<PreparedCpuPublicationFanout>,
+    #[cfg(feature = "screen-gpu-import")]
+    reduction: Option<gpu::Reduction>,
 }
 
 type WaylandExactRuntimes = ExactBoxList<WaylandExactRuntime>;
@@ -3394,6 +3550,8 @@ fn prepare_wayland_exact_runtime(
                 _lifetimes: lifetimes,
                 fanout_candidate: Some(fanout_candidate),
                 fanout: None,
+                #[cfg(feature = "screen-gpu-import")]
+                reduction: None,
             },
             WaylandOwnedSource::new(source.epoch.source_id.clone(), binding, runtime_lifetime),
         )),
@@ -3404,13 +3562,22 @@ struct WaylandAnalysisState {
     cadence: CaptureCadence,
     pacer: CapturePacer,
     next_analysis_at: Instant,
-    plane_pool: CapturePlanePool,
+    plane_pool: Option<CapturePlanePool>,
     settings: Arc<SharedSettings>,
     applied_generation: u64,
     applied_demand: ScreenCaptureDemand,
     source: WaylandSourceMetadata,
     sequence: u64,
     exact_runtimes: WaylandExactRuntimes,
+}
+
+fn rgba_storage(width: u32, plane: PooledCapturePlane) -> CaptureStorage {
+    CaptureStorage::Cpu(CpuCaptureStorage::from_owner(
+        plane,
+        CapturePixelFormat::Rgba8,
+        i64::from(width) * 4,
+        0,
+    ))
 }
 
 impl WaylandAnalysisState {
@@ -3427,9 +3594,7 @@ impl WaylandAnalysisState {
             cadence,
             pacer: cadence.pacer(),
             next_analysis_at: Instant::now(),
-            plane_pool: CapturePlanePool::with_admission_coordinator(
-                settings.admission_coordinator.clone(),
-            ),
+            plane_pool: None,
             settings,
             applied_generation,
             applied_demand: demand,
@@ -3525,31 +3690,99 @@ impl WaylandAnalysisState {
         );
     }
 
-    fn publish_exact(&mut self, frame: &CaptureFrame<RawCaptureSurface>) -> anyhow::Result<()> {
+    fn publish_exact(&mut self, frame: &CaptureFrame<RawCaptureSurface>) -> anyhow::Result<u64> {
         let Some(hub) = self.settings.exact.hub() else {
-            return Ok(());
+            return Ok(0);
         };
         let Some(source) = self.settings.exact.source() else {
-            return Ok(());
+            return Ok(0);
         };
         let Some(runtime) =
             bind_current_capture_exact_runtime(&mut self.exact_runtimes, &source, &hub, |_, _| {
                 Ok(())
             })?
         else {
-            return Ok(());
+            return Ok(0);
         };
-        runtime
+        let fanout = runtime
             .fanout
             .as_mut()
-            .ok_or_else(|| anyhow!("Wayland exact CPU fanout is not bound"))?
-            .publish_due(
+            .ok_or_else(|| anyhow!("Wayland exact CPU fanout is not bound"))?;
+        fanout.note_capture_tick(self.cadence);
+        #[cfg(feature = "screen-gpu-import")]
+        if let CaptureStorage::Gpu(surface) = frame.storage() {
+            return gpu::Reduction::publish(
+                &mut runtime.reduction,
+                &self.settings.admission_coordinator,
+                surface,
+                fanout,
                 &hub,
-                Some(frame),
-                Instant::now(),
-                ScreenPublicationHealth::Healthy,
-            )?;
-        Ok(())
+                frame.metadata().sequence,
+                frame.metadata().captured_at,
+            );
+        }
+        fanout.publish_due(
+            &hub,
+            Some(frame),
+            Instant::now(),
+            ScreenPublicationHealth::Healthy,
+        )?;
+        Ok(0)
+    }
+
+    fn plane_pool(&mut self) -> &CapturePlanePool {
+        self.plane_pool.get_or_insert_with(|| {
+            // Return GPU reservations before requesting native CPU storage.
+            #[cfg(feature = "screen-gpu-import")]
+            for runtime in self.exact_runtimes.iter_mut() {
+                runtime.reduction = None;
+            }
+            CapturePlanePool::with_admission_coordinator(
+                self.settings.admission_coordinator.clone(),
+            )
+        })
+    }
+
+    fn analyze(&mut self, frame: CallbackFrame) -> anyhow::Result<CaptureFrame<RawCaptureSurface>> {
+        // All advertised formats are 8-bit raw SDR. Without explicit
+        // colorimetry, PipeWire raw video defaults to sRGB.
+        match frame {
+            CallbackFrame::Shared(decoded) => {
+                let rgba_len = NegotiatedFormat {
+                    width: decoded.width,
+                    height: decoded.height,
+                    format: PackedVideoFormat::Rgba,
+                }
+                .byte_len()
+                .ok_or(CaptureFrameError::StorageSizeOverflow)?;
+                let plane = self
+                    .plane_pool()
+                    .try_overwrite(rgba_len, |rgba| convert_packed_to_rgba(&decoded, rgba))?;
+                drop(decoded.plane);
+                self.capture_frame(
+                    decoded.captured_at,
+                    decoded.width,
+                    decoded.height,
+                    decoded.crop,
+                    decoded.transform,
+                    rgba_storage(decoded.width, plane),
+                    CaptureColorimetry::SRGB,
+                )
+            }
+            #[cfg(feature = "screen-gpu-import")]
+            CallbackFrame::Texture(frame) => {
+                self.plane_pool = None;
+                self.capture_frame(
+                    frame.captured_at,
+                    frame.format.width,
+                    frame.format.height,
+                    frame.crop,
+                    frame.transform,
+                    frame.storage,
+                    CaptureColorimetry::SRGB,
+                )
+            }
+        }
     }
 
     fn capture_frame(
@@ -3559,7 +3792,7 @@ impl WaylandAnalysisState {
         height: u32,
         crop: Option<PixelRect>,
         transform: CaptureRotation,
-        plane: PooledCapturePlane,
+        storage: CaptureStorage,
         colorimetry: CaptureColorimetry,
     ) -> anyhow::Result<CaptureFrame<RawCaptureSurface>> {
         self.sequence = self.sequence.wrapping_add(1).max(1);
@@ -3589,17 +3822,17 @@ impl WaylandAnalysisState {
                 "Wayland frame storage extent disagreed with its resolved topology"
             ));
         }
-        let row_stride = i64::from(width)
-            .checked_mul(4)
-            .ok_or_else(|| anyhow!("Wayland capture row stride overflow"))?;
         let freshness_deadline = self.cadence.freshness_deadline(captured_at)?;
+        let (logical_extent, scale) = self
+            .source
+            .logical_geometry(storage_extent, crop, transform);
         let geometry = CaptureGeometry::new(
             self.source.signature.origin,
             topology.native_extent,
             storage_extent,
             transform,
             crop,
-            self.source.source_scale(),
+            scale,
         )?;
         let epoch = CaptureEpoch {
             source_id: self.source.signature.source_id.clone(),
@@ -3610,10 +3843,7 @@ impl WaylandAnalysisState {
             epoch: epoch.clone(),
             config: ResolvedScreenSourceConfig::new(
                 geometry,
-                self.source
-                    .signature
-                    .logical_extent
-                    .unwrap_or(topology.native_extent),
+                logical_extent,
                 ScreenSourceReflection::None,
                 CapturePixelFormat::Rgba8,
                 colorimetry,
@@ -3637,12 +3867,7 @@ impl WaylandAnalysisState {
                 colorimetry,
                 cursor: CaptureCursor::default(),
             },
-            CaptureStorage::Cpu(CpuCaptureStorage::from_owner(
-                plane,
-                CapturePixelFormat::Rgba8,
-                row_stride,
-                0,
-            )),
+            storage,
             CaptureDamage::default(),
         )?;
         let expected = self
@@ -3658,7 +3883,14 @@ impl WaylandAnalysisState {
     }
 
     fn advance_deadline(&mut self, now: Instant) -> anyhow::Result<()> {
-        self.next_analysis_at = self.pacer.advance_deadline(self.next_analysis_at, now)?;
+        // A late capture must not shift every subsequent wake. If the next
+        // tick is already due, the exchange can deliver its newest frame
+        // immediately without replaying the intervening ticks.
+        self.next_analysis_at = self
+            .next_analysis_at
+            .checked_add(self.pacer.next_interval())
+            .context("capture clock overflow")?
+            .max(now);
         Ok(())
     }
 }
@@ -3685,6 +3917,7 @@ fn run_analysis_worker(
     cancel: &AtomicBool,
     status_writer: Option<SourceSessionWriter>,
     callback_metrics: &CaptureCallbackMetrics,
+    #[cfg(feature = "screen-gpu-import")] command_tx: &LoopSender<WorkerCommand>,
 ) {
     let mut state = match WaylandAnalysisState::new(settings, source, config, demand) {
         Ok(state) => state,
@@ -3722,45 +3955,7 @@ fn run_analysis_worker(
             warn!(%error, "Wayland screen analysis cadence deadline is unrepresentable");
             return;
         }
-        let Some(rgba_len) = usize::try_from(decoded.width)
-            .ok()
-            .and_then(|width| {
-                usize::try_from(decoded.height)
-                    .ok()
-                    .and_then(|height| width.checked_mul(height))
-            })
-            .and_then(|pixels| pixels.checked_mul(4))
-        else {
-            continue;
-        };
-        let Ok(mut plane) = state.plane_pool.try_acquire(rgba_len) else {
-            warn!(
-                rgba_len,
-                "Retaining prior Wayland snapshot after plane allocation failure"
-            );
-            continue;
-        };
-        plane.resize(rgba_len, 0);
-        convert_packed_to_rgba(&decoded, &mut plane);
-        let captured_at = decoded.captured_at;
-        let width = decoded.width;
-        let height = decoded.height;
-        let crop = decoded.crop;
-        let transform = decoded.transform;
-        drop(decoded);
-
-        // Every format we offer is 8-bit raw SDR, and PipeWire's raw-video
-        // default without negotiated colorimetry metadata is sRGB. Replace
-        // with derived values once SPA colorimetry negotiation lands.
-        let frame = match state.capture_frame(
-            captured_at,
-            width,
-            height,
-            crop,
-            transform,
-            plane.freeze(),
-            CaptureColorimetry::SRGB,
-        ) {
+        let frame = match state.analyze(decoded) {
             Ok(frame) => frame,
             Err(error) => {
                 latch_wayland_analysis_failure(
@@ -3774,7 +3969,12 @@ fn run_analysis_worker(
         let captured_at = frame.metadata().captured_at;
         let fresh_until = frame.metadata().fresh_until;
         match state.publish_exact(&frame) {
-            Ok(()) => {
+            Ok(readback_bytes) => {
+                if readback_bytes > 0 {
+                    callback_metrics
+                        .gpu_readback_bytes
+                        .fetch_add(readback_bytes, Ordering::Relaxed);
+                }
                 exact_failure_latched = false;
                 analysis_failure_latched = false;
                 if let Some(status) = status_writer.as_ref() {
@@ -3782,6 +3982,14 @@ fn run_analysis_worker(
                 }
             }
             Err(error) => {
+                #[cfg(feature = "screen-gpu-import")]
+                if error.is::<gpu::Failed>() {
+                    let _ = command_tx.send(WorkerCommand::Backend(
+                        BackendWorkerCommand::UseSharedMemory {
+                            session_generation: state.source.session_generation,
+                        },
+                    ));
+                }
                 if !exact_failure_latched {
                     warn!(%error, "Wayland exact publication rejected a frame");
                     exact_failure_latched = true;
@@ -3858,8 +4066,6 @@ fn run_capture_worker(
     };
 
     let mut command_rx = Some(command_rx);
-    let mut native_extent_override: Option<PixelExtent> = None;
-    let mut extent_corrections: u8 = 0;
     loop {
         flags.portal_pending.store(false, Ordering::SeqCst);
         if !wait_for_demand(&flags) {
@@ -3952,7 +4158,6 @@ fn run_capture_worker(
             Arc::clone(&flags.cancel),
             session_generation,
             status_writer.clone(),
-            native_extent_override,
         );
         settings.invalidate_session(session_generation);
         if let Err(error) = runtime.block_on(portal_guard.close()) {
@@ -3965,58 +4170,10 @@ fn run_capture_worker(
         let reason = match loop_outcome {
             Ok(PipeWireLoopExit::Stopped) => return,
             Ok(PipeWireLoopExit::Reselect) => {
-                extent_corrections = 0;
-                native_extent_override = None;
                 info!("Re-opening Wayland screencast source picker");
                 continue;
             }
-            Ok(PipeWireLoopExit::RequiresNativeExtent(extent)) => {
-                if extent_corrections >= 3 {
-                    let parking =
-                        park_unavailable_worker(&flags.demand_state, session_demand_epoch);
-                    warn!(
-                        ?extent,
-                        "Wayland native extent kept changing; parking capture"
-                    );
-                    if let Some(status) = status_writer.as_ref() {
-                        settings.publish_status_for_session(
-                            session_generation,
-                            &flags.cancel,
-                            status,
-                            |status| {
-                                status.unavailable(
-                                    SourceIssue::new(
-                                        "wayland_exact_format_unavailable",
-                                        "PipeWire kept fixating new native extents \
-                                         during initial negotiation"
-                                            .to_owned(),
-                                        true,
-                                    )
-                                    .with_remediation(
-                                        "check for display configuration churn and retry",
-                                    ),
-                                )
-                            },
-                        );
-                    }
-                    debug!(?parking, "Settled unavailable Wayland capture demand");
-                    extent_corrections = 0;
-                    native_extent_override = None;
-                    continue;
-                }
-                extent_corrections += 1;
-                native_extent_override = Some(extent);
-                info!(
-                    ?extent,
-                    attempt = extent_corrections,
-                    "Adopting native extent fixated by PipeWire for the next \
-                     capture session"
-                );
-                continue;
-            }
             Ok(PipeWireLoopExit::Unavailable(reason)) => {
-                extent_corrections = 0;
-                native_extent_override = None;
                 let parking = park_unavailable_worker(&flags.demand_state, session_demand_epoch);
                 warn!(%reason, "Wayland screen capture format is unavailable");
                 if let Some(status) = status_writer.as_ref() {
@@ -4044,12 +4201,6 @@ fn run_capture_worker(
             Ok(PipeWireLoopExit::Terminal(reason)) => reason,
             Err(error) => error.to_string(),
         };
-        // Any outcome other than a correction ends the discovery dance: the
-        // next session lineage re-derives its extent from portal truth so a
-        // stale override cannot burn the correction budget or retry a
-        // topology that no longer exists.
-        extent_corrections = 0;
-        native_extent_override = None;
         warn!(%reason, "Wayland screen capture stream terminated; reconnecting");
         if let Some(status) = status_writer.as_ref() {
             settings.publish_status_for_session(
@@ -4129,30 +4280,6 @@ enum PipeWireLoopExit {
     Reselect,
     Terminal(String),
     Unavailable(String),
-    /// Initial negotiation fixated a different native extent than requested
-    /// (fractionally scaled outputs report logical size through the portal
-    /// while the node streams physical pixels). The worker replans the next
-    /// session iteration around this extent.
-    RequiresNativeExtent(PixelExtent),
-}
-
-/// Detect an initial-negotiation fixation whose only disagreement is extent.
-///
-/// Only fires before the first acknowledgment with no adoption or restoration
-/// in flight; renegotiations after acknowledgment keep the strict rejection
-/// path so a mid-stream change cannot silently rewrite committed geometry.
-fn initial_native_extent_correction(
-    format_state: &Mutex<PipeWireFormatState>,
-    negotiated: NegotiatedVideoFormat,
-) -> Option<PixelExtent> {
-    let state = format_state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.current_acknowledged || state.pending.is_some() || state.restoring.is_some() {
-        return None;
-    }
-    let fixated = PixelExtent::new(negotiated.width, negotiated.height).ok()?;
-    (fixated != state.current.extent).then_some(fixated)
 }
 
 fn unavailable_format_outcome(current_acknowledged: bool, reason: String) -> PipeWireLoopExit {
@@ -4268,24 +4395,18 @@ fn commit_pending_pipewire_adoption(
         );
     }
     let frame = NegotiatedFormat::from_native(negotiated);
-    let Some(required_capacity) = frame.byte_len() else {
-        user_data.fence_decoding();
-        return request_pipewire_restoration(
-            stream,
-            format_state,
-            pending,
-            "negotiated PipeWire extent overflowed callback storage".to_owned(),
-        );
+    let callback_buffers = match user_data.prepare_planes(frame) {
+        Ok(buffers) => buffers,
+        Err(error) => {
+            user_data.fence_decoding();
+            return request_pipewire_restoration(
+                stream,
+                format_state,
+                pending,
+                format!("could not prepare the negotiated PipeWire planes: {error}"),
+            );
+        }
     };
-    if pending.callback_buffers.capacity() < required_capacity {
-        user_data.fence_decoding();
-        return request_pipewire_restoration(
-            stream,
-            format_state,
-            pending,
-            "prepared PipeWire callback storage did not fit the acknowledged format".to_owned(),
-        );
-    }
 
     let analysis_committed = if pending.analysis.commit() {
         match pending.analysis.done().recv_timeout(WORKER_STOP_TIMEOUT) {
@@ -4309,9 +4430,7 @@ fn commit_pending_pipewire_adoption(
     }
 
     let PendingPipeWireAdoption {
-        request,
         offer,
-        callback_buffers,
         done,
         authority,
         ..
@@ -4321,8 +4440,7 @@ fn commit_pending_pipewire_adoption(
         let mut state = format_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.current = request;
-        state.current_offer = offer;
+        state.current = offer;
         state.current_acknowledged = true;
     }) {
         return Err("PipeWire format install lost its claimed commit authority".to_owned());
@@ -4330,7 +4448,7 @@ fn commit_pending_pipewire_adoption(
     info!(
         width = negotiated.width,
         height = negotiated.height,
-        target_fps = request.target_fps,
+        target_fps = offer.request().target_fps,
         "Adopted acknowledged Wayland screen capture format"
     );
     let _ = done.send(Ok(()));
@@ -4348,47 +4466,29 @@ fn run_pipewire_loop(
     cancel: Arc<AtomicBool>,
     session_generation: u64,
     status_writer: Option<SourceSessionWriter>,
-    native_extent_override: Option<PixelExtent>,
 ) -> anyhow::Result<PipeWireLoopExit> {
     let source =
         WaylandSourceMetadata::from_stream(portal_remote.descriptor(), session_generation)?;
     let exchange = Arc::new(AnalysisExchange::default());
     let callback_metrics = Arc::new(CaptureCallbackMetrics::default());
     let loop_exit = Arc::new(Mutex::new(None::<PipeWireLoopExit>));
-    // A fixated native extent from a prior iteration outranks the portal's
-    // logical size: scaled outputs stream physical pixels.
-    let requested_extent = native_extent_override
-        .or(source.signature.logical_extent)
+    let requested_extent = source
+        .signature
+        .logical_extent
         .unwrap_or_else(default_acquisition_extent);
-    let initial_request = PipeWireFormatRequest::new(requested_extent, config);
     let offer = FormatOffer::new(CaptureFormatRequest {
         width: requested_extent.width(),
         height: requested_extent.height(),
         target_fps: config.target_fps,
     })?;
-    let callback_capacity = NegotiatedFormat {
-        width: requested_extent.width(),
-        height: requested_extent.height(),
-        format: PackedVideoFormat::Rgba,
-    }
-    .byte_len()
-    .ok_or(CaptureFrameError::StorageSizeOverflow)?;
-    let callback_buffers = match DoubleBuffer::try_with_capacity_and_admission(
-        callback_capacity,
-        &settings.admission_coordinator,
-    ) {
-        Ok(buffers) => buffers,
-        Err(error) => {
-            return Ok(unavailable_format_outcome(
-                false,
-                format!("capture admission rejected extent {requested_extent:?}: {error}"),
-            ));
-        }
-    };
+    // Admit either CPU planes or GPU textures once the producer has
+    // selected the native dimensions, pixel format and storage.
+    let callback_buffers = DoubleBuffer::try_with_capacity(0)?;
+    #[cfg(feature = "screen-gpu-import")]
+    let gpu = gpu::Capture::open();
     let decoding_enabled = Arc::new(AtomicBool::new(false));
     let format_state = Arc::new(Mutex::new(PipeWireFormatState {
-        current: initial_request,
-        current_offer: offer,
+        current: offer,
         current_acknowledged: false,
         pending: None,
         restoring: None,
@@ -4401,6 +4501,8 @@ fn run_pipewire_loop(
             callback_buffers,
             Arc::clone(&decoding_enabled),
             settings.admission_coordinator.clone(),
+            #[cfg(feature = "screen-gpu-import")]
+            gpu,
         ),
         format_state: Arc::clone(&format_state),
         loop_exit: Arc::clone(&loop_exit),
@@ -4413,6 +4515,8 @@ fn run_pipewire_loop(
         let command_exchange = Arc::clone(&exchange);
         let command_format_state = Arc::clone(&format_state);
         let command_decoding_enabled = Arc::clone(&decoding_enabled);
+        #[cfg(feature = "screen-gpu-import")]
+        let command_metrics = Arc::clone(&callback_metrics);
         move |control: &StreamControl<'_>, command| {
             match command {
                 WorkerCommand::Backend(BackendWorkerCommand::SetDemand(demand)) => {
@@ -4457,18 +4561,19 @@ fn run_pipewire_loop(
                         return CallbackAction::Continue;
                     }
                     let (prepared, done) = committed_adoption.into_parts();
-                    let PreparedWaylandSettings {
-                        config,
-                        cadence,
-                        demand,
-                        pipewire_format,
-                    } = prepared;
-                    let (analysis_adoption, analysis) =
-                        begin_capture_settings_adoption(PreparedAnalysisSettings {
-                            config,
-                            cadence,
-                            demand,
-                        });
+                    let pipewire_format = match command_format_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .prepare_cadence(&prepared.config)
+                    {
+                        Ok(format) => format,
+                        Err(error) => {
+                            authority.cancel();
+                            let _ = done.send(Err(error));
+                            return CallbackAction::Continue;
+                        }
+                    };
+                    let (analysis_adoption, analysis) = begin_capture_settings_adoption(prepared);
                     let finalize_authority = pipewire_format.is_none();
                     let adoption = AnalysisAdoption {
                         adoption: analysis_adoption,
@@ -4488,44 +4593,16 @@ fn run_pipewire_loop(
                         return CallbackAction::Continue;
                     }
 
-                    if let Some(PreparedPipeWireFormat {
-                        callback_buffers,
-                        offer,
-                        request,
-                    }) = pipewire_format
-                    {
+                    if let Some(offer) = pipewire_format {
                         let cancellation_done = done.clone();
                         let pending = PendingPipeWireAdoption {
                             id: adoption_id,
-                            request,
                             offer,
-                            callback_buffers,
                             analysis,
                             done,
                             authority: Arc::clone(&authority),
                         };
                         let update_offer = pending.offer;
-                        {
-                            let state = command_format_state
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if !state.current_acknowledged {
-                                pending.authority.cancel();
-                                let _ = pending.done.send(Err(
-                                    "PipeWire has not acknowledged the initial exact format"
-                                        .to_owned(),
-                                ));
-                                return CallbackAction::Continue;
-                            }
-                            if !state.can_begin_adoption() {
-                                pending.authority.cancel();
-                                let _ = pending
-                                    .done
-                                    .send(Err("PipeWire already has an unsettled format adoption"
-                                        .to_owned()));
-                                return CallbackAction::Continue;
-                            }
-                        }
                         let armed = authority.prepare_if_open(|| {
                             command_decoding_enabled.store(false, Ordering::Release);
                             command_exchange.discard_latest_frame();
@@ -4614,6 +4691,21 @@ fn run_pipewire_loop(
                         );
                     }
                 }
+                #[cfg(feature = "screen-gpu-import")]
+                WorkerCommand::Backend(BackendWorkerCommand::UseSharedMemory {
+                    session_generation: requested,
+                }) => {
+                    if requested == session_generation && control.dma_buf_modifier().is_some() {
+                        command_decoding_enabled.store(false, Ordering::Release);
+                        command_exchange.discard_latest_frame();
+                        return request_shared_memory(
+                            control,
+                            &command_format_state,
+                            &loop_exit,
+                            &command_metrics,
+                        );
+                    }
+                }
                 WorkerCommand::Backend(BackendWorkerCommand::AnalysisExited) => {
                     return terminate_pipewire_loop(
                         &loop_exit,
@@ -4655,6 +4747,8 @@ fn run_pipewire_loop(
                     &analysis_cancel,
                     status_writer,
                     &analysis_metrics,
+                    #[cfg(feature = "screen-gpu-import")]
+                    &command_tx,
                 );
             }));
             if result.is_err() {

@@ -27,7 +27,8 @@ halves: `open_portal_session` for the request and `connect_stream` for the strea
 ## Position in the Workspace
 
 - Depends on: no Hypercolor crates
-- Consumed by: `hypercolor-core` (`core/src/input/screen/wayland.rs`)
+- Consumed by: `hypercolor-core` (`core/src/input/screen/wayland.rs`) and
+  `hypercolor-linux-gpu-interop`, which imports the DMA-BUF planes
 
 Off Linux, `src/stubs.rs` has the same API and opening a session returns
 `PortalError::UnsupportedPlatform`.

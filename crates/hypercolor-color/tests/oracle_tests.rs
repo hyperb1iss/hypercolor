@@ -136,11 +136,56 @@ fn srgb_transfer_matches_palette_for_every_byte() {
 
 #[test]
 fn transfer_lut_roundtrips_every_byte_exactly() {
+    let tables = lut::SrgbTables::get();
     for byte in 0..=255u8 {
+        assert_eq!(
+            tables.decode(byte).to_bits(),
+            lut::srgb_u8_to_linear(byte).to_bits()
+        );
+        assert_eq!(tables.encode(tables.decode(byte)), byte);
         assert_eq!(
             lut::linear_to_srgb_u8(lut::srgb_u8_to_linear(byte)),
             byte,
             "byte {byte} did not round-trip"
+        );
+    }
+}
+
+#[test]
+fn srgb_tables_match_scalar_rounding_on_both_sides_of_every_half_bin() {
+    let tables = lut::SrgbTables::get();
+    let boundaries = (0..4095_u16).flat_map(|bin| {
+        let edge = (f32::from(bin) + 0.5) / 4095.0;
+        [edge.next_down(), edge, edge.next_up()]
+    });
+    for input in boundaries.chain([
+        f32::NEG_INFINITY,
+        -1.0,
+        -0.0,
+        0.0,
+        1.0,
+        2.0,
+        f32::INFINITY,
+        f32::NAN,
+    ]) {
+        let clamped = if input.is_nan() {
+            0.0
+        } else {
+            input.clamp(0.0, 1.0)
+        };
+        let bin = (clamped * 4095.0).round();
+        let expected = (hypercolor_color::linear_to_srgb(bin / 4095.0) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        assert_eq!(
+            tables.encode(input),
+            expected,
+            "borrowed table at {input:?}"
+        );
+        assert_eq!(
+            lut::linear_to_srgb_u8(input),
+            expected,
+            "single sample at {input:?}"
         );
     }
 }

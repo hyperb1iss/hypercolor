@@ -627,6 +627,17 @@ impl PreparedCpuPublicationFanout {
         self.allocation_byte_len
     }
 
+    /// A branch matching the worker rate is due on every analysis tick.
+    /// Checking an equal-rate branch against a second clock can discard
+    /// the next frame whenever a late input is followed by an on-time one.
+    pub(super) fn note_capture_tick(&mut self, cadence: CaptureCadence) {
+        for physical in &mut self.physical {
+            for branch in &mut physical.branches {
+                branch.pending_due |= branch.cadence == cadence;
+            }
+        }
+    }
+
     /// Earliest branch deadline after the most recent scheduling pass.
     #[must_use]
     pub fn next_due_at(&self) -> Option<Instant> {

@@ -58,7 +58,7 @@ crates/
   hypercolor-worker-retention/     # Leaf: process-wide reaper for workers that outlive bounded shutdown
   hypercolor-video-decode/         # Leaf: video through each platform's own decoder (Media Foundation, AVFoundation, an ffmpeg process on Linux)
   hypercolor-pipewire-interop/     # Audited XDG Portal + PipeWire capture boundary (native on Linux, stubs elsewhere)
-  hypercolor-linux-gpu-interop/    # Linux GL/Vulkan texture import boundary for Servo frames
+  hypercolor-linux-gpu-interop/    # Linux GPU import boundary: Servo GL frames, and PipeWire DMA-BUF screen frames with GPU reduction
   hypercolor-linux-input/          # Linux evdev host keyboard and pointer capture
   hypercolor-linux-session/        # Linux session/power monitors, systemd notify, procfs, parent-death guard, startup CPU scheduling class
   hypercolor-macos-capture/        # macOS ScreenCaptureKit acquisition and retained frame ownership
@@ -134,7 +134,8 @@ graph TD
     GF[hypercolor-gpu-frame] --> LGI & MGI & WGI & CORE & D
     WR[hypercolor-worker-retention] --> HAL & CORE & LI & MI & WI & MS
     VD[hypercolor-video-decode] --> CORE
-    PWI[hypercolor-pipewire-interop] --> CORE
+    PWI[hypercolor-pipewire-interop] --> CORE & LGI
+    C --> LGI
     LGI[hypercolor-linux-gpu-interop] --> CORE
     LI[hypercolor-linux-input] --> CORE
     MC[hypercolor-macos-capture] --> CORE

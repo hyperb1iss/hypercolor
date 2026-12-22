@@ -2701,7 +2701,7 @@ impl InputManagerState {
                     .map_err(|_| screen::ScreenPlanError::AllocationFailed)?;
                 owners.push((source_id, source_index, 1));
             }
-            resolved.push(branch);
+            resolved.push(branch.with_source_slot(self.sources[source_index].slot.id()));
         }
 
         let mut active_consumer_counts = Vec::new();

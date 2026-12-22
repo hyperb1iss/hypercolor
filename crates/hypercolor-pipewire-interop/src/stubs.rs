@@ -31,7 +31,20 @@ pub struct ProcessBuffer<'a> {
     _lifetime: PhantomData<&'a ()>,
 }
 
-impl ProcessBuffer<'_> {
+impl<'a> ProcessBuffer<'a> {
+    /// Returns an empty dequeue and an unsupported stream control.
+    pub fn visit_with_control<V>(
+        self,
+        _visitor: impl FnOnce(SpaBufferView<'_>) -> V,
+    ) -> (DequeueOutcome<V>, StreamControl<'a>) {
+        (
+            DequeueOutcome::Empty,
+            StreamControl {
+                _lifetime: PhantomData,
+            },
+        )
+    }
+
     /// Reports that no native buffer can be dequeued on this platform.
     pub fn visit<V>(self, _visitor: impl FnOnce(SpaBufferView<'_>) -> V) -> DequeueOutcome<V> {
         DequeueOutcome::Empty
@@ -51,6 +64,17 @@ impl StreamControl<'_> {
 
     /// Reports that native stream formats cannot be changed on this platform.
     pub fn update_format(&self, _offer: &FormatOffer) -> Result<(), StreamError> {
+        Err(StreamError::UnsupportedPlatform)
+    }
+
+    /// No DMA-BUF format can be negotiated on this platform.
+    #[must_use]
+    pub const fn dma_buf_modifier(&self) -> Option<u64> {
+        None
+    }
+
+    /// Reports that shared memory negotiation is unavailable on this platform.
+    pub fn use_shared_memory(&self, _offer: &FormatOffer) -> Result<(), StreamError> {
         Err(StreamError::UnsupportedPlatform)
     }
 

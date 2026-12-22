@@ -1362,41 +1362,46 @@ async fn screens_hold_their_cadence(mode: RenderAccelerationMode) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
+    let before = running.render_loop.read().await.stats();
     let window_start = Instant::now();
     tokio::time::sleep(WINDOW).await;
     let window_end = Instant::now();
+    let after = running.render_loop.read().await.stats();
     running.stop().await;
 
-    let frames_in_window = |screen: &Screen| {
+    let [encoded_frames, raw_frames, faced_frames] = [&encoded, &raw, &faced].map(|screen| {
         rig.writes
             .of(screen.device_id)
             .iter()
             .filter(|write| write.at >= window_start && write.at < window_end)
             .count()
-    };
-    let (encoded_frames, raw_frames, faced_frames) = (
-        frames_in_window(&encoded),
-        frames_in_window(&raw),
-        frames_in_window(&faced),
+    });
+    let rendered = after.total_frames - before.total_frames;
+    let elapsed = window_end.duration_since(window_start);
+    let details = format!(
+        "{mode:?} completed {rendered} renders in {elapsed:?}, tier {} to {}, \
+         ending frame EWMA {:?}, consecutive misses {}, \
+         panel writes encoded={encoded_frames} raw={raw_frames} faced={faced_frames}",
+        before.tier, after.tier, after.avg_frame_time, after.consecutive_misses
     );
     // A cap is a ceiling the pacing never exceeds, give or take the frame
     // that straddles a window edge. The floors are loose so a loaded
     // machine fails only a lane that lost most of its frames.
     assert!(
         (8..=25).contains(&encoded_frames),
-        "an encoded panel showing its backdrop took {encoded_frames} frames in 1.5 s at a 15 fps cap"
+        "encoded backdrop outside 8..=25 frames at a 15 fps cap. {details}"
     );
     assert!(
         (16..=48).contains(&raw_frames),
-        "a raw panel showing its backdrop took {raw_frames} frames in 1.5 s at a 30 fps cap"
+        "raw backdrop outside 16..=48 frames at a 30 fps cap. {details}"
     );
     assert!(
         (16..=48).contains(&faced_frames),
-        "a panel showing a face took {faced_frames} frames in 1.5 s at the 30 fps face cadence"
+        "face outside 16..=48 frames at the 30 fps face cadence. {details}"
     );
     assert!(
         faced_frames > encoded_frames,
-        "the face ({faced_frames} frames) should outpace the encoded backdrop ({encoded_frames})"
+        "the face should outpace the encoded backdrop. {details}"
     );
 }
 
@@ -3058,6 +3063,14 @@ fn known_screens(screens: &[(&Screen, (u32, u32))]) -> ScreenSurfaces {
 
 /// What a panel shows once its picture has stopped changing.
 async fn settled(writes: &PanelWrites, device_id: DeviceId) -> Vec<u8> {
+    settled_when(writes, device_id, |_| true).await
+}
+
+async fn settled_when(
+    writes: &PanelWrites,
+    device_id: DeviceId,
+    accept: impl Fn(&Panel<'_>) -> bool,
+) -> Vec<u8> {
     const STILL: Duration = Duration::from_millis(400);
     let started = Instant::now();
     let mut held: Option<(Vec<u8>, Instant)> = None;
@@ -3065,7 +3078,7 @@ async fn settled(writes: &PanelWrites, device_id: DeviceId) -> Vec<u8> {
         if let Some(write) = writes.of(device_id).pop() {
             match &held {
                 Some((frame, since)) if *frame == write.data => {
-                    if since.elapsed() >= STILL {
+                    if since.elapsed() >= STILL && accept(&Panel(&write.data)) {
                         return write.data;
                     }
                 }
@@ -3074,7 +3087,7 @@ async fn settled(writes: &PanelWrites, device_id: DeviceId) -> Vec<u8> {
         }
         assert!(
             started.elapsed() < WAIT,
-            "the panel never settled on one picture"
+            "the panel never settled on the expected picture"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -3904,12 +3917,29 @@ async fn faces_survive_activating_scenes_that_follow_a_layout_without_screens(
     });
     let play = test_scene("Play", vec![play_zone, play_face], 0);
 
+    // Wait for both layers of the face and the backdrop. A face over
+    // black can already show the right colors on one column.
+    let columns = |panel: &Panel<'_>| {
+        let red = panel.pixel(PANEL / 8, PANEL / 2);
+        let [r, g, b] = panel.pixel(PANEL * 3 / 8, PANEL / 2);
+        // Compare the backdrop's own channel first on each column.
+        [red, [g, r, b]]
+    };
+    let shows_home = |panel: &Panel<'_>| {
+        columns(panel)
+            .into_iter()
+            .all(|[base, other, blue]| base > other && other > 0 && blue == 0)
+    };
+    let shows_play = |panel: &Panel<'_>| {
+        columns(panel)
+            .into_iter()
+            .all(|[base, other, blue]| blue > base && base > other && other > 0)
+    };
     let running = rig.run_scene(home.clone()).await;
-    let home_frame = settled(&rig.writes, screen.device_id).await;
+    let home_frame = settled_when(&rig.writes, screen.device_id, shows_home).await;
 
     rig.activate_on(&play, &layout).await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let play_frame = settled(&rig.writes, screen.device_id).await;
+    let play_frame = settled_when(&rig.writes, screen.device_id, shows_play).await;
     assert_ne!(play_frame, home_frame, "Play shows its own face");
     let play_stored = rig.stored(&play).await;
     assert!(
@@ -3918,7 +3948,20 @@ async fn faces_survive_activating_scenes_that_follow_a_layout_without_screens(
     );
     let seen = rig.writes.of(screen.device_id).len();
     rig.activate_on(&play, &layout).await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Unchanged pixels need no new write. One render may already be in
+    // flight at commit, so observe the following render complete too.
+    let render_loop = &rig.state.render_loop;
+    let committed = render_loop.read().await.frame_number();
+    rig.writes
+        .wait_for(screen.device_id, "Play after reactivation", |panel| {
+            panel.0 == play_frame.as_slice()
+                && render_loop
+                    .try_read()
+                    .is_ok_and(|render| render.frame_number() >= committed + 2)
+        })
+        .await;
+    let held = settled(&rig.writes, screen.device_id).await;
+    assert_same_frame("Play after reactivation", &play_frame, &held);
     assert_eq!(
         rig.stored(&play).await.zones,
         play_stored.zones,
@@ -3927,8 +3970,7 @@ async fn faces_survive_activating_scenes_that_follow_a_layout_without_screens(
     assert_frames_held(&rig.writes, screen.device_id, seen, &play_frame);
 
     rig.activate_on(&home, &layout).await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let back = settled(&rig.writes, screen.device_id).await;
+    let back = settled_when(&rig.writes, screen.device_id, shows_home).await;
     let home_stored = rig.stored(&home).await;
     assert!(
         home_stored.display_zone_for(screen.device_id).is_some(),
@@ -3945,7 +3987,7 @@ async fn faces_survive_activating_scenes_that_follow_a_layout_without_screens(
     let mut cold_scene = play_stored;
     cold_scene.id = hypercolor_types::scene::SceneId::new();
     let cold_run = cold.run_scene(cold_scene).await;
-    let from_stored = settled(&cold.writes, screen.device_id).await;
+    let from_stored = settled_when(&cold.writes, screen.device_id, shows_play).await;
     cold_run.stop().await;
     assert_same_frame("Play on a cold start", &play_frame, &from_stored);
 }

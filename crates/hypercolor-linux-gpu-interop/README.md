@@ -1,6 +1,7 @@
 # hypercolor-linux-gpu-interop
 
-*Zero-copy GL-to-wgpu texture import for Servo effect frames on Linux.*
+*GPU frame import on Linux: Servo's OpenGL frames for the compositor, and PipeWire DMA-BUFs
+for screen capture.*
 
 Servo renders HTML canvas effects into an OpenGL framebuffer on its own
 thread. Hypercolor composites those frames using wgpu (Vulkan-backed). The
@@ -12,6 +13,12 @@ memory, give OpenGL a view of it via a POSIX file descriptor, blit the
 Servo framebuffer in with `glBlitFramebuffer`, then wrap the same Vulkan
 image as a wgpu texture. The result is an `ImportedEffectFrame` the
 compositor samples directly on the GPU.
+
+Screen capture is the other half. A Wayland compositor can hand PipeWire a DMA-BUF instead
+of a copy in memory. `linux::dmabuf` imports that image into Vulkan and copies it to a texture
+the capture side owns, and `reduction` shrinks the copy on the GPU, so only the small results
+are read back. This runs on its own Vulkan device and does not affect the one the renderer
+uses. Core decides when to use it and falls back to shared memory when it cannot.
 
 **Platform scope.** This crate compiles on all platforms. On non-Linux
 targets, `src/stubs.rs` provides a matching public API that always returns
@@ -26,11 +33,11 @@ and GL FFI are unavoidable here. `undocumented_unsafe_blocks = "deny"` and
 ## Workspace position
 
 **Depends on:** `hypercolor-gpu-frame`, the neutral imported-frame vocabulary
-every interop crate shares; plus `ash`, `glow`, `libc`, `thiserror`, `wgpu`,
-and `wgpu-hal`.
+every interop crate shares; `hypercolor-pipewire-interop` for the DMA-BUF
+plane and video format types; and `hypercolor-color`.
 
-**Depended on by:** `hypercolor-core` (optional; activated by the
-`servo-gpu-import` feature).
+**Depended on by:** `hypercolor-core` (optional; the `servo-gpu-import` feature
+turns it on for effect frames, and `screen-gpu-import` for screen capture).
 
 ## Key types
 
@@ -75,6 +82,16 @@ and `wgpu-hal`.
   or missing.
 - `check_wgpu_vulkan_external_memory_fd()`: single capability check.
 - `report_linux_gpu_import_capabilities()`: full capability report.
+
+**Screen capture**
+
+- `dmabuf::CaptureDevice`: a Vulkan device that can import images with explicit
+  modifiers and export a sync file. `modifiers()` lists what to offer PipeWire
+  for a format.
+- `dmabuf::DmaBufImporter`: copies a producer's frame into a texture you own. It
+  never hands out the producer's image.
+- `reduction::ReductionPipeline` and `reduction::ReductionBatch`: the compute
+  pass that turns one captured frame into every size its consumers asked for.
 
 **One-shot imports (no pooling)**
 

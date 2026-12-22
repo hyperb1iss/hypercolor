@@ -56,7 +56,13 @@ impl PortalSessionGuard {
 
 /// Opens one monitor selection through the XDG ScreenCast portal.
 pub async fn open_portal_session(request: &PortalRequest) -> Result<PortalSession, PortalError> {
-    let proxy = Screencast::new()
+    // Each capture worker owns a short-lived Tokio runtime. ashpd's
+    // shared connection would keep dispatching on the first worker's
+    // runtime after the last viewer closes and that worker exits.
+    let connection = ashpd::zbus::Connection::session()
+        .await
+        .map_err(|error| operation("failed to connect to the session bus", error))?;
+    let proxy = Screencast::with_connection(connection)
         .await
         .map_err(|error| operation("failed to connect to XDG ScreenCast portal", error))?;
     let session = proxy

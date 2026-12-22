@@ -1,35 +1,52 @@
-# Linux Capture Acceptance
+# Linux capture acceptance
 
-Run this after any change to screen capture on Wayland: the portal session, the
-PipeWire stream, frame reduction, or the live reconfiguration path. CI covers
-decoding, admission, and publication with synthetic frames. It has no compositor
-and nobody to approve a share, so real portal behavior needs a person at a
-Wayland desktop.
+Use this procedure to check Wayland screen capture on a real compositor.
+A synthetic PipeWire producer can exercise transport, synchronization and
+pixel accuracy. Only a desktop session can confirm the compositor's choice
+of modifiers, the portal picker, grant restoration and monitor changes.
 
 [Spec 73](../specs/73-input-capture-hardening.md) is the authority for the
-contracts below: T17 covers PipeWire decoding and worker lifetime, and T25 covers
-physical acceptance.
+contracts below: T17 covers PipeWire decoding and worker lifetime, and T25
+covers physical acceptance.
 
-## Rules that hold in every case
+## Capture paths
 
-- Never make a failing case pass by lowering capture FPS, monitor resolution,
-  canvas size, preview cadence, or memory ceilings. Name the contended resource
-  and fix the path under it.
-- Do not remove or bypass the Wayland stack while diagnosing it.
-- Resolution is not capped by a fixed axis or pixel count. Checked memory and
-  compute admission decide whether an exact demand fits.
-- The portal negotiates the monitor's native size, and every Surface and Zones
-  branch is reduced from that one frame.
-- One PipeWire callback copy enters a preallocated CPU double buffer, and the
-  branches fan out from it. This says nothing about the compositor, which still
-  runs on the GPU.
-- A source's committed-plan generation, runtime-owner identity, and branch worker
-  generation are distinct. A commit to an unrelated source must not fence an
-  unchanged one.
-- Retained and newly prepared branches of one source share a finalization gate.
-  Publication never mixes generations.
+- The portal selects the source. PipeWire delivers native frames. Checked
+  memory and compute admission determine which exact branches fit.
+- On hardware Vulkan adapters, the daemon offers explicit DRM modifiers for
+  packed RGBA, BGRA, RGBx and BGRx images. The callback copies an imported
+  DMA-BUF into one of two owned textures. A read fence protects the producer's
+  image until the copy finishes.
+- The analysis worker reduces the due planes on the GPU. Only the packed
+  reduction results cross to the CPU for smoothing, surface and zone
+  publication. A full-size request still needs a full-size readback.
+- Shared memory supports packed 24-bit RGB and BGR as well as 32-bit
+  formats. If the layouts don't match or GPU processing fails, the daemon
+  requests shared memory on the same stream. The producer must offer it.
+  The callback copies into a preallocated host double buffer and the CPU
+  handles reduction. The compositor keeps its own device selection.
+- A source's committed-plan generation, runtime-owner identity, and branch
+  worker generation are distinct. An unrelated source commit must not fence an
+  unchanged source.
+- Retained and newly prepared branches for one source share a finalization gate.
+  Mixed-generation publication must remain atomic.
 
-## Baseline
+## Coverage to record
+
+1. Record the compositor, portal backend, GPU, driver and negotiated transport.
+2. Record chunk offset and size, signed stride, crop metadata, all eight SPA
+   transforms, buffer requeue, stream death, and reconnection against T17.
+3. Record `data.status.screen_capture_capacity` from `/api/v1/system` in every
+   acceptance row, including `admission_enforced`.
+4. 16K sources, repeated restarts, and rollback after a shrink have no physical
+   evidence yet. The synthetic suite alone does not prove them.
+
+Do not make a failing case pass by lowering capture FPS, monitor resolution,
+canvas size, preview cadence, or memory ceilings. Record the contended resource
+and fix the underlying path. Do not remove or bypass the Wayland stack while
+diagnosing it.
+
+## Linux baseline
 
 Start from a clean checkout of the commit you are testing, and record it with the
 host:
@@ -59,6 +76,19 @@ Run the static gate before live testing:
 just verify
 ```
 
+On a Vulkan device with DMA-BUF import, export and sync-file support, run
+the hardware tests with synthetic pixels. These commands include the
+transfer and reduction benchmarks and do not open the desktop portal.
+
+```bash
+export HYPERCOLOR_REQUIRE_GPU_TESTS=1
+./scripts/cargo-cache-build.sh cargo test --locked -p hypercolor-linux-gpu-interop \
+  -- --include-ignored --test-threads=1 --nocapture
+./scripts/cargo-cache-build.sh cargo test --locked -p hypercolor-core \
+  --features screen-gpu-import --lib input::screen::wayland \
+  -- --include-ignored --test-threads=1 --nocapture
+```
+
 If a dependency build fails before Hypercolor compiles, preserve the first
 external error separately from product test results. Do not report an unrun test
 as failed or passed.
@@ -77,7 +107,7 @@ export HYPERCOLOR_API_KEY=capture-acceptance
 Run the daemon by hand in terminal A so the logs stay visible:
 
 ```bash
-RUST_LOG=hypercolor_core::input::screen=trace,hypercolor_daemon=debug \
+RUST_LOG=info,hypercolor_core::input::screen=trace,hypercolor_daemon=debug \
   just daemon 2>&1 | tee /tmp/hypercolor-linux-acceptance/daemon.log
 ```
 
@@ -110,7 +140,24 @@ capture should be configured and consented, have `source_id =
 "wayland_screen_capture"` with `backend = "pipewire"`, report `state = "live"`
 or an explained `degraded`, and remain `fresh` while demanded.
 Record its source-graph generation, session generation, resource count, last
-sample age, any issue object, and `status.screen_capture_capacity`.
+sample age, and any issue object.
+
+Compare two snapshots of the `wayland.pipewire.capture` diagnostics after
+warmup. Interpret each counter over the same interval.
+
+| Counter | Meaning |
+| --- | --- |
+| `dma_buf_frames` | Native frames copied into owned textures |
+| `gpu_readback_bytes` | Packed bytes read back across the due physical reductions |
+| `copied_frames`, `copied_bytes` | Shared-memory callback copies |
+| `dma_buf_fallbacks` | Requests to renegotiate a DMA-BUF stream to shared memory |
+| `drop_reasons.producer_timeout` | Producer fences that missed the wait deadline |
+| `drop_reasons.buffer_unavailable` | Frames that arrived while both slots were in use |
+
+For one 640×360 RGBA reduction of a 3840×2160 desktop, expect 921,600
+readback bytes per reduced frame. A native RGBA copy is 33,177,600 bytes.
+Other reductions can run at different cadences. Record each branch and
+count shared physical reductions once.
 
 Give the source something to feed, then look at what arrived:
 
@@ -119,10 +166,11 @@ just cli effects activate screen-cast
 just cli effects capture --output /tmp/hypercolor-linux-acceptance/canvas.png
 ```
 
-For a live view, run `just ui-dev` and watch the canvas preview at
-`http://127.0.0.1:9430`. Show a desktop test image with a unique color and label
-in every corner, so a rotated, mirrored, cropped, or channel-swapped frame is
-obvious.
+For a live view, run `just ui-dev`, open `http://127.0.0.1:9430`, and open Screen
+Cast's controls: the frame picker shows the captured screen. A WebSocket client
+that subscribes to `screen_canvas` with a control key is a preview too, and needs
+no effect. Show a desktop test image with a unique color and label in every
+corner, so a rotated, mirrored, cropped, or channel-swapped frame is obvious.
 
 ## Acceptance matrix
 
@@ -139,14 +187,19 @@ result, status JSON, and relevant daemon log lines for every row.
 
 ### 2. Demand and live configuration
 
-- Stop every effect that uses the screen. The source may remain configured, but
-  expensive analysis and publication must become idle when demand is off.
-- Apply Screen Cast again and confirm publication resumes without restarting the
-  daemon or reopening the portal.
-- Apply representative live changes and verify each transaction preserves the
-  last-good publication until the replacement is committed:
+- Detach the screen preview and stop every screen-consuming effect. The source
+  may remain configured, but expensive analysis and publication must become
+  idle when demand is off.
+- Reattach the preview without restarting the daemon. If the old session
+  closed, the portal may restore consent or ask you to select the display.
+- Keep that viewer connected to the same display and move a window across
+  it. Run the commands below one at a time. Check that the old stream
+  continues until the swap and that the window keeps moving in the preview
+  after each successful change. A fresh source status alone can miss a
+  frozen preview.
 
 ```bash
+just cli config set capture.capture_fps 30 --live
 just cli config set capture.capture_fps 60 --live
 just cli config set capture.grid_cols 32 --live
 just cli config set capture.grid_rows 18 --live
@@ -154,19 +207,23 @@ just cli config set capture.letterbox true --live
 just cli config set capture.letterbox false --live
 ```
 
-- With demand active, the replacement has to become usable before it commits.
-  Linux allows 6 seconds for it, since the replacement makes its own portal round
-  trip. A 422 saying the source "did not become usable" is correct when consent is
-  needed and nobody grants it, and the last-good publication must survive it. A
-  422 on a restore-token reconnect is a failure. A 409 means the capture
-  configuration or source graph changed while the replacement was being prepared;
-  run the row again.
+- With demand active, a live configuration change prepares a replacement
+  source. Linux allows six seconds for the portal round trip and the first
+  sample. If the replacement times out, verify that the previous stream
+  still publishes and record the portal outcome. A 409 means the
+  capture configuration or source graph changed during preparation; run the row
+  again.
+
 - Disable and re-enable capture live. The old worker must stop, admitted
   resources must retire, and the replacement must not publish under the old
   runtime identity.
 
 ### 3. Portal transitions
 
+- With no screen effect active, connect one screen preview. Close it after
+  the first live frame and wait for the portal session to close. Reopen the
+  preview in the same daemon. Verify a new portal session delivers pixels
+  and the capture status leaves `starting`.
 - Reopen the picker and cancel. Cancellation must not corrupt or partially
   replace the committed source. Record whether an existing last-good stream is
   retained and whether an initial cancelled selection becomes unavailable.
@@ -179,6 +236,9 @@ just cli config set capture.letterbox false --live
 
 ### 4. Resolution and topology
 
+- Start capture on an already rotated or fractionally scaled display. Confirm
+  that the first frame has the expected orientation and the portal opened
+  only one session, even when the buffer and logical sizes differ.
 - Exercise every available native mode, prioritizing 1080p, 1440p, 4K,
   ultrawide, high-refresh, and mixed-DPI multi-monitor layouts.
 - Exercise 8K and 16K through real or virtual outputs when available. Admission
@@ -214,14 +274,14 @@ prove it.
 - Replacing the stream while demand remains active must recover without a daemon
   restart, duplicated worker, or leaked reservation.
 - Repeat enable, select, cancel, disable, and re-enable transitions while a
-  screen effect comes and goes.
+  preview subscriber attaches and detaches.
 
 ### 7. Soak and resource behavior
 
 - Run at native resolution and the intended FPS ceiling. Do not lower either to
   manufacture stable telemetry.
-- After warmup, watch process resident memory through at least ten minutes of
-  steady capture and repeated applies and stops of a screen effect.
+- After warmup, observe process resident memory during at least ten minutes of
+  steady capture and repeated preview attach/detach cycles.
 - Memory may move within admitted pools but must converge instead of growing per
   frame or per transition.
 - Record render FPS, budget misses, sample age, publication counts, callback
@@ -252,6 +312,7 @@ could not produce is named as unexecuted, and each reproduced failure has its ow
 task. A clean basic portal run does not close T17 or T25 by itself.
 
 The code under test is `crates/hypercolor-core/src/input/screen/wayland.rs`,
-`crates/hypercolor-pipewire-interop`, the capacity wiring in
+`crates/hypercolor-pipewire-interop`,
+`crates/hypercolor-linux-gpu-interop`, the capacity wiring in
 `crates/hypercolor-daemon/src/startup/services.rs`, and the live transaction in
 `crates/hypercolor-daemon/src/domain/input_configuration/capture.rs`.
