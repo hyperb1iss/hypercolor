@@ -11,9 +11,11 @@ use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use thiserror::Error;
 
+use hypercolor_color::lut::SrgbTables;
+
 use super::sampling::{
-    CpuAxisInterpolation, CpuSamplingError, CpuSamplingTransform, CpuSamplingView,
-    CpuScalarSamplingView, CpuScalarSource, CpuStorageAxis, CpuStorageSpan,
+    CpuAxisInterpolation, CpuSamplingError, CpuSamplingPixel, CpuSamplingTransform,
+    CpuSamplingView, CpuScalarSamplingView, CpuScalarSource, CpuStorageAxis, CpuStorageSpan,
     PreparedCpuSamplingPlan, PreparedCpuSamplingRow, PreparedCpuSamplingSource,
 };
 use super::tone_map::{
@@ -283,7 +285,7 @@ impl PreparedCpuReductionBatch {
 
     pub(super) fn prepared_tone_map(&self, index: usize) -> Option<PreparedLedToneMap> {
         match self.reductions.get(index)?.color {
-            ReductionColor::Managed(prepared) => Some(prepared),
+            ReductionColor::Managed(prepared, _) => Some(prepared),
             ReductionColor::Encoded => None,
         }
     }
@@ -1972,13 +1974,13 @@ fn reduce_prepared_nearest_row<S: PreparedCpuSamplingSource + ?Sized>(
             let source_row = view.storage_row(fixed)?;
             write_prepared_row(reduction, first_target_x, row, |target_x| {
                 let sample =
-                    source_row.read_rgba32f(reduction.sampling.logical_x_nearest(target_x))?;
+                    source_row.read_sample(reduction.sampling.logical_x_nearest(target_x))?;
                 Ok(color.encode(color.decode_source(sample)))
             })
         }
         CpuStorageAxis::Y => write_prepared_row(reduction, first_target_x, row, |target_x| {
             let source_row = view.storage_row(reduction.sampling.logical_x_nearest(target_x))?;
-            let sample = source_row.read_rgba32f(fixed)?;
+            let sample = source_row.read_sample(fixed)?;
             Ok(color.encode(color.decode_source(sample)))
         }),
     }
@@ -2018,10 +2020,10 @@ fn sample_prepared_bilinear<R: PreparedCpuSamplingRow>(
     y: CpuAxisInterpolation,
     color: ReductionColor,
 ) -> Result<[u8; 4], CpuReductionError> {
-    let top_left = color.decode_source(top.read_rgba32f(x.lower())?);
-    let top_right = color.decode_source(top.read_rgba32f(x.upper())?);
-    let bottom_left = color.decode_source(bottom.read_rgba32f(x.lower())?);
-    let bottom_right = color.decode_source(bottom.read_rgba32f(x.upper())?);
+    let top_left = color.decode_source(top.read_sample(x.lower())?);
+    let top_right = color.decode_source(top.read_sample(x.upper())?);
+    let bottom_left = color.decode_source(bottom.read_sample(x.lower())?);
+    let bottom_right = color.decode_source(bottom.read_sample(x.upper())?);
     let mut output = [0.0; 4];
     for channel in 0..4 {
         let top = lerp(top_left[channel], top_right[channel], x.upper_weight());
@@ -2096,7 +2098,7 @@ fn sample_prepared_area<S: PreparedCpuSamplingSource + ?Sized>(
         let row = view.storage_row(source_y)?;
         for source_x in x_span.start()..x_span.end() {
             let weight = x_span.normalized_weight(source_x) * y_weight;
-            let sample = color.decode_source(row.read_rgba32f(source_x)?);
+            let sample = color.decode_source(row.read_sample(source_x)?);
             for channel in 0..4 {
                 sums[channel] += sample[channel] * weight;
             }
@@ -2276,19 +2278,32 @@ impl From<CpuSamplingError> for CpuReductionError {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 enum ReductionColor {
     Encoded,
-    Managed(PreparedLedToneMap),
+    Managed(PreparedLedToneMap, Option<SrgbTables>),
+}
+
+impl fmt::Debug for ReductionColor {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Encoded => formatter.write_str("Encoded"),
+            Self::Managed(prepared, _) => formatter.debug_tuple("Managed").field(prepared).finish(),
+        }
+    }
 }
 
 impl ReductionColor {
+    fn managed(prepared: PreparedLedToneMap) -> Self {
+        Self::Managed(prepared, prepared.srgb_source_tables())
+    }
+
     fn with_tone_map_override(
         self,
         tone_map_override: Option<PreparedLedToneMap>,
     ) -> Result<Self, CpuReductionError> {
         match (self, tone_map_override) {
-            (Self::Managed(_), Some(prepared)) => Ok(Self::Managed(prepared)),
+            (Self::Managed(..), Some(prepared)) => Ok(Self::managed(prepared)),
             (color, None) => Ok(color),
             (Self::Encoded, Some(_)) => Err(CpuReductionError::UnexpectedToneMapOverride),
         }
@@ -2350,7 +2365,7 @@ impl ReductionColor {
                 if !consistent {
                     return Err(CpuReductionError::InconsistentLinearLightPipeline);
                 }
-                Ok(Self::Managed(PreparedLedToneMap::prepare(
+                Ok(Self::managed(PreparedLedToneMap::prepare(
                     source,
                     output,
                     calibration,
@@ -2370,24 +2385,35 @@ impl ReductionColor {
     }
 
     fn decode(self, sample: [u8; 4]) -> [f64; 4] {
-        self.decode_source(sample.map(|channel| f32::from(channel) / 255.0))
+        self.decode_source(CpuSamplingPixel::Bytes(sample))
     }
 
-    fn decode_source(self, sample: [f32; 4]) -> [f64; 4] {
+    #[expect(
+        clippy::inline_always,
+        reason = "keep the sample tag and output array out of the area filter's inner loop"
+    )]
+    #[inline(always)]
+    fn decode_source(&self, sample: CpuSamplingPixel) -> [f64; 4] {
+        let sample = match sample {
+            CpuSamplingPixel::Bytes(bytes) => {
+                if let Self::Managed(prepared, Some(tables)) = self {
+                    let [r, g, b, a] = bytes;
+                    let [r, g, b] = prepared.map_srgb_bytes(*tables, [r, g, b]);
+                    return [r, g, b, f32::from(a) / 255.0].map(f64::from);
+                }
+                bytes.map(|channel| f32::from(channel) / 255.0)
+            }
+            CpuSamplingPixel::Scalar(sample) => sample,
+        };
         match self {
-            Self::Encoded => [
-                f64::from(sample[0]),
-                f64::from(sample[1]),
-                f64::from(sample[2]),
-                f64::from(sample[3]),
-            ],
-            Self::Managed(prepared) => prepared.decode_and_map_source(sample),
+            Self::Encoded => sample.map(f64::from),
+            Self::Managed(prepared, _) => prepared.decode_and_map_source(sample),
         }
     }
 
     fn encode(self, sample: [f64; 4]) -> [u8; 4] {
         match self {
-            Self::Managed(prepared) => prepared.encode(sample),
+            Self::Managed(prepared, _) => prepared.encode(sample),
             Self::Encoded => [
                 encode_linear_byte(sample[0]),
                 encode_linear_byte(sample[1]),
@@ -2750,4 +2776,52 @@ fn lerp(lower: f64, upper: f64, upper_weight: f64) -> f64 {
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn encode_linear_byte(value: f64) -> u8 {
     (value * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::screen::{CaptureColorSpace, KnownCaptureColorimetry, LedToneMapCalibration};
+
+    #[test]
+    fn byte_transfer_matches_full_precision_before_accumulation() {
+        let srgb = KnownCaptureColorimetry::SRGB;
+        let linear = KnownCaptureColorimetry::try_new(
+            CaptureColorSpace::Srgb,
+            CaptureTransferFunction::Linear,
+            CaptureDynamicRange::Standard,
+            None,
+        )
+        .expect("linear SDR");
+        let calibrated = LedToneMapCalibration::try_new(0.34, 0.33, 203.0, 406.0, 0.75)
+            .expect("valid non-default calibration");
+        for (source, calibration) in [
+            (srgb, LedToneMapCalibration::DEFAULT),
+            (srgb, calibrated),
+            (linear, calibrated),
+        ] {
+            let prepared = PreparedLedToneMap::prepare(source, srgb, calibration).expect("SDR");
+            let color = ReductionColor::managed(prepared);
+            assert_eq!(
+                matches!(color, ReductionColor::Managed(_, Some(_))),
+                source == srgb
+            );
+            for n in 0..=u8::MAX {
+                for bytes in [[n; 4], [n, !n, n.rotate_left(3), n.wrapping_mul(17)]] {
+                    assert_eq!(
+                        color.decode(bytes).map(f64::to_bits),
+                        prepared.decode_and_map(bytes).map(f64::to_bits),
+                        "{bytes:?}"
+                    );
+                }
+            }
+            let scalar = [0.123_456, 0.456_789, 0.789_123, 0.123_456];
+            assert_eq!(
+                color
+                    .decode_source(CpuSamplingPixel::Scalar(scalar))
+                    .map(f64::to_bits),
+                prepared.decode_and_map_source(scalar).map(f64::to_bits),
+            );
+        }
+    }
 }

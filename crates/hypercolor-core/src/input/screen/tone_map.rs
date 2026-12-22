@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use hypercolor_color::lut::SrgbTables;
 use hypercolor_types::canvas::linear_to_srgb_u8;
 
 use super::frame::{
@@ -259,6 +260,7 @@ pub struct PreparedLedToneMap {
     constants: LedToneMapConstants,
     source_transfer: CaptureTransferFunction,
     output_transfer: CaptureTransferFunction,
+    nominal_srgb: bool,
 }
 
 impl PreparedLedToneMap {
@@ -279,9 +281,9 @@ impl PreparedLedToneMap {
 
         let source_matrix = color_space_matrix(source.color_space())?;
         let output_matrix = color_space_matrix(output.color_space())?;
-        let source_to_target = if source.color_space() == output.color_space()
-            && calibration.has_nominal_d65_white()
-        {
+        let identity_gamut =
+            source.color_space() == output.color_space() && calibration.has_nominal_d65_white();
+        let source_to_target = if identity_gamut {
             IDENTITY
         } else {
             let device_matrix = chromatic_adaptation(
@@ -316,6 +318,7 @@ impl PreparedLedToneMap {
                 (1.0, 1.0, 1.0)
             };
 
+        let exposure = 2.0_f32.powf(calibration.exposure_ev());
         Ok(Self {
             constants: LedToneMapConstants {
                 source_to_target: source_to_target.padded_rows(),
@@ -323,7 +326,7 @@ impl PreparedLedToneMap {
                     source_luminance[0],
                     source_luminance[1],
                     source_luminance[2],
-                    2.0_f32.powf(calibration.exposure_ev()),
+                    exposure,
                 ],
                 curve: [
                     target_reference_ratio,
@@ -334,6 +337,11 @@ impl PreparedLedToneMap {
             },
             source_transfer: source.transfer_function(),
             output_transfer: output.transfer_function(),
+            nominal_srgb: identity_gamut
+                && source.color_space() == CaptureColorSpace::Srgb
+                && source.transfer_function() == CaptureTransferFunction::Srgb
+                && output.transfer_function() == CaptureTransferFunction::Srgb
+                && exposure == 1.0,
         })
     }
 
@@ -350,6 +358,27 @@ impl PreparedLedToneMap {
             .constants
             .transition_from(previous.constants, linear_progress);
         self
+    }
+
+    pub(super) fn srgb_source_tables(self) -> Option<SrgbTables> {
+        (self.source_transfer == CaptureTransferFunction::Srgb).then(SrgbTables::get)
+    }
+
+    #[inline]
+    pub(super) fn map_srgb_bytes(&self, tables: SrgbTables, bytes: [u8; 3]) -> [f32; 3] {
+        let rgb = bytes.map(|byte| tables.decode(byte));
+        // An SDR target can still carry a transitioning HDR curve.
+        if !self.nominal_srgb || self.constants.curve[..2] != [1.0, 1.0] {
+            return self.map_linear(rgb);
+        }
+        // With unit exposure and an identity matrix, sRGB bytes are in gamut.
+        // Adjacent decoded bytes differ by more than the gray tolerance.
+        let neutral = dot3(&self.constants.source_luminance_and_exposure[..3], rgb);
+        if bytes[0] == bytes[1] && bytes[1] == bytes[2] {
+            return [neutral; 3];
+        }
+        // Preserve the f32 rounding in compress_gamut even at unit scale.
+        rgb.map(|channel| neutral + (channel - neutral))
     }
 
     /// Decode one source sample and apply the complete linear-light contract.
@@ -904,6 +933,28 @@ mod tests {
             Some(luminance(203.0, 1_000.0)),
         )
         .expect("HLG source is valid")
+    }
+
+    #[test]
+    fn srgb_bytes_preserve_gamut_rounding_exposure_and_hdr_transitions() {
+        let srgb = KnownCaptureColorimetry::SRGB;
+        let sdr = PreparedLedToneMap::prepare(srgb, srgb, LedToneMapCalibration::DEFAULT)
+            .expect("nominal sRGB");
+        let hdr = PreparedLedToneMap::prepare(hdr_source(), srgb, LedToneMapCalibration::DEFAULT)
+            .expect("HDR curve");
+        let exposure = LedToneMapCalibration::try_new(D65_X, D65_Y, 203.0, 406.0, -1.0)
+            .expect("valid exposure");
+        let dimmed = PreparedLedToneMap::prepare(srgb, srgb, exposure).expect("dimmed sRGB");
+        let tables = SrgbTables::get();
+        for map in [sdr, dimmed, sdr.transition_from(hdr, 0.5)] {
+            for bytes in [[0, 1, 5], [0, 0, 1], [255, 254, 255], [255; 3]] {
+                let expected = map.map_linear(bytes.map(|byte| tables.decode(byte)));
+                assert_eq!(
+                    map.map_srgb_bytes(tables, bytes).map(f32::to_bits),
+                    expected.map(f32::to_bits)
+                );
+            }
+        }
     }
 
     #[test]
