@@ -437,6 +437,30 @@ fn moving_horizontal_gradient_repeats_each_ramp_and_advances() {
 }
 
 #[test]
+fn audio_pulse_cpu_output_matches_an_opaque_target() {
+    let mut renderer = AudioPulseRenderer::new();
+    let mut reference = AudioPulseRenderer::new();
+    let mut audio = AudioData::silence();
+    audio.rms_level = 0.125;
+    for (w, h) in [(1, 1), (16, 12), (17, 12), (16, 13), (17, 13)] {
+        for beat in [false, true, false] {
+            audio.beat_detected = beat;
+            let input = FrameInput {
+                audio: &audio,
+                ..frame_with_size(0.0, 0, w, h)
+            };
+            let canvas = renderer
+                .render_cpu_output(&input)
+                .expect("audio pulse output")
+                .into_cpu_canvas()
+                .expect("CPU canvas");
+            let opaque = reference.render_frame(&input).expect("opaque target");
+            assert_eq!(canvas.as_rgba_bytes(), opaque.as_rgba_bytes());
+        }
+    }
+}
+
+#[test]
 fn audio_pulse_mirrors_rings_across_odd_and_even_axes() {
     let mut audio = AudioData::silence();
     audio.beat_detected = true;

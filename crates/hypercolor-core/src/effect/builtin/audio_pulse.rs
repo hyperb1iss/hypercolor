@@ -22,7 +22,9 @@ use hypercolor_types::effect::{
 };
 
 use super::common::{builtin_effect_id, color_control, preset_with_desc, slider_control};
-use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
+use crate::effect::traits::{
+    EffectRenderOutput, EffectRenderer, FrameInput, prepare_target_canvas,
+};
 
 /// Hard cap on concurrent rings. At 120 BPM and the default wave speed a ring
 /// lives ~1.7 s, so four or five are typical; the cap guards against runaway
@@ -101,6 +103,13 @@ impl EffectRenderer for AudioPulseRenderer {
         self.waves.clear();
         self.beat_energy = 0.0;
         Ok(())
+    }
+
+    fn render_cpu_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<EffectRenderOutput> {
+        // Both the ambient fill and mirrored rings overwrite every alpha byte.
+        let mut canvas = Canvas::try_new_transparent(input.canvas_width, input.canvas_height)?;
+        self.render_into(input, &mut canvas)?;
+        Ok(EffectRenderOutput::Cpu(canvas))
     }
 
     #[expect(
