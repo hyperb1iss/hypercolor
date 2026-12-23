@@ -88,6 +88,13 @@ automation:
           entity_id: scene.evening      # pick the real entity in Home Assistant
 ```
 
+To light Hypercolor zones and ordinary lamps together, integration 0.12 adds
+`hypercolor.apply_look` (areas, floors, or an explicit `whole_house: true`). Call it with
+`preview: true` first and check `targets` in the response: `skipped` entries carry a reason.
+`remember_as` plus `restore_after` (seconds) makes the look temporary, and
+`hypercolor.restore_look` undoes it by name. Send both on the first real call: undo returns to
+the lighting from just before the call that carried them. A paused rig stays paused.
+
 ## A build, a test run, a long command
 
 A signal should leave by itself. Put a scene on, and take that same scene off when it has done

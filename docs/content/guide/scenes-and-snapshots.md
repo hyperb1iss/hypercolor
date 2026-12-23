@@ -212,6 +212,31 @@ An AI assistant can do it too, with the MCP `activate_scene` tool. See [Agent wo
 
 If a script should keep working after you rename a zone or a scene, give it the ID instead of the name.
 
+## Include Home Assistant lights
+
+A room often has a Hypercolor zone and a few ordinary lamps. With version 0.12 of the [Home Assistant integration](https://github.com/hyperb1iss/hypercolor-hass) and Hypercolor 0.12, one Home Assistant action can light them together.
+
+1. Assign each Hypercolor zone's light to its Home Assistant area.
+2. Label each ordinary lamp with its role: `role_key`, `role_fill`, `role_accent`, `role_back`, or `role_spark`. Lamps without a role are left alone, and so is anything labeled `role_path`.
+3. If a lamp shows up twice because Hypercolor drives it too, label Home Assistant's own copy `hypercolor_owned`, so only one of them controls it.
+
+Then preview a look in Home Assistant's action editor, using your own area ID:
+
+```yaml
+action: hypercolor.apply_look
+data:
+  look: ember
+  area_id: [studio]
+  mode: mixed
+  preview: true
+```
+
+Nothing changes yet. The response lists each light with what would happen to it, and the reason for any it would skip. When the list is right, set `preview` to `false` to apply the look.
+
+For a temporary look, add `remember_as: dinner` and `restore_after: 1800` before you apply it, because undo goes back to the lighting from just before that call. After 30 minutes Home Assistant puts it back, except on lights somebody has changed since. `hypercolor.restore_look` with `name: dinner` does it sooner. Restarting Home Assistant forgets the timer and the name, so save a Hypercolor scene for anything you want to keep.
+
+The [integration's README](https://github.com/hyperb1iss/hypercolor-hass#coordinate-the-lights-in-several-rooms) covers every role and option, and has example scripts that let Assist do the same.
+
 ## REST routes
 
 Saved scenes live under `/scenes`. What is on now, across every scene, is `/scene`.
