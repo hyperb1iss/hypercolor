@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use hypercolor_leptos_ext::prelude::spawn_timeout;
 use leptoaster::{ToastBuilder, ToastLevel, ToastPosition, ToasterContext};
-use leptos::prelude::{GetUntracked, Set, use_context};
+use leptos::prelude::{GetUntracked, Owner, Set, WeakOwner, use_context};
 
 const TOAST_EXPIRY_MS: u32 = 2_500;
 const TOAST_EXIT_MS: u64 = 200;
@@ -27,16 +27,25 @@ pub fn toast_expiry_ms(msg: &str) -> u32 {
         .min(TOAST_MAX_EXPIRY_MS)
 }
 
-thread_local! {
-    static ROOT_TOASTER: RefCell<Option<ToasterContext>> = const { RefCell::new(None) };
+/// The app's toaster, and the scope that owns it.
+#[derive(Clone)]
+struct RootToaster {
+    toaster: ToasterContext,
+    owner: WeakOwner,
 }
 
+thread_local! {
+    static ROOT_TOASTER: RefCell<Option<RootToaster>> = const { RefCell::new(None) };
+}
+
+/// Call this in the scope that provides the toaster.
 pub fn install_root_context() {
-    let Some(toaster) = use_context::<ToasterContext>() else {
+    let (Some(toaster), Some(owner)) = (use_context::<ToasterContext>(), Owner::current()) else {
         log::warn!("cannot install root toaster without ToasterContext");
         return;
     };
-    ROOT_TOASTER.with(|root| root.replace(Some(toaster)));
+    let owner = owner.downgrade();
+    ROOT_TOASTER.with(|root| root.replace(Some(RootToaster { toaster, owner })));
 }
 
 pub fn toast_success(msg: &str) {
@@ -52,26 +61,15 @@ pub fn toast_info(msg: &str) {
 }
 
 fn toast(msg: &str, level: ToastLevel) {
-    let Some(toaster) =
-        use_context::<ToasterContext>().or_else(|| ROOT_TOASTER.with(|root| root.borrow().clone()))
-    else {
+    let Some(toaster) = enqueue(msg, level) else {
         log::warn!("toast without ToasterContext: {msg}");
         return;
     };
-
-    let expiry_ms = toast_expiry_ms(msg);
-    toaster.toast(
-        ToastBuilder::new(msg)
-            .with_level(level)
-            .with_position(ToastPosition::BottomRight)
-            .with_expiry(Some(expiry_ms)),
-    );
-
     let Some(toast) = toaster.queue.get_untracked().last().cloned() else {
         return;
     };
 
-    schedule_timeout(u64::from(expiry_ms), move || {
+    schedule_timeout(u64::from(toast_expiry_ms(msg)), move || {
         toast.clear_signal.set(true);
 
         let toaster = toaster.clone();
@@ -79,6 +77,22 @@ fn toast(msg: &str, level: ToastLevel) {
             toaster.remove(toast.id);
         });
     });
+}
+
+/// Puts a toast on screen, owned by the app. Timers read its signal when it
+/// expires, and by then the page that raised it can be gone.
+#[must_use]
+pub fn enqueue(msg: &str, level: ToastLevel) -> Option<ToasterContext> {
+    let RootToaster { toaster, owner } = ROOT_TOASTER.with(|root| root.borrow().clone())?;
+    owner.upgrade()?.with(|| {
+        toaster.toast(
+            ToastBuilder::new(msg)
+                .with_level(level)
+                .with_position(ToastPosition::BottomRight)
+                .with_expiry(Some(toast_expiry_ms(msg))),
+        );
+    });
+    Some(toaster)
 }
 
 fn schedule_timeout(delay_ms: u64, callback: impl FnOnce() + 'static) {
