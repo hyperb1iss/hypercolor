@@ -233,7 +233,7 @@ data:
 
 Nothing changes yet. The response lists each light with what would happen to it, and the reason for any it would skip. When the list is right, set `preview` to `false` to apply the look.
 
-For a temporary look, add `remember_as: dinner` and `restore_after: 1800`. After 30 minutes Home Assistant puts the previous lighting back, except on lights somebody has changed since. `hypercolor.restore_look` with `name: dinner` does it sooner. Restarting Home Assistant forgets the timer and the name, so save a Hypercolor scene for anything you want to keep.
+For a temporary look, add `remember_as: dinner` and `restore_after: 1800` before you apply it, because undo goes back to the lighting from just before that call. After 30 minutes Home Assistant puts it back, except on lights somebody has changed since. `hypercolor.restore_look` with `name: dinner` does it sooner. Restarting Home Assistant forgets the timer and the name, so save a Hypercolor scene for anything you want to keep.
 
 The [integration's README](https://github.com/hyperb1iss/hypercolor-hass#coordinate-the-lights-in-several-rooms) covers every role and option, and has example scripts that let Assist do the same.
 
