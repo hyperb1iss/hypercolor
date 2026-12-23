@@ -5,6 +5,60 @@ All notable changes to Hypercolor will be documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-23
+
+Video layers now play in release builds through each platform's own decoder, and animated media decodes on worker threads. Agents and scripts can compose and undo multi-zone scenes, and the web UI has been redesigned to adapt to any window size. Many render, capture, and USB paths were also sped up.
+
+### Added
+
+- ✨ Play video layers through each platform's own decoder in the new `hypercolor-video-decode` crate: Media Foundation on Windows (loaded at run time), AVFoundation on macOS, and an `ffmpeg` subprocess on Linux. Previously no release build could play MP4 layers (#687)
+- ✨ Add scene composition over REST, MCP, and the `hypercolor scenes compose` CLI command. It sets up, previews, saves, and removes lighting for several zones in one request without touching zones the request does not name (#685)
+- ✨ Add MCP tools to inspect a zone, change its controls, save a snapshot, and take a scene off. Scene activation and undo can check the revision first and refuse conflicting edits (#685)
+- ✨ Let the Hue driver update individual lamps alongside the Entertainment stream, each within its own color, white, and dimming range (#685)
+- ✨ Add settings search, a dark/light/system theme, and a command palette to the web UI (#710)
+
+### Changed
+
+- 🔄 Redesign every web UI page to lay itself out by the available space, use plain-language labels, and keep actions visible instead of showing them only on hover. On a tablet, Studio keeps the canvas, devices, and layers on screen together (#710)
+- 🔄 Decode animated media on a worker thread for each media producer instead of on the render thread. Uploaded animations record their frame count and duration, and stored assets are backfilled (#686)
+- ⚡️ Reduce Wayland DMA-BUF capture on Vulkan: a 4K source feeding one 640x360 viewer now reads back 921,600 bytes instead of copying a 33 MB frame through the CPU (#698)
+- ⚡️ Keep Windows Area capture reduction, scene-cut detection, and temporal smoothing on the GPU (#693)
+- ⚡️ Batch GPU submissions, reuse frame storage across effects, previews, and device output, and cut redundant GPU sampling passes (#690, #694, #695, #707)
+- ⚡️ Reuse buffers across native async USB transfers through `nusb` and keep commands ordered through their replies (#691)
+- ⚡️ Rebuild the asset index by hashing objects 64 KiB at a time, so peak memory no longer grows with library size (#688)
+
+### Fixed
+
+- 🐛 Fix animations whose decoded RGBA size goes past 512 MiB or 16,384 frames (for example a 1080p GIF longer than 64 frames). They used to fail with "decoded animation exceeds safety limits" and retry the failed decode on every frame. They now stream from a 64 MiB window of frames ahead of the playhead. Shorter runs are still held whole, and a failed open stays failed until the asset changes (#686)
+- 🐛 Fix USB, serial, and SMBus permission errors on systemd 258+ for users outside the `users` group by moving the rules from `99-hypercolor.rules` to `70-hypercolor.rules` (#716)
+- 🐛 Fix lights going black when skipped frames dropped unfinished GPU LED readbacks (#701), and fix previews fading through unfilled textures after dropped frames (#696)
+- 🐛 Present decoded media frames on the render clock so 60 Hz playback no longer repeats or skips frames, and hold file playback across pauses (#708)
+- 🐛 Fix screen previews: deliver frames at the requested size and rate (#697), keep the preview cadence when a readback lands late (#692), rebind viewers when the capture source changes (#702), clear viewers when capture stops (#704), and keep pending previews through delayed cleanup (#715)
+- 🐛 Stop Neon Clock and SilkCircuit HUD digits from overlapping, show each zone's color on effect cards, and fix small UI label and slider issues (#719)
+- 🐛 Fix the Cargo target collector, which skipped every checkout with uncommitted edits and let build output grow unbounded (#689)
+
+### Removed
+
+- 🔥 Remove the GStreamer video path, which replaces it with the platform decoders above (#687)
+- 🔥 Remove the idle dimming controls from the UI because nothing reports idleness. Their config keys still load (#710)
+
+### Breaking Changes
+
+- **Applying an effect or color to a named zone no longer wakes a paused rig.** Without a zone, it still wakes the rig (#685)
+  - Home Assistant integration 0.11 relied on the old behavior. Test it against this version before upgrading a daemon it uses
+- **udev rules renamed to `70-hypercolor.rules`** (#716)
+  - Install scripts replace the old `/etc` copy. Replug devices or reboot after upgrading
+- **Video on Linux needs `ffmpeg`** (#687)
+  - Install `ffmpeg` to play video layers. The AUR package lists it as an optional dependency
+
+### Metrics
+
+- Total Commits: 38
+- Files Changed: 873
+- Insertions: +74,208
+- Deletions: -50,534
+<!-- -------------------------------------------------------------- -->
+
 ## [0.11.0] - 2026-12-14
 
 Zones now belong to the rig, so a scene can cover some zones and leave the rest alone, and several scenes can be on at once. Every surface follows: REST, MCP, CLI, TUI, tray and web UI can now act on a single zone. The release also adds keyboard-driven touch effects, reworks audio analysis, and signs installers and packages with ML-DSA-65.
