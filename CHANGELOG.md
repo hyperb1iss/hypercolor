@@ -15,7 +15,7 @@ Video layers now play in release builds through each platform's own decoder, and
 - ✨ Add scene composition over REST, MCP, and the `hypercolor scenes compose` CLI command. It sets up, previews, saves, and removes lighting for several zones in one request without touching zones the request does not name (#685)
 - ✨ Add MCP tools to inspect a zone, change its controls, save a snapshot, and take a scene off. Scene activation and undo can check the revision first and refuse conflicting edits (#685)
 - ✨ Let the Hue driver update individual lamps alongside the Entertainment stream, each within its own color, white, and dimming range (#685)
-- ✨ Add settings search, a dark/light/system theme, and a command palette to the web UI (#710)
+- ✨ Add settings search and a dark/light/system theme to the web UI (#710)
 
 ### Changed
 
@@ -45,7 +45,7 @@ Video layers now play in release builds through each platform's own decoder, and
 ### Breaking Changes
 
 - **Applying an effect or color to a named zone no longer wakes a paused rig.** Without a zone, it still wakes the rig (#685)
-  - Home Assistant integration 0.11 relied on the old behavior. Test it against this version before upgrading a daemon it uses
+  - Home Assistant integration 0.11.1 works with this release and follows the same rule: after a pause, turn on the whole-rig light to resume
 - **udev rules renamed to `70-hypercolor.rules`** (#716)
   - Install scripts replace the old `/etc` copy. Replug devices or reboot after upgrading
 - **Video on Linux needs `ffmpeg`** (#687)
