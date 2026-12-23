@@ -185,9 +185,8 @@ pub fn panel_focus(panel_area: Rect, sensitivity: MotionSensitivity) -> Effect {
 /// gentle reveal of the destination screen.
 pub fn screen_transition(content_area: Rect, sensitivity: MotionSensitivity) -> Effect {
     let total = scale_ms(220, sensitivity);
-    // Panel background color from theme.rs (`bg.panel` ≈ #181820)
-    let bg_panel = Color::Rgb(24, 24, 32);
-    fx::fade_from_fg(bg_panel, (total, Interpolation::CubicOut)).with_area(content_area)
+    fx::fade_from_fg(crate::theme::bg_panel(), (total, Interpolation::CubicOut))
+        .with_area(content_area)
 }
 
 /// Sleep-aware notification toast slide.

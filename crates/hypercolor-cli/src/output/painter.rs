@@ -205,21 +205,9 @@ pub fn gradient_brand(text: &str, enabled: bool) -> String {
         return text.to_string();
     }
     let gradient = Gradient::new(vec![
-        OpalineColor {
-            r: 225,
-            g: 53,
-            b: 255,
-        }, // Electric Purple
-        OpalineColor {
-            r: 255,
-            g: 106,
-            b: 193,
-        }, // Coral
-        OpalineColor {
-            r: 128,
-            g: 255,
-            b: 234,
-        }, // Neon Cyan
+        OpalineColor::new(225, 53, 255),  // Electric Purple
+        OpalineColor::new(255, 106, 193), // Coral
+        OpalineColor::new(128, 255, 234), // Neon Cyan
     ]);
     opaline::adapters::owo_colors::gradient_string(text, &gradient)
 }

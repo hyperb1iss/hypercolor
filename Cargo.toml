@@ -245,7 +245,7 @@ unicode-width = "0.2.2"
 ratatui = "0.30"
 crossterm = "0.29"
 dpi = "0.1"
-opaline = { version = "0.4", features = ["global-state", "owo-colors", "widgets", "discovery"] }
+opaline = { version = "0.5", features = ["global-state", "owo-colors", "widgets", "discovery"] }
 tachyonfx = "0.25"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm", "image-defaults"] }
 tokio-tungstenite = "0.30"
