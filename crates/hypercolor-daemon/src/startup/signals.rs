@@ -97,8 +97,9 @@ fn install_platform_signal_handlers(
 /// parent: a mismatch means the claim was inherited through an exec chain
 /// and watching would track the wrong process. With a kernel lifetime the
 /// supervisor's death already arrives as SIGTERM, so nothing is spawned;
-/// with a platform waiter, a blocking thread waits on the parent pid and
-/// flips the shutdown watch when it exits.
+/// with a platform waiter, a detached thread waits on the parent pid and
+/// flips the shutdown watch when it exits. The thread never holds up the
+/// daemon's own exit.
 #[cfg(unix)]
 fn install_supervised_parent_watch(
     tx: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
@@ -125,14 +126,27 @@ fn install_supervised_parent_watch(
             );
         }
         ParentLifetime::Watch(wait_for_exit) => {
-            tokio::task::spawn_blocking(move || {
-                wait_for_exit(initial);
-                info!(
+            // Not `spawn_blocking`: dropping the runtime waits for blocking
+            // tasks, and this wait ends only when the supervisor exits. A
+            // supervisor that is waiting for the daemon to exit would then
+            // deadlock with it.
+            let spawned = std::thread::Builder::new()
+                .name("hypercolor-parent-watch".to_owned())
+                .spawn(move || {
+                    wait_for_exit(initial);
+                    info!(
+                        supervisor_pid = initial,
+                        "supervising app exited; daemon shutting down"
+                    );
+                    let _ = tx.send(true);
+                });
+            if let Err(error) = spawned {
+                tracing::error!(
+                    %error,
                     supervisor_pid = initial,
-                    "supervising app exited; daemon shutting down"
+                    "failed to start the parent-death watch; the daemon will outlive a crashed app"
                 );
-                let _ = tx.send(true);
-            });
+            }
         }
     }
 }

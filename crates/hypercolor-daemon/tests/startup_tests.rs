@@ -1837,6 +1837,40 @@ async fn parent_death_watch_flips_shutdown_when_the_waiter_returns() {
     assert_eq!(seen_rx.recv().expect("waiter ran"), parent);
 }
 
+/// The supervising app waits for the daemon to exit, so the daemon's runtime
+/// must shut down while the app is still alive and the waiter still blocked.
+#[cfg(unix)]
+#[test]
+fn runtime_shuts_down_while_the_parent_is_still_alive() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime should build");
+    let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+    let (parent_exits_tx, parent_exits_rx) = std::sync::mpsc::channel::<()>();
+    let shutdown_rx = runtime.block_on(async move {
+        install_signal_handlers_with_parent_claim(
+            Some(std::os::unix::process::parent_id()),
+            ParentLifetime::Watch(Box::new(move |_pid| {
+                let _ = waiting_tx.send(());
+                let _ = parent_exits_rx.recv();
+            })),
+        )
+    });
+    waiting_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the waiter should start");
+
+    let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
+    let dropper = std::thread::spawn(move || {
+        drop(runtime);
+        let _ = dropped_tx.send(());
+    });
+    let dropped = dropped_rx.recv_timeout(std::time::Duration::from_secs(5));
+    drop(parent_exits_tx);
+    dropper.join().expect("runtime drop should not panic");
+
+    dropped.expect("the runtime should not wait for the parent to exit");
+    drop(shutdown_rx);
+}
+
 /// A claim that does not match the live parent disarms the watch, so the
 /// waiter never runs and shutdown never flips on its own.
 #[cfg(unix)]
