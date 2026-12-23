@@ -4,8 +4,8 @@
 //! concepts to opaline theme tokens so themes can change centrally without
 //! touching individual command handlers.
 
+use opaline::Gradient;
 use opaline::adapters::owo_colors::OwoThemeExt;
-use opaline::{Gradient, OpalineColor};
 use owo_colors::OwoColorize;
 
 // ── Painter ─────────────────────────────────────────────────────────────
@@ -196,19 +196,14 @@ fn load_theme(name: Option<&str>) -> opaline::Theme {
 
 // ── Clap help styling ──────────────────────────────────────────────────
 
-/// Render arbitrary text through the brand gradient (Purple → Coral → Cyan).
-///
-/// Returns plain text when the painter is disabled. Use for hero text like
-/// banners, splash headers, or emphasized titles.
-pub fn gradient_brand(text: &str, enabled: bool) -> String {
-    if !enabled {
-        return text.to_string();
-    }
-    let gradient = Gradient::new(vec![
-        OpalineColor::new(225, 53, 255),  // Electric Purple
-        OpalineColor::new(255, 106, 193), // Coral
-        OpalineColor::new(128, 255, 234), // Neon Cyan
-    ]);
+/// Render text through the theme's brand gradient: its primary, tertiary, and
+/// secondary accents.
+fn gradient_brand(theme: &opaline::Theme, text: &str) -> String {
+    let gradient = Gradient::new(
+        ["accent.primary", "accent.tertiary", "accent.secondary"]
+            .map(|token| theme.color(token))
+            .to_vec(),
+    );
     opaline::adapters::owo_colors::gradient_string(text, &gradient)
 }
 
@@ -218,7 +213,12 @@ impl Painter {
     /// Respects the painter's enabled flag. Used by both the clap help banner
     /// and the `hypercolor status` header.
     pub fn help_banner_title(&self) -> String {
-        gradient_brand("H Y P E R C O L O R", self.enabled)
+        const TITLE: &str = "H Y P E R C O L O R";
+        if self.enabled {
+            gradient_brand(&self.theme, TITLE)
+        } else {
+            TITLE.to_owned()
+        }
     }
 }
 
@@ -226,15 +226,12 @@ impl Painter {
 ///
 /// Composes the brand title with a muted separator line. Used by clap's
 /// `before_help` hook, so its color gating must match clap's own detection
-/// (`NO_COLOR` / `CLICOLOR_FORCE` / stdout TTY).
+/// (`NO_COLOR` / `CLICOLOR_FORCE` / stdout TTY). Clap builds its help before it
+/// parses `--theme`, so help always uses the default theme.
 pub fn help_banner() -> String {
-    let use_color = should_color_banner();
-    let title = gradient_brand("H Y P E R C O L O R", use_color);
-    let sep = if use_color {
-        format!("\x1b[38;2;130;135;159m{}\x1b[0m", "\u{2500}".repeat(21))
-    } else {
-        "\u{2500}".repeat(21)
-    };
+    let painter = Painter::new(None, should_color_banner());
+    let title = painter.help_banner_title();
+    let sep = painter.muted(&"\u{2500}".repeat(21));
     format!("  {title}\n  {sep}")
 }
 
@@ -248,33 +245,25 @@ fn should_color_banner() -> bool {
     std::io::IsTerminal::is_terminal(&std::io::stdout())
 }
 
-/// SilkCircuit-themed styles for clap help output.
-///
-/// Maps the project's visual identity onto clap's help categories:
-///   header/usage → Electric Purple (bold)
-///   literal      → Neon Cyan
-///   placeholder  → Text Muted
-///   valid        → Success Green
-///   invalid/error→ Error Red
+/// The default theme's colors on clap's help categories.
 ///
 /// Clap respects `NO_COLOR` and non-TTY detection automatically, so
 /// these styles are stripped when color output is suppressed.
 pub fn help_styles() -> clap::builder::Styles {
-    use clap::builder::styling::{Color, RgbColor, Style, Styles};
+    use clap::builder::styling::{RgbColor, Style, Styles};
 
-    let purple = Some(Color::Rgb(RgbColor(225, 53, 255)));
-    let cyan = Some(Color::Rgb(RgbColor(128, 255, 234)));
-    let coral = Some(Color::Rgb(RgbColor(255, 106, 193)));
-    let muted = Some(Color::Rgb(RgbColor(130, 135, 159)));
-    let green = Some(Color::Rgb(RgbColor(80, 250, 123)));
-    let red = Some(Color::Rgb(RgbColor(255, 99, 99)));
+    let theme = load_theme(None);
+    let fg = |token: &str| {
+        let color = theme.color(token);
+        Style::new().fg_color(Some(RgbColor(color.r, color.g, color.b).into()))
+    };
 
     Styles::styled()
-        .header(Style::new().fg_color(purple).bold())
-        .usage(Style::new().fg_color(purple).bold())
-        .literal(Style::new().fg_color(cyan))
-        .placeholder(Style::new().fg_color(muted))
-        .valid(Style::new().fg_color(green))
-        .invalid(Style::new().fg_color(red))
-        .error(Style::new().fg_color(coral).bold())
+        .header(fg("accent.primary").bold())
+        .usage(fg("accent.primary").bold())
+        .literal(fg("accent.secondary"))
+        .placeholder(fg("text.muted"))
+        .valid(fg("success"))
+        .invalid(fg("error"))
+        .error(fg("accent.tertiary").bold())
 }

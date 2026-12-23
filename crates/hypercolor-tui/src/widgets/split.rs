@@ -9,7 +9,9 @@ use std::cell::Cell;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
+
+use crate::theme;
 
 /// Direction of a resizable split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,9 +231,9 @@ impl Split {
 
         let area = self.parent_area.get();
         let color = if self.dragging {
-            Color::Rgb(225, 53, 255) // electric purple
+            theme::accent_primary()
         } else {
-            Color::Rgb(128, 255, 234) // neon cyan
+            theme::accent_secondary()
         };
 
         let style = if self.dragging {

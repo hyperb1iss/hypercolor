@@ -6,11 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Clear, Widget};
 
-const NEON_CYAN: Color = Color::Rgb(128, 255, 234);
-const ELECTRIC_PURPLE: Color = Color::Rgb(225, 53, 255);
-const ELECTRIC_YELLOW: Color = Color::Rgb(241, 250, 140);
-const BASE_WHITE: Color = Color::Rgb(248, 248, 242);
-const DIM_GRAY: Color = Color::Rgb(98, 114, 164);
+use crate::theme;
 
 /// HSL color picker rendered as a popup overlay.
 pub struct ColorPickerPopup<'a> {
@@ -47,11 +43,12 @@ impl Widget for ColorPickerPopup<'_> {
             .title(format!(" \u{25C8} {} ", self.name))
             .title_style(
                 Style::default()
-                    .fg(ELECTRIC_PURPLE)
+                    .fg(theme::accent_primary())
                     .add_modifier(Modifier::BOLD),
             )
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(NEON_CYAN));
+            .border_style(Style::default().fg(theme::accent_secondary()))
+            .style(Style::default().bg(theme::bg_elevated()));
         let inner = block.inner(area);
         block.render(area, buf);
 
@@ -79,7 +76,9 @@ impl Widget for ColorPickerPopup<'_> {
             inner.x + 2 + swatch_w,
             inner.y,
             format!("#{r8:02x}{g8:02x}{b8:02x}"),
-            Style::default().fg(BASE_WHITE).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme::text_primary())
+                .add_modifier(Modifier::BOLD),
         );
 
         // Rows 2-4: H, S, L channel sliders with contextual gradients
@@ -105,9 +104,11 @@ impl Widget for ColorPickerPopup<'_> {
             let is_sel = i == self.selected;
             let ptr = if is_sel { "\u{25B8} " } else { "  " };
             let label_style = if is_sel {
-                Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(theme::accent_secondary())
+                    .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(BASE_WHITE)
+                Style::default().fg(theme::text_primary())
             };
 
             buf.set_string(inner.x + 1, y, format!("{ptr}{label:<4}"), label_style);
@@ -140,7 +141,7 @@ impl Widget for ColorPickerPopup<'_> {
                     };
 
                     let (ch, style) = if x_off == cursor {
-                        ("\u{2503}", Style::default().fg(Color::White))
+                        ("\u{2503}", Style::default().fg(theme::text_primary()))
                     } else {
                         ("\u{2593}", Style::default().fg(color))
                     };
@@ -153,7 +154,7 @@ impl Widget for ColorPickerPopup<'_> {
                 (inner.x + inner.width).saturating_sub(val_w),
                 y,
                 value,
-                Style::default().fg(ELECTRIC_YELLOW),
+                Style::default().fg(theme::warning()),
             );
         }
 
@@ -164,7 +165,7 @@ impl Widget for ColorPickerPopup<'_> {
                 inner.x + 2,
                 hint_y,
                 "Enter confirm \u{00B7} Esc cancel \u{00B7} h/l adjust",
-                Style::default().fg(DIM_GRAY),
+                Style::default().fg(theme::text_muted()),
             );
         }
     }

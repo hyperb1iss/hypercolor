@@ -22,19 +22,12 @@ use crate::state::{
     SceneDocument, SimulatedDisplay, ZoneResource, preview_zone, primary_zone, scene_is_multi_zone,
     scene_zone, zone_effect_controls, zone_effect_id,
 };
+use crate::theme;
 use crate::widgets::{
     ColorPickerPopup, ParamSlider, Split, SplitDirection, hsl_to_rgb, rgb_to_hsl,
 };
 
 // ── SilkCircuit Neon palette ───────────────────────────────────────────
-
-const NEON_CYAN: Color = Color::Rgb(128, 255, 234);
-const ELECTRIC_PURPLE: Color = Color::Rgb(225, 53, 255);
-const ELECTRIC_YELLOW: Color = Color::Rgb(241, 250, 140);
-const SUCCESS_GREEN: Color = Color::Rgb(80, 250, 123);
-const BASE_WHITE: Color = Color::Rgb(248, 248, 242);
-const DIM_GRAY: Color = Color::Rgb(98, 114, 164);
-const BORDER_DIM: Color = Color::Rgb(90, 21, 102);
 
 /// Slider adjustment step when no `step` is defined on the control.
 const DEFAULT_STEP: f32 = 0.1;
@@ -844,18 +837,22 @@ impl EffectBrowserView {
 
     fn render_list_pane(&self, frame: &mut Frame, area: Rect) {
         let is_focused = self.focus_pane == FocusPane::List;
-        let border_color = if is_focused { NEON_CYAN } else { BORDER_DIM };
+        let border_color = if is_focused {
+            theme::accent_secondary()
+        } else {
+            theme::border()
+        };
 
         let mut title_spans = vec![Span::styled(
             " Effects ",
             Style::default()
-                .fg(ELECTRIC_PURPLE)
+                .fg(theme::accent_primary())
                 .add_modifier(Modifier::BOLD),
         )];
         if let Some(target) = self.target_label() {
             title_spans.push(Span::styled(
                 format!("\u{25B8} {target} "),
-                Style::default().fg(ELECTRIC_YELLOW),
+                Style::default().fg(theme::warning()),
             ));
         }
         let block = Block::default()
@@ -884,9 +881,9 @@ impl EffectBrowserView {
         };
 
         let search_style = if self.search_active {
-            Style::default().fg(NEON_CYAN)
+            Style::default().fg(theme::accent_secondary())
         } else {
-            Style::default().fg(DIM_GRAY)
+            Style::default().fg(theme::text_muted())
         };
 
         frame.render_widget(
@@ -939,7 +936,9 @@ impl EffectBrowserView {
                 let cat_display = effect.category.as_str();
                 items.push(ListItem::new(Line::from(Span::styled(
                     format!("\u{2500}\u{2500} {cat_display} \u{2500}\u{2500}"),
-                    Style::default().fg(DIM_GRAY).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(theme::text_muted())
+                        .add_modifier(Modifier::BOLD),
                 ))));
                 current_category = Some(effect.category);
             }
@@ -953,7 +952,7 @@ impl EffectBrowserView {
         items.push(ListItem::new(Line::from("")));
         items.push(ListItem::new(Line::from(Span::styled(
             format!("{} effects", self.effects.len()),
-            Style::default().fg(DIM_GRAY),
+            Style::default().fg(theme::text_muted()),
         ))));
 
         (items, selected_item_idx)
@@ -977,9 +976,11 @@ impl EffectBrowserView {
         };
 
         let name_style = if is_selected {
-            Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme::accent_secondary())
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(BASE_WHITE)
+            Style::default().fg(theme::text_primary())
         };
 
         let mut spans = vec![
@@ -990,7 +991,7 @@ impl EffectBrowserView {
         if !fav_marker.is_empty() {
             spans.push(Span::styled(
                 fav_marker,
-                Style::default().fg(ELECTRIC_YELLOW),
+                Style::default().fg(theme::warning()),
             ));
         }
 
@@ -999,7 +1000,10 @@ impl EffectBrowserView {
             let avail = usize::from(avail_width);
             let pad = avail.saturating_sub(name_len + source_badge.len());
             spans.push(Span::raw(" ".repeat(pad)));
-            spans.push(Span::styled(source_badge, Style::default().fg(DIM_GRAY)));
+            spans.push(Span::styled(
+                source_badge,
+                Style::default().fg(theme::text_muted()),
+            ));
         }
 
         ListItem::new(Line::from(spans))
@@ -1009,13 +1013,17 @@ impl EffectBrowserView {
 
     fn render_preview_pane(&self, frame: &mut Frame, area: Rect) {
         let is_focused = self.focus_pane == FocusPane::Preview;
-        let border_color = if is_focused { NEON_CYAN } else { BORDER_DIM };
+        let border_color = if is_focused {
+            theme::accent_secondary()
+        } else {
+            theme::border()
+        };
         let source_style = if is_focused {
             Style::default()
-                .fg(ELECTRIC_YELLOW)
+                .fg(theme::warning())
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(DIM_GRAY)
+            Style::default().fg(theme::text_muted())
         };
         let source_badge = if self.preview_sources().len() > 1 {
             format!(" \u{25C2} {} \u{25B8} ", self.preview_source_label())
@@ -1029,7 +1037,7 @@ impl EffectBrowserView {
                 vec![Span::styled(
                     " Preview ",
                     Style::default()
-                        .fg(ELECTRIC_PURPLE)
+                        .fg(theme::accent_primary())
                         .add_modifier(Modifier::BOLD),
                 )]
             },
@@ -1048,12 +1056,14 @@ impl EffectBrowserView {
                     Span::styled(" ", Style::default()),
                     Span::styled(
                         &effect.name,
-                        Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(theme::accent_secondary())
+                            .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(fav, Style::default().fg(ELECTRIC_YELLOW)),
+                    Span::styled(fav, Style::default().fg(theme::warning())),
                     Span::styled(
                         format!(" \u{2500} {author_part} "),
-                        Style::default().fg(DIM_GRAY),
+                        Style::default().fg(theme::text_muted()),
                     ),
                 ]
             },
@@ -1075,7 +1085,7 @@ impl EffectBrowserView {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     "No effect selected",
-                    Style::default().fg(DIM_GRAY),
+                    Style::default().fg(theme::text_muted()),
                 ))),
                 Rect::new(inner.x + 1, inner.y + 1, inner.width.saturating_sub(2), 1),
             );
@@ -1096,7 +1106,7 @@ impl EffectBrowserView {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     "\u{2584}".repeat(usize::from(area.width)),
-                    Style::default().fg(Color::Rgb(30, 30, 50)),
+                    Style::default().fg(theme::bg_elevated()),
                 ))),
                 area,
             );
@@ -1107,7 +1117,7 @@ impl EffectBrowserView {
             let message_y = area.y + area.height / 2;
             let placeholder = Paragraph::new(Line::from(Span::styled(
                 message,
-                Style::default().fg(DIM_GRAY),
+                Style::default().fg(theme::text_muted()),
             )));
             frame.render_widget(
                 placeholder,
@@ -1135,23 +1145,28 @@ impl EffectBrowserView {
         let mut spans: Vec<Span<'static>> = Vec::new();
 
         let nav_style = if is_focused {
-            Style::default().fg(NEON_CYAN)
+            Style::default().fg(theme::accent_secondary())
         } else {
-            Style::default().fg(DIM_GRAY)
+            Style::default().fg(theme::text_muted())
         };
         let name_style = if is_focused {
-            Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme::accent_secondary())
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(BASE_WHITE)
+            Style::default().fg(theme::text_primary())
         };
 
-        spans.push(Span::styled("Preset ", Style::default().fg(DIM_GRAY)));
+        spans.push(Span::styled(
+            "Preset ",
+            Style::default().fg(theme::text_muted()),
+        ));
         spans.push(Span::styled("\u{25C2} ", nav_style));
         spans.push(Span::styled(preset.name.clone(), name_style));
         spans.push(Span::styled(" \u{25B8}", nav_style));
         spans.push(Span::styled(
             format!(" {}/{} ", self.selected_preset + 1, total),
-            Style::default().fg(DIM_GRAY),
+            Style::default().fg(theme::text_muted()),
         ));
 
         let content_width: u16 = spans.iter().map(|s| s.width() as u16).sum();
@@ -1174,24 +1189,31 @@ impl EffectBrowserView {
     )]
     fn render_controls_pane(&self, frame: &mut Frame, area: Rect) {
         let is_focused = self.focus_pane == FocusPane::Controls;
-        let border_color = if is_focused { NEON_CYAN } else { BORDER_DIM };
+        let border_color = if is_focused {
+            theme::accent_secondary()
+        } else {
+            theme::border()
+        };
 
         let effect_name = self.selected_effect().map_or("Controls", |e| &e.name);
 
         let mut title_spans = vec![
-            Span::styled(" ", Style::default().fg(ELECTRIC_PURPLE)),
+            Span::styled(" ", Style::default().fg(theme::accent_primary())),
             Span::styled(
                 effect_name,
                 Style::default()
-                    .fg(ELECTRIC_PURPLE)
+                    .fg(theme::accent_primary())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" \u{2500} Controls ", Style::default().fg(BORDER_DIM)),
+            Span::styled(
+                " \u{2500} Controls ",
+                Style::default().fg(theme::text_muted()),
+            ),
         ];
         if let Some(target) = self.target_label() {
             title_spans.push(Span::styled(
                 format!("\u{25B8} {target} "),
-                Style::default().fg(ELECTRIC_YELLOW),
+                Style::default().fg(theme::warning()),
             ));
         }
         let block = Block::default()
@@ -1210,7 +1232,7 @@ impl EffectBrowserView {
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     "No effect selected",
-                    Style::default().fg(DIM_GRAY),
+                    Style::default().fg(theme::text_muted()),
                 )),
                 Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(2), 1),
             );
@@ -1222,7 +1244,7 @@ impl EffectBrowserView {
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     "No adjustable controls",
-                    Style::default().fg(DIM_GRAY),
+                    Style::default().fg(theme::text_muted()),
                 )),
                 Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(2), 1),
             );
@@ -1234,7 +1256,7 @@ impl EffectBrowserView {
         if !effect_ref.description.is_empty() {
             frame.render_widget(
                 Paragraph::new(effect_ref.description.as_str())
-                    .style(Style::default().fg(DIM_GRAY))
+                    .style(Style::default().fg(theme::text_muted()))
                     .wrap(Wrap { trim: true }),
                 Rect::new(inner.x + 1, content_y, inner.width.saturating_sub(2), 1),
             );
@@ -1263,7 +1285,10 @@ impl EffectBrowserView {
             // Selection bar
             if is_selected {
                 frame.render_widget(
-                    Paragraph::new(Span::styled("\u{2503}", Style::default().fg(NEON_CYAN))),
+                    Paragraph::new(Span::styled(
+                        "\u{2503}",
+                        Style::default().fg(theme::accent_secondary()),
+                    )),
                     Rect::new(inner.x, content_y, 1, 1),
                 );
             }
@@ -1278,17 +1303,20 @@ impl EffectBrowserView {
         if hint_y > content_y {
             let hints = if is_focused {
                 vec![
-                    Span::styled("\u{2191}\u{2193}", Style::default().fg(ELECTRIC_YELLOW)),
-                    Span::styled(" nav  ", Style::default().fg(DIM_GRAY)),
-                    Span::styled("\u{2190}\u{2192}", Style::default().fg(ELECTRIC_YELLOW)),
-                    Span::styled(" adjust  ", Style::default().fg(DIM_GRAY)),
-                    Span::styled("Tab", Style::default().fg(ELECTRIC_YELLOW)),
-                    Span::styled(" pane", Style::default().fg(DIM_GRAY)),
+                    Span::styled("\u{2191}\u{2193}", Style::default().fg(theme::warning())),
+                    Span::styled(" nav  ", Style::default().fg(theme::text_muted())),
+                    Span::styled("\u{2190}\u{2192}", Style::default().fg(theme::warning())),
+                    Span::styled(" adjust  ", Style::default().fg(theme::text_muted())),
+                    Span::styled("Tab", Style::default().fg(theme::warning())),
+                    Span::styled(" pane", Style::default().fg(theme::text_muted())),
                 ]
             } else {
                 vec![
-                    Span::styled("Tab", Style::default().fg(ELECTRIC_YELLOW)),
-                    Span::styled(" to focus controls", Style::default().fg(DIM_GRAY)),
+                    Span::styled("Tab", Style::default().fg(theme::warning())),
+                    Span::styled(
+                        " to focus controls",
+                        Style::default().fg(theme::text_muted()),
+                    ),
                 ]
             };
             frame.render_widget(
@@ -1320,15 +1348,12 @@ impl EffectBrowserView {
         match ctrl.control_type.as_str() {
             "slider" => {
                 let norm = normalized_value(&self.control_values, ctrl);
-                let (grad_from, grad_to) = if is_selected {
-                    ((128, 255, 234), (225, 53, 255))
-                } else {
-                    ((255, 106, 193), (225, 53, 255))
-                };
+                let [primary, tertiary, secondary] = theme::brand_gradient();
+                let start = if is_selected { secondary } else { tertiary };
                 let padded = format!("{:<width$}", ctrl.name, width = label_w + 1);
                 let slider = ParamSlider::new(&padded, norm)
-                    .gradient_fill(grad_from, grad_to)
-                    .accent_color(NEON_CYAN);
+                    .gradient_fill(start, primary)
+                    .accent_color(theme::accent_secondary());
                 frame.render_widget(slider, area);
             }
             "toggle" => {
@@ -1338,9 +1363,9 @@ impl EffectBrowserView {
                 );
                 let name_style = selected_style(is_selected);
                 let (indicator, state_text, color) = if on {
-                    ("\u{25C9}", "On", SUCCESS_GREEN)
+                    ("\u{25C9}", "On", theme::success())
                 } else {
-                    ("\u{25CB}", "Off", DIM_GRAY)
+                    ("\u{25CB}", "Off", theme::text_muted())
                 };
                 frame.render_widget(
                     Paragraph::new(Line::from(vec![
@@ -1363,9 +1388,9 @@ impl EffectBrowserView {
                 };
                 let name_style = selected_style(is_selected);
                 let val_color = if is_selected {
-                    NEON_CYAN
+                    theme::accent_secondary()
                 } else {
-                    ELECTRIC_YELLOW
+                    theme::warning()
                 };
                 let arrows = if is_selected { " \u{25C0}\u{25B6}" } else { "" };
                 frame.render_widget(
@@ -1378,7 +1403,7 @@ impl EffectBrowserView {
                             format!("\u{25B8} {current_text}"),
                             Style::default().fg(val_color),
                         ),
-                        Span::styled(arrows, Style::default().fg(DIM_GRAY)),
+                        Span::styled(arrows, Style::default().fg(theme::text_muted())),
                     ])),
                     area,
                 );
@@ -1404,13 +1429,15 @@ impl EffectBrowserView {
                     ),
                     Span::styled(
                         format!("  #{r:02x}{g:02x}{b:02x}"),
-                        Style::default().fg(BASE_WHITE).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(theme::text_primary())
+                            .add_modifier(Modifier::BOLD),
                     ),
                 ];
                 if is_selected {
                     spans.push(Span::styled(
                         "  \u{25C8}Enter",
-                        Style::default().fg(ELECTRIC_PURPLE),
+                        Style::default().fg(theme::accent_primary()),
                     ));
                 }
                 frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -1421,9 +1448,12 @@ impl EffectBrowserView {
                     Paragraph::new(Line::from(vec![
                         Span::styled(
                             format!("{:<width$}", ctrl.name, width = label_w + 1),
-                            Style::default().fg(BASE_WHITE),
+                            Style::default().fg(theme::text_primary()),
                         ),
-                        Span::styled(format!("({ctrl_type})"), Style::default().fg(DIM_GRAY)),
+                        Span::styled(
+                            format!("({ctrl_type})"),
+                            Style::default().fg(theme::text_muted()),
+                        ),
                     ])),
                     area,
                 );
@@ -1489,9 +1519,11 @@ fn float_to_u8(value: f32) -> u8 {
 
 fn selected_style(is_selected: bool) -> Style {
     if is_selected {
-        Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(theme::accent_secondary())
+            .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(BASE_WHITE)
+        Style::default().fg(theme::text_primary())
     }
 }
 

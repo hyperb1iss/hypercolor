@@ -12,7 +12,7 @@ use hypercolor_types::controls::{
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap};
 use tokio::sync::mpsc::UnboundedSender;
@@ -20,14 +20,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::action::Action;
 use crate::component::Component;
 use crate::state::DeviceSummary;
-
-const NEON_CYAN: Color = Color::Rgb(128, 255, 234);
-const ELECTRIC_PURPLE: Color = Color::Rgb(225, 53, 255);
-const CORAL: Color = Color::Rgb(255, 106, 193);
-const ELECTRIC_YELLOW: Color = Color::Rgb(241, 250, 140);
-const BASE_WHITE: Color = Color::Rgb(248, 248, 242);
-const DIM_GRAY: Color = Color::Rgb(98, 114, 164);
-const BORDER_DIM: Color = Color::Rgb(90, 21, 102);
+use crate::theme;
 
 pub struct DeviceManagerView {
     focused: bool,
@@ -97,11 +90,11 @@ impl DeviceManagerView {
             .title(Span::styled(
                 " Devices ",
                 Style::default()
-                    .fg(ELECTRIC_PURPLE)
+                    .fg(theme::accent_primary())
                     .add_modifier(Modifier::BOLD),
             ))
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(BORDER_DIM));
+            .border_style(Style::default().fg(theme::border()));
 
         let visible_rows = area.height.saturating_sub(3);
         let offset = self.visible_device_offset(usize::from(visible_rows));
@@ -117,15 +110,19 @@ impl DeviceManagerView {
                 let selected = index == self.selected_device;
                 let marker = if selected { "\u{25B8}" } else { " " };
                 let style = if selected {
-                    Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD)
+                    Style::default()
+                        .fg(theme::accent_secondary())
+                        .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(BASE_WHITE)
+                    Style::default().fg(theme::text_primary())
                 };
                 Row::new(vec![
                     Cell::from(marker).style(style),
                     Cell::from(device.name.clone()).style(style),
-                    Cell::from(device.state.clone()).style(Style::default().fg(DIM_GRAY)),
-                    Cell::from(device.led_count.to_string()).style(Style::default().fg(CORAL)),
+                    Cell::from(device.state.clone())
+                        .style(Style::default().fg(theme::text_muted())),
+                    Cell::from(device.led_count.to_string())
+                        .style(Style::default().fg(theme::accent_tertiary())),
                 ])
             });
 
@@ -139,8 +136,11 @@ impl DeviceManagerView {
             ],
         )
         .header(
-            Row::new(["", "Name", "State", "LEDs"])
-                .style(Style::default().fg(DIM_GRAY).add_modifier(Modifier::BOLD)),
+            Row::new(["", "Name", "State", "LEDs"]).style(
+                Style::default()
+                    .fg(theme::text_muted())
+                    .add_modifier(Modifier::BOLD),
+            ),
         )
         .block(block);
         frame.render_widget(table, area);
@@ -154,10 +154,12 @@ impl DeviceManagerView {
         let block = Block::default()
             .title(Span::styled(
                 title,
-                Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme::accent_secondary())
+                    .add_modifier(Modifier::BOLD),
             ))
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(BORDER_DIM));
+            .border_style(Style::default().fg(theme::border()));
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
@@ -167,7 +169,8 @@ impl DeviceManagerView {
 
         if self.devices.is_empty() {
             frame.render_widget(
-                Paragraph::new("No devices connected.").style(Style::default().fg(DIM_GRAY)),
+                Paragraph::new("No devices connected.")
+                    .style(Style::default().fg(theme::text_muted())),
                 inner,
             );
             return;
@@ -176,7 +179,7 @@ impl DeviceManagerView {
         if let Some(error) = &self.error {
             frame.render_widget(
                 Paragraph::new(error.as_str())
-                    .style(Style::default().fg(CORAL))
+                    .style(Style::default().fg(theme::accent_tertiary()))
                     .wrap(Wrap { trim: false }),
                 inner,
             );
@@ -185,7 +188,8 @@ impl DeviceManagerView {
 
         if self.loading_device_id.is_some() && self.surfaces.is_empty() {
             frame.render_widget(
-                Paragraph::new("Loading dynamic controls...").style(Style::default().fg(DIM_GRAY)),
+                Paragraph::new("Loading dynamic controls...")
+                    .style(Style::default().fg(theme::text_muted())),
                 inner,
             );
             return;
@@ -193,7 +197,8 @@ impl DeviceManagerView {
 
         if self.surfaces.is_empty() {
             frame.render_widget(
-                Paragraph::new("No dynamic controls exposed.").style(Style::default().fg(DIM_GRAY)),
+                Paragraph::new("No dynamic controls exposed.")
+                    .style(Style::default().fg(theme::text_muted())),
                 inner,
             );
             return;
@@ -204,7 +209,8 @@ impl DeviceManagerView {
             control_surface_lines(&self.surfaces, usize::from(inner.width), selected.as_ref());
         if lines.is_empty() {
             frame.render_widget(
-                Paragraph::new("No dynamic controls exposed.").style(Style::default().fg(DIM_GRAY)),
+                Paragraph::new("No dynamic controls exposed.")
+                    .style(Style::default().fg(theme::text_muted())),
                 inner,
             );
             return;
@@ -214,8 +220,8 @@ impl DeviceManagerView {
             lines.insert(
                 0,
                 Line::from(vec![
-                    Span::styled("  Confirm  ", Style::default().fg(ELECTRIC_YELLOW)),
-                    Span::styled(notice.clone(), Style::default().fg(BASE_WHITE)),
+                    Span::styled("  Confirm  ", Style::default().fg(theme::warning())),
+                    Span::styled(notice.clone(), Style::default().fg(theme::text_primary())),
                 ]),
             );
         }
@@ -711,10 +717,13 @@ fn control_surface_lines(
             lines.push(Line::default());
         }
         lines.push(Line::from(vec![
-            Span::styled(surface_title(surface), Style::default().fg(NEON_CYAN)),
+            Span::styled(
+                surface_title(surface),
+                Style::default().fg(theme::accent_secondary()),
+            ),
             Span::styled(
                 format!("  rev {}", surface.revision),
-                Style::default().fg(DIM_GRAY),
+                Style::default().fg(theme::text_muted()),
             ),
         ]));
 
@@ -755,7 +764,7 @@ fn append_group_lines(
     lines.push(Line::from(Span::styled(
         format!("  {}", group.label),
         Style::default()
-            .fg(ELECTRIC_PURPLE)
+            .fg(theme::accent_primary())
             .add_modifier(Modifier::BOLD),
     )));
     append_items(surface, fields, actions, width, selected, lines);
@@ -794,11 +803,15 @@ fn append_items(
         let selected = selected.is_some_and(|selected| selected == &key);
         let marker = if selected { "\u{25B8} " } else { "  " };
         let label_style = if selected {
-            Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme::accent_secondary())
+                .add_modifier(Modifier::BOLD)
         } else if field.access == ControlAccess::ReadWrite {
-            Style::default().fg(BASE_WHITE).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme::text_primary())
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(BASE_WHITE)
+            Style::default().fg(theme::text_primary())
         };
         let value = surface
             .values
@@ -806,13 +819,13 @@ fn append_items(
             .map_or_else(|| "-".to_string(), control_value_summary);
         lines.push(Line::from(vec![
             Span::styled("  ", Style::default()),
-            Span::styled(marker, Style::default().fg(NEON_CYAN)),
+            Span::styled(marker, Style::default().fg(theme::accent_secondary())),
             Span::styled(
                 truncate(&field.label, width.saturating_sub(18)),
                 label_style,
             ),
             Span::styled("  ", Style::default()),
-            Span::styled(value, Style::default().fg(ELECTRIC_YELLOW)),
+            Span::styled(value, Style::default().fg(theme::warning())),
         ]));
     }
 
@@ -825,15 +838,19 @@ fn append_items(
         let selected = selected.is_some_and(|selected| selected == &key);
         let marker = if selected { "\u{25B8} " } else { "  " };
         let style = if selected {
-            Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme::accent_secondary())
+                .add_modifier(Modifier::BOLD)
         } else if action.confirmation.is_some() {
             Style::default()
-                .fg(ELECTRIC_YELLOW)
+                .fg(theme::warning())
                 .add_modifier(Modifier::BOLD)
         } else if action.input_fields.is_empty() {
-            Style::default().fg(BASE_WHITE).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme::text_primary())
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(BASE_WHITE)
+            Style::default().fg(theme::text_primary())
         };
         let action_marker = match action
             .confirmation
@@ -847,13 +864,13 @@ fn append_items(
             None => "\u{25B9} ",
         };
         let marker_style = if action.confirmation.is_some() {
-            Style::default().fg(ELECTRIC_YELLOW)
+            Style::default().fg(theme::warning())
         } else {
-            Style::default().fg(CORAL)
+            Style::default().fg(theme::accent_tertiary())
         };
         lines.push(Line::from(vec![
             Span::styled("  ", Style::default()),
-            Span::styled(marker, Style::default().fg(NEON_CYAN)),
+            Span::styled(marker, Style::default().fg(theme::accent_secondary())),
             Span::styled(action_marker, marker_style),
             Span::styled(action.label.clone(), style),
         ]));

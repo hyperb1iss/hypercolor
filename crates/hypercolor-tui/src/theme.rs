@@ -2,7 +2,8 @@
 //!
 //! Wraps `opaline` global theme state, providing strongly-typed helpers that
 //! return `ratatui::style::Color` and `ratatui::style::Style` values for the
-//! `SilkCircuit` Neon palette tokens.
+//! active theme's tokens. Every color the TUI chooses comes from here, so the
+//! theme picker recolors the whole screen.
 
 use ratatui::style::{Color, Modifier, Style};
 
@@ -19,67 +20,89 @@ pub fn initialize(theme_name: Option<&str>) {
 
 // ── Color accessors ─────────────────────────────────────────────────────────
 
-fn color_from_token(token: &str) -> Color {
-    let theme = opaline::current();
-    let c = theme.color(token);
-    Color::Rgb(c.r, c.g, c.b)
+pub(crate) fn rgb_from_token(token: &str) -> (u8, u8, u8) {
+    let c = opaline::current().color(token);
+    (c.r, c.g, c.b)
 }
 
-/// Primary accent — Electric Purple `#e135ff`.
+fn color_from_token(token: &str) -> Color {
+    let (r, g, b) = rgb_from_token(token);
+    Color::Rgb(r, g, b)
+}
+
+/// Primary accent.
 #[must_use]
 pub fn accent_primary() -> Color {
     color_from_token("accent.primary")
 }
 
-/// Secondary accent — Neon Cyan `#80ffea`.
+/// Secondary accent.
 #[must_use]
 pub fn accent_secondary() -> Color {
     color_from_token("accent.secondary")
 }
 
-/// Primary text — near-white `#f8f8f2`.
+/// Tertiary accent, for values such as counts and authors.
+#[must_use]
+pub fn accent_tertiary() -> Color {
+    color_from_token("accent.tertiary")
+}
+
+/// Primary text.
 #[must_use]
 pub fn text_primary() -> Color {
     color_from_token("text.primary")
 }
 
-/// Muted text — soft purple `#9580ff`.
+/// Muted text.
 #[must_use]
 pub fn text_muted() -> Color {
     color_from_token("text.muted")
 }
 
-/// Base background — near-black `#12101a`.
+/// Base background.
 #[must_use]
 pub fn bg_base() -> Color {
     color_from_token("bg.base")
 }
 
-/// Panel background — slightly darker `#0a0812`.
+/// Panel background.
 #[must_use]
 pub fn bg_panel() -> Color {
     color_from_token("bg.panel")
 }
 
-/// Highlight background — for selection rows `#1d1a2d`.
+/// Highlight background.
 #[must_use]
 pub fn bg_highlight() -> Color {
     color_from_token("bg.highlight")
 }
 
-/// Success green `#50fa7b`.
+/// Popup background, raised off the canvas.
+#[must_use]
+pub fn bg_elevated() -> Color {
+    color_from_token("bg.elevated")
+}
+
+/// Lines around a pane without focus. Too faint for text in some themes.
+#[must_use]
+pub fn border() -> Color {
+    color_from_token("border.unfocused")
+}
+
+/// Success green.
 #[must_use]
 pub fn success() -> Color {
     color_from_token("success")
 }
 
-/// Error red `#ff6363`.
+/// Error red.
 #[must_use]
 pub fn error() -> Color {
     color_from_token("error")
 }
 
-/// Warning yellow `#f1fa8c`.
+/// Warning yellow.
 #[must_use]
 pub fn warning() -> Color {
     color_from_token("warning")
@@ -87,19 +110,19 @@ pub fn warning() -> Color {
 
 // ── Spectrum band colors ────────────────────────────────────────────────────
 
-/// Bass spectrum color — Coral `#ff6ac1`.
+/// Bass spectrum color.
 #[must_use]
 pub fn spectrum_bass() -> Color {
     color_from_token("accent.tertiary")
 }
 
-/// Mid spectrum color — Electric Yellow `#f1fa8c`.
+/// Mid spectrum color.
 #[must_use]
 pub fn spectrum_mid() -> Color {
     color_from_token("warning")
 }
 
-/// Treble spectrum color — Neon Cyan `#80ffea`.
+/// Treble spectrum color.
 #[must_use]
 pub fn spectrum_treble() -> Color {
     color_from_token("accent.secondary")
@@ -116,7 +139,7 @@ pub fn border_focused() -> Style {
 /// Style for unfocused borders — muted fg.
 #[must_use]
 pub fn border_unfocused() -> Style {
-    Style::default().fg(text_muted())
+    Style::default().fg(border())
 }
 
 /// Title style — accent primary, bold.
@@ -137,7 +160,7 @@ pub fn title_style() -> Style {
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-pub fn gradient_color(t: f32, stops: &[(u8, u8, u8)]) -> Color {
+pub fn gradient_rgb(t: f32, stops: &[(u8, u8, u8)]) -> (u8, u8, u8) {
     let t = t.clamp(0.0, 1.0);
     let segments = (stops.len() - 1).max(1);
     let scaled = t * segments as f32;
@@ -147,15 +170,30 @@ pub fn gradient_color(t: f32, stops: &[(u8, u8, u8)]) -> Color {
     let (r2, g2, b2) = stops[(idx + 1).min(stops.len() - 1)];
     let lerp =
         |a: u8, b: u8, f: f32| -> u8 { (f32::from(a) + (f32::from(b) - f32::from(a)) * f) as u8 };
-    Color::Rgb(lerp(r1, r2, frac), lerp(g1, g2, frac), lerp(b1, b2, frac))
+    (lerp(r1, r2, frac), lerp(g1, g2, frac), lerp(b1, b2, frac))
 }
 
-/// Brand gradient stops: Electric Purple → Coral → Neon Cyan.
-pub const BRAND_GRADIENT: [(u8, u8, u8); 3] = [(225, 53, 255), (255, 106, 193), (128, 255, 234)];
+/// [`gradient_rgb`] as a terminal color.
+#[must_use]
+pub fn gradient_color(t: f32, stops: &[(u8, u8, u8)]) -> Color {
+    let (r, g, b) = gradient_rgb(t, stops);
+    Color::Rgb(r, g, b)
+}
 
-/// Spectrum gradient stops: Coral (bass) → Electric Yellow (mid) → Neon Cyan (treble).
-pub const SPECTRUM_GRADIENT: [(u8, u8, u8); 3] =
-    [(255, 106, 193), (241, 250, 140), (128, 255, 234)];
+/// Title gradient: the theme's primary, tertiary, and secondary accents.
+#[must_use]
+pub fn brand_gradient() -> [(u8, u8, u8); 3] {
+    ["accent.primary", "accent.tertiary", "accent.secondary"].map(rgb_from_token)
+}
 
-/// Effect name gradient stops: Neon Cyan → Electric Purple.
-pub const EFFECT_GRADIENT: [(u8, u8, u8); 2] = [(128, 255, 234), (225, 53, 255)];
+/// Spectrum gradient: bass, mid, treble.
+#[must_use]
+pub fn spectrum_gradient() -> [(u8, u8, u8); 3] {
+    ["accent.tertiary", "warning", "accent.secondary"].map(rgb_from_token)
+}
+
+/// Effect name gradient: secondary accent into primary.
+#[must_use]
+pub fn effect_gradient() -> [(u8, u8, u8); 2] {
+    ["accent.secondary", "accent.primary"].map(rgb_from_token)
+}

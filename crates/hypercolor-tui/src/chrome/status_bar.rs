@@ -244,13 +244,13 @@ fn build_nav_hints(
         }
     }
 
-    // Sponsor link — heart in coral, text in accent (text hidden on narrow terminals)
+    // Sponsor link — heart and text in accents (text hidden on narrow terminals)
     if show_donate {
         spans.push(Span::styled(" \u{2502} ", sep));
         spans.push(Span::styled(
             "\u{2665}",
             Style::default()
-                .fg(ratatui::style::Color::Rgb(255, 106, 193))
+                .fg(theme::accent_tertiary())
                 .add_modifier(Modifier::BOLD),
         ));
         if wide {
@@ -312,9 +312,10 @@ fn hit_test_nav_hints(
     (col >= cursor && col < cursor + "?help".len()).then_some(StatusBarHit::Help)
 }
 
-/// Render text with a per-character gradient (Neon Cyan → Electric Purple).
+/// Render text with a per-character accent gradient.
 #[allow(clippy::as_conversions, clippy::cast_precision_loss)]
 fn gradient_text(spans: &mut Vec<Span<'static>>, text: &str) {
+    let stops = theme::effect_gradient();
     let len = text.chars().count();
     for (i, ch) in text.chars().enumerate() {
         let t = if len <= 1 {
@@ -325,7 +326,7 @@ fn gradient_text(spans: &mut Vec<Span<'static>>, text: &str) {
         spans.push(Span::styled(
             ch.to_string(),
             Style::default()
-                .fg(theme::gradient_color(t, &theme::EFFECT_GRADIENT))
+                .fg(theme::gradient_color(t, &stops))
                 .add_modifier(Modifier::BOLD),
         ));
     }
