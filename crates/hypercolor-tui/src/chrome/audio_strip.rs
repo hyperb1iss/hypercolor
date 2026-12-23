@@ -188,7 +188,7 @@ fn build_stats_line(snap: &SpectrumSnapshot) -> Line<'static> {
 
 /// Return a smoothly interpolated color for the given frequency position.
 ///
-/// Gradient: Coral (bass) → Electric Yellow (mid) → Neon Cyan (treble).
+/// Runs from bass through mid to treble.
 fn band_color(t: f32) -> ratatui::style::Color {
-    theme::gradient_color(t, &theme::SPECTRUM_GRADIENT)
+    theme::gradient_color(t, &theme::spectrum_gradient())
 }

@@ -10,51 +10,7 @@ use ratatui::style::Color;
 use tachyonfx::{CellFilter, Effect, EffectTimer, Interpolation, Motion, fx};
 
 use super::sensitivity::MotionSensitivity;
-
-// ── Brand gradient stops (matching theme::BRAND_GRADIENT) ───────────────
-
-const BRAND_PURPLE: (u8, u8, u8) = (225, 53, 255);
-const BRAND_CORAL: (u8, u8, u8) = (255, 106, 193);
-const BRAND_CYAN: (u8, u8, u8) = (128, 255, 234);
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::as_conversions
-)]
-fn brand_gradient(t: f32) -> (u8, u8, u8) {
-    let t = t.clamp(0.0, 1.0);
-    let stops = [BRAND_PURPLE, BRAND_CORAL, BRAND_CYAN];
-    let scaled = t * 2.0;
-    let (idx, frac) = if scaled >= 1.0 {
-        (1_usize, scaled - 1.0)
-    } else {
-        (0_usize, scaled)
-    };
-    let (r1, g1, b1) = stops[idx];
-    let (r2, g2, b2) = stops[idx + 1];
-    let lerp = |a: u8, b: u8, f: f32| (f32::from(a) + (f32::from(b) - f32::from(a)) * f) as u8;
-    (lerp(r1, r2, frac), lerp(g1, g2, frac), lerp(b1, b2, frac))
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::as_conversions
-)]
-fn brighten(rgb: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
-    let a = amount.clamp(0.0, 1.0);
-    let lerp = |from: u8| (f32::from(from) + (255.0 - f32::from(from)) * a) as u8;
-    (lerp(rgb.0), lerp(rgb.1), lerp(rgb.2))
-}
-
-// ── Color tokens (matching theme.rs constants) ──────────────────────────
-
-const ELECTRIC_PURPLE: Color = Color::Rgb(225, 53, 255);
-const NEON_CYAN: Color = Color::Rgb(128, 255, 234);
-const SUCCESS_GREEN: Color = Color::Rgb(80, 250, 123);
-const ERROR_RED: Color = Color::Rgb(255, 99, 99);
-const WARNING_YELLOW: Color = Color::Rgb(241, 250, 140);
+use crate::theme;
 
 // ── Helpers ─────────────────────────────────────────────────────────────
 
@@ -71,14 +27,14 @@ fn scale_ms(ms: u32, sensitivity: MotionSensitivity) -> u32 {
 
 /// Sweep-in animation for a newly connected device row.
 ///
-/// Spec 38 §6.1 — neon cyan leading edge, fades to row's final colors.
+/// Spec 38 §6.1 — secondary accent leading edge, fades to row's final colors.
 pub fn device_arrival(row_area: Rect, sensitivity: MotionSensitivity) -> Effect {
     let total_ms = scale_ms(600, sensitivity);
     fx::sweep_in(
         Motion::LeftToRight,
         12,
         0,
-        NEON_CYAN,
+        theme::accent_secondary(),
         (total_ms, Interpolation::SineOut),
     )
     .with_area(row_area)
@@ -92,7 +48,7 @@ pub fn device_departure(row_area: Rect, sensitivity: MotionSensitivity) -> Effec
     fx::parallel(&[
         fx::dissolve((total_ms, Interpolation::ExpoOut)),
         fx::fade_to_fg(
-            ERROR_RED,
+            theme::error(),
             (scale_ms(300, sensitivity), Interpolation::Linear),
         ),
     ])
@@ -109,7 +65,7 @@ pub fn effect_transition(preview_area: Rect, sensitivity: MotionSensitivity) -> 
         Motion::LeftToRight,
         8,
         0,
-        ELECTRIC_PURPLE,
+        theme::accent_primary(),
         (total_ms, Interpolation::CircInOut),
     )
     .with_area(preview_area)
@@ -136,8 +92,8 @@ pub fn error_flash(area: Rect, sensitivity: MotionSensitivity) -> Effect {
     let in_ms = scale_ms(150, sensitivity);
     let out_ms = scale_ms(250, sensitivity);
     fx::sequence(&[
-        fx::fade_to_fg(ERROR_RED, (in_ms, Interpolation::QuadOut)),
-        fx::fade_from_fg(ERROR_RED, (out_ms, Interpolation::CubicIn)),
+        fx::fade_to_fg(theme::error(), (in_ms, Interpolation::QuadOut)),
+        fx::fade_from_fg(theme::error(), (out_ms, Interpolation::CubicIn)),
     ])
     .with_area(area)
 }
@@ -149,8 +105,8 @@ pub fn connection_restored(area: Rect, sensitivity: MotionSensitivity) -> Effect
     let in_ms = scale_ms(200, sensitivity);
     let out_ms = scale_ms(300, sensitivity);
     fx::sequence(&[
-        fx::fade_to_fg(SUCCESS_GREEN, (in_ms, Interpolation::QuadOut)),
-        fx::fade_from_fg(SUCCESS_GREEN, (out_ms, Interpolation::QuadIn)),
+        fx::fade_to_fg(theme::success(), (in_ms, Interpolation::QuadOut)),
+        fx::fade_from_fg(theme::success(), (out_ms, Interpolation::QuadIn)),
     ])
     .with_area(area)
     .with_filter(CellFilter::Outer(Margin::new(1, 1)))
@@ -162,9 +118,12 @@ pub fn connection_restored(area: Rect, sensitivity: MotionSensitivity) -> Effect
 /// red on borders. Phase 5 polish can swap in the full glitch effect.
 pub fn connection_lost(area: Rect, sensitivity: MotionSensitivity) -> Effect {
     let in_ms = scale_ms(400, sensitivity);
-    fx::never_complete(fx::fade_to_fg(ERROR_RED, (in_ms, Interpolation::SineInOut)))
-        .with_area(area)
-        .with_filter(CellFilter::Outer(Margin::new(1, 1)))
+    fx::never_complete(fx::fade_to_fg(
+        theme::error(),
+        (in_ms, Interpolation::SineInOut),
+    ))
+    .with_area(area)
+    .with_filter(CellFilter::Outer(Margin::new(1, 1)))
 }
 
 /// Border glow when keyboard focus moves to a new panel.
@@ -172,21 +131,23 @@ pub fn connection_lost(area: Rect, sensitivity: MotionSensitivity) -> Effect {
 /// Spec 38 §6.7 — subtle accent fade on the focused panel's border cells.
 pub fn panel_focus(panel_area: Rect, sensitivity: MotionSensitivity) -> Effect {
     let total_ms = scale_ms(300, sensitivity);
-    fx::fade_to_fg(NEON_CYAN, (total_ms, Interpolation::CubicOut))
-        .with_area(panel_area)
-        .with_filter(CellFilter::Outer(Margin::new(1, 1)))
+    fx::fade_to_fg(
+        theme::accent_secondary(),
+        (total_ms, Interpolation::CubicOut),
+    )
+    .with_area(panel_area)
+    .with_filter(CellFilter::Outer(Margin::new(1, 1)))
 }
 
 /// Smooth fade-in when switching screens.
 ///
 /// The active screen swaps instantly at the action handler, then this
-/// effect fades the new content in from the panel background color.
+/// effect fades the new content in from the canvas color.
 /// No destruction phase — the user never sees an empty frame, just a
 /// gentle reveal of the destination screen.
 pub fn screen_transition(content_area: Rect, sensitivity: MotionSensitivity) -> Effect {
     let total = scale_ms(220, sensitivity);
-    fx::fade_from_fg(crate::theme::bg_panel(), (total, Interpolation::CubicOut))
-        .with_area(content_area)
+    fx::fade_from_fg(theme::bg_base(), (total, Interpolation::CubicOut)).with_area(content_area)
 }
 
 /// Sleep-aware notification toast slide.
@@ -199,7 +160,7 @@ pub fn notification_entry(toast_area: Rect, sensitivity: MotionSensitivity) -> E
         Motion::RightToLeft,
         8,
         0,
-        WARNING_YELLOW,
+        theme::warning(),
         (total_ms, Interpolation::CubicOut),
     )
     .with_area(toast_area)
@@ -233,7 +194,7 @@ struct ShimmerState {
 /// Replaces the hand-rolled `TitleBar::tick()` phase advancement with a
 /// `never_complete` `effect_fn` that runs continuously and modulates each
 /// brand cell's foreground color through four animation layers:
-///   1. Base position-based gradient (Purple → Coral → Cyan)
+///   1. Base position-based gradient across the theme accents
 ///   2. Primary fast traveling wave (sin)
 ///   3. Secondary slow wave at different frequency
 ///   4. Global drift (very slow)
@@ -257,6 +218,9 @@ pub fn title_shimmer(brand_area: Rect, sensitivity: MotionSensitivity) -> Effect
             // 0.12 rad / 66ms cadence.
             state.phase += ctx.last_tick.as_secs_f32() * 1.82;
             let phase = state.phase;
+            let stops = theme::brand_gradient();
+            // Toward the text color, so letters stay readable on light themes.
+            let glint = theme::rgb_from_token("text.primary");
 
             // Spark position: bright bloom rolling across the brand width.
             let len_f = 9.0_f32; // 10 characters - 1
@@ -285,13 +249,13 @@ pub fn title_shimmer(brand_area: Rect, sensitivity: MotionSensitivity) -> Effect
 
                 let t = (base_t + wave1 * amplitude + wave2 * amplitude + drift * amplitude)
                     .clamp(0.0, 1.0);
-                let mut rgb = brand_gradient(t);
+                let mut rgb = theme::gradient_rgb(t, &stops);
 
                 // Layer 4: traveling spark
                 let spark_d = i_f - spark_pos;
                 let spark = (-spark_d * spark_d * 0.5).exp();
                 if spark > 0.05 {
-                    rgb = brighten(rgb, spark * 0.7 * amplitude);
+                    rgb = theme::gradient_rgb(spark * 0.7 * amplitude, &[rgb, glint]);
                 }
 
                 cell.set_fg(Color::Rgb(rgb.0, rgb.1, rgb.2));

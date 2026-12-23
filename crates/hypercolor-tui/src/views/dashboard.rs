@@ -7,7 +7,7 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap};
 use tokio::sync::mpsc::UnboundedSender;
@@ -19,19 +19,10 @@ use crate::state::{
     ZoneResource, brightness_percent, is_led_zone, preview_zone, primary_zone,
     scene_has_multiple_led_zones, scene_is_multi_zone, scene_zone, zone_effect_id,
 };
+use crate::theme;
 use crate::widgets::{ParamSlider, Split, SplitDirection};
 
 // ── SilkCircuit Neon palette ───────────────────────────────────────────
-
-const NEON_CYAN: Color = Color::Rgb(128, 255, 234);
-const ELECTRIC_PURPLE: Color = Color::Rgb(225, 53, 255);
-const CORAL: Color = Color::Rgb(255, 106, 193);
-const ELECTRIC_YELLOW: Color = Color::Rgb(241, 250, 140);
-const SUCCESS_GREEN: Color = Color::Rgb(80, 250, 123);
-const ERROR_RED: Color = Color::Rgb(255, 99, 99);
-const BASE_WHITE: Color = Color::Rgb(248, 248, 242);
-const DIM_GRAY: Color = Color::Rgb(98, 114, 164);
-const BORDER_DIM: Color = Color::Rgb(90, 21, 102);
 
 // ── Dashboard View ─────────────────────────────────────────────────────
 
@@ -166,11 +157,11 @@ impl DashboardView {
             .title(Span::styled(
                 " Now Playing ",
                 Style::default()
-                    .fg(ELECTRIC_PURPLE)
+                    .fg(theme::accent_primary())
                     .add_modifier(Modifier::BOLD),
             ))
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(BORDER_DIM));
+            .border_style(Style::default().fg(theme::border()));
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
@@ -228,10 +219,12 @@ impl DashboardView {
         }
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("\u{25B6} ", Style::default().fg(SUCCESS_GREEN)),
+                Span::styled("\u{25B6} ", Style::default().fg(theme::success())),
                 Span::styled(
                     truncate_str(&effect.name, w.saturating_sub(2).into()),
-                    Style::default().fg(BASE_WHITE).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(theme::text_primary())
+                        .add_modifier(Modifier::BOLD),
                 ),
             ])),
             Rect::new(x, y, w, 1),
@@ -259,7 +252,7 @@ impl DashboardView {
         frame.render_widget(
             Paragraph::new(Span::styled(
                 effect.description.as_str(),
-                Style::default().fg(DIM_GRAY),
+                Style::default().fg(theme::text_muted()),
             ))
             .wrap(Wrap { trim: false }),
             Rect::new(x, y, w, max_h),
@@ -281,14 +274,20 @@ impl DashboardView {
         }
         let mut meta: Vec<Span<'_>> = Vec::new();
         if !effect.author.is_empty() {
-            meta.push(Span::styled(&effect.author, Style::default().fg(CORAL)));
+            meta.push(Span::styled(
+                &effect.author,
+                Style::default().fg(theme::accent_tertiary()),
+            ));
         }
         if !meta.is_empty() {
-            meta.push(Span::styled(" \u{00B7} ", Style::default().fg(DIM_GRAY)));
+            meta.push(Span::styled(
+                " \u{00B7} ",
+                Style::default().fg(theme::text_muted()),
+            ));
         }
         meta.push(Span::styled(
             effect.category.as_str(),
-            Style::default().fg(DIM_GRAY),
+            Style::default().fg(theme::text_muted()),
         ));
         frame.render_widget(Paragraph::new(Line::from(meta)), Rect::new(x, y, w, 1));
         y + 1
@@ -303,7 +302,7 @@ impl DashboardView {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 sep,
-                Style::default().fg(BORDER_DIM),
+                Style::default().fg(theme::border()),
             ))),
             Rect::new(x, y, w, 1),
         );
@@ -326,7 +325,7 @@ impl DashboardView {
         if effect.audio_reactive {
             badges.push(Span::styled(
                 "\u{266B} Audio",
-                Style::default().fg(NEON_CYAN),
+                Style::default().fg(theme::accent_secondary()),
             ));
         }
         if !effect.controls.is_empty() {
@@ -335,7 +334,7 @@ impl DashboardView {
             }
             badges.push(Span::styled(
                 format!("\u{2699} {} ctrl", effect.controls.len()),
-                Style::default().fg(ELECTRIC_YELLOW),
+                Style::default().fg(theme::warning()),
             ));
         }
         if !effect.presets.is_empty() {
@@ -344,7 +343,7 @@ impl DashboardView {
             }
             badges.push(Span::styled(
                 format!("\u{2605} {} pre", effect.presets.len()),
-                Style::default().fg(CORAL),
+                Style::default().fg(theme::accent_tertiary()),
             ));
         }
         if badges.is_empty() {
@@ -372,8 +371,11 @@ impl DashboardView {
         }
         let tag_str = effect.tags.join("  ");
         frame.render_widget(
-            Paragraph::new(Span::styled(tag_str, Style::default().fg(DIM_GRAY)))
-                .wrap(Wrap { trim: false }),
+            Paragraph::new(Span::styled(
+                tag_str,
+                Style::default().fg(theme::text_muted()),
+            ))
+            .wrap(Wrap { trim: false }),
             Rect::new(x, y, w, max_h),
         );
         y + max_h
@@ -398,7 +400,7 @@ impl DashboardView {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     "\u{25B6} No effect on targeted zone",
-                    Style::default().fg(DIM_GRAY),
+                    Style::default().fg(theme::text_muted()),
                 ))),
                 Rect::new(x, y, w, 1),
             );
@@ -416,14 +418,16 @@ impl DashboardView {
                 .is_some_and(|id| zone.id.to_string() == id);
             let pointer = if focused { "\u{25B8} " } else { "  " };
             let (dot, dot_color) = if zone.enabled {
-                ("\u{25C9} ", SUCCESS_GREEN)
+                ("\u{25C9} ", theme::success())
             } else {
-                ("\u{25CB} ", DIM_GRAY)
+                ("\u{25CB} ", theme::text_muted())
             };
             let name_style = if focused {
-                Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(theme::accent_secondary())
+                    .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(BASE_WHITE)
+                Style::default().fg(theme::text_primary())
             };
             let effect_id = zone_effect_id(zone);
             let effect_label = effect_id
@@ -441,11 +445,18 @@ impl DashboardView {
                 Span::styled(zone.name.clone(), name_style),
                 Span::styled(
                     format!(" \u{2014} {effect_label}"),
-                    Style::default().fg(if zone.enabled { CORAL } else { DIM_GRAY }),
+                    Style::default().fg(if zone.enabled {
+                        theme::accent_tertiary()
+                    } else {
+                        theme::text_muted()
+                    }),
                 ),
             ]);
             if !zone.enabled {
-                spans.push(Span::styled(" [off]", Style::default().fg(ELECTRIC_YELLOW)));
+                spans.push(Span::styled(
+                    " [off]",
+                    Style::default().fg(theme::warning()),
+                ));
             }
             frame.render_widget(Paragraph::new(Line::from(spans)), Rect::new(x, y, w, 1));
             y += 1;
@@ -462,7 +473,7 @@ impl DashboardView {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     hint,
-                    Style::default().fg(DIM_GRAY),
+                    Style::default().fg(theme::text_muted()),
                 ))),
                 Rect::new(x, y, w, 1),
             );
@@ -490,29 +501,29 @@ impl DashboardView {
 
         if y < max_y {
             let bright_norm = f32::from(ds.brightness) / 100.0;
-            let slider = ParamSlider::new(label, bright_norm).accent_color(ELECTRIC_PURPLE);
+            let slider = ParamSlider::new(label, bright_norm).accent_color(theme::accent_primary());
             frame.render_widget(slider, Rect::new(x, y, w, 1));
             y += 1;
         }
 
         if y < max_y {
             let fps_color = if ds.fps_actual >= ds.fps_target * 0.9 {
-                SUCCESS_GREEN
+                theme::success()
             } else if ds.fps_actual >= ds.fps_target * 0.5 {
-                ELECTRIC_YELLOW
+                theme::warning()
             } else {
-                ERROR_RED
+                theme::error()
             };
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
-                    Span::styled("FPS     ", Style::default().fg(DIM_GRAY)),
+                    Span::styled("FPS     ", Style::default().fg(theme::text_muted())),
                     Span::styled(
                         format!("{:.0}", ds.fps_actual),
                         Style::default().fg(fps_color).add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         format!(" / {:.0}", ds.fps_target),
-                        Style::default().fg(DIM_GRAY),
+                        Style::default().fg(theme::text_muted()),
                     ),
                 ])),
                 Rect::new(x, y, w, 1),
@@ -526,7 +537,11 @@ impl DashboardView {
 
         if let Some(ds) = &self.daemon_state {
             // Has daemon state — running but no effect active
-            let status_color = if ds.running { SUCCESS_GREEN } else { ERROR_RED };
+            let status_color = if ds.running {
+                theme::success()
+            } else {
+                theme::error()
+            };
             let status_text = if ds.running { "running" } else { "stopped" };
             lines.push(Line::from(vec![
                 Span::styled("\u{25CF} ", Style::default().fg(status_color)),
@@ -538,41 +553,41 @@ impl DashboardView {
             lines.push(Line::raw(""));
             lines.push(Line::from(Span::styled(
                 "No effect active",
-                Style::default().fg(DIM_GRAY),
+                Style::default().fg(theme::text_muted()),
             )));
             lines.push(Line::from(Span::styled(
                 "Press [e] to browse effects",
-                Style::default().fg(DIM_GRAY),
+                Style::default().fg(theme::text_muted()),
             )));
         } else {
             // No daemon state — show connection status
             match self.connection_status {
                 ConnectionStatus::Connecting | ConnectionStatus::Reconnecting => {
                     lines.push(Line::from(vec![
-                        Span::styled("\u{25CF} ", Style::default().fg(ELECTRIC_YELLOW)),
-                        Span::styled("Connecting", Style::default().fg(ELECTRIC_YELLOW)),
+                        Span::styled("\u{25CF} ", Style::default().fg(theme::warning())),
+                        Span::styled("Connecting", Style::default().fg(theme::warning())),
                     ]));
                     lines.push(Line::raw(""));
                     lines.push(Line::from(Span::styled(
                         "Trying to reach daemon\u{2026}",
-                        Style::default().fg(DIM_GRAY),
+                        Style::default().fg(theme::text_muted()),
                     )));
                 }
                 _ => {
                     lines.push(Line::from(vec![
-                        Span::styled("\u{25CF} ", Style::default().fg(ERROR_RED)),
-                        Span::styled("Disconnected", Style::default().fg(ERROR_RED)),
+                        Span::styled("\u{25CF} ", Style::default().fg(theme::error())),
+                        Span::styled("Disconnected", Style::default().fg(theme::error())),
                     ]));
                     lines.push(Line::raw(""));
                     if let Some(reason) = &self.disconnect_reason {
                         lines.push(Line::from(Span::styled(
                             truncate_str(reason, area.width.saturating_sub(2).into()),
-                            Style::default().fg(DIM_GRAY),
+                            Style::default().fg(theme::text_muted()),
                         )));
                     } else {
                         lines.push(Line::from(Span::styled(
                             "Waiting for daemon\u{2026}",
-                            Style::default().fg(DIM_GRAY),
+                            Style::default().fg(theme::text_muted()),
                         )));
                     }
                 }
@@ -593,7 +608,7 @@ impl DashboardView {
         let mut title = vec![Span::styled(
             " Preview ",
             Style::default()
-                .fg(ELECTRIC_PURPLE)
+                .fg(theme::accent_primary())
                 .add_modifier(Modifier::BOLD),
         )];
         if let Some(zone) = self
@@ -603,13 +618,15 @@ impl DashboardView {
         {
             title.push(Span::styled(
                 format!("\u{00B7} {} ", zone.name),
-                Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme::accent_secondary())
+                    .add_modifier(Modifier::BOLD),
             ));
         }
         let block = Block::default()
             .title(Line::from(title))
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(BORDER_DIM));
+            .border_style(Style::default().fg(theme::border()));
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
@@ -626,7 +643,7 @@ impl DashboardView {
             self.preview_inner.set(None);
             let placeholder = Paragraph::new(Line::from(Span::styled(
                 "No canvas data",
-                Style::default().fg(Color::Rgb(50, 50, 70)),
+                Style::default().fg(theme::text_muted()),
             )));
             let y = inner.y + inner.height / 2;
             let x = inner.x + inner.width.saturating_sub(14) / 2;
@@ -640,11 +657,11 @@ impl DashboardView {
             .title(Span::styled(
                 " Connected Devices ",
                 Style::default()
-                    .fg(ELECTRIC_PURPLE)
+                    .fg(theme::accent_primary())
                     .add_modifier(Modifier::BOLD),
             ))
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(BORDER_DIM));
+            .border_style(Style::default().fg(theme::border()));
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
@@ -652,7 +669,9 @@ impl DashboardView {
             return;
         }
 
-        let header_style = Style::default().fg(DIM_GRAY).add_modifier(Modifier::BOLD);
+        let header_style = Style::default()
+            .fg(theme::text_muted())
+            .add_modifier(Modifier::BOLD);
         let header = Row::new(vec![
             Cell::from("Device").style(header_style),
             Cell::from("Type").style(header_style),
@@ -702,7 +721,7 @@ impl DashboardView {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     footer_text,
-                    Style::default().fg(DIM_GRAY),
+                    Style::default().fg(theme::text_muted()),
                 ))),
                 Rect::new(inner.x + 1, footer_y, inner.width.saturating_sub(2), 1),
             );
@@ -713,15 +732,17 @@ impl DashboardView {
     fn build_device_row<'a>(&self, idx: usize, dev: &'a DeviceSummary) -> Row<'a> {
         let is_selected = idx == self.selected_device;
         let name_style = if is_selected {
-            Style::default().fg(NEON_CYAN).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme::accent_secondary())
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(BASE_WHITE)
+            Style::default().fg(theme::text_primary())
         };
 
         let status_style = if dev.state == "ok" || dev.state == "connected" {
-            Style::default().fg(SUCCESS_GREEN)
+            Style::default().fg(theme::success())
         } else {
-            Style::default().fg(ERROR_RED)
+            Style::default().fg(theme::error())
         };
 
         let fps_text = dev
@@ -730,10 +751,11 @@ impl DashboardView {
 
         Row::new(vec![
             Cell::from(dev.name.clone()).style(name_style),
-            Cell::from(dev.family.clone()).style(Style::default().fg(DIM_GRAY)),
-            Cell::from(dev.led_count.to_string()).style(Style::default().fg(CORAL)),
+            Cell::from(dev.family.clone()).style(Style::default().fg(theme::text_muted())),
+            Cell::from(dev.led_count.to_string())
+                .style(Style::default().fg(theme::accent_tertiary())),
             Cell::from(format!("\u{25CF} {}", dev.state)).style(status_style),
-            Cell::from(fps_text).style(Style::default().fg(CORAL)),
+            Cell::from(fps_text).style(Style::default().fg(theme::accent_tertiary())),
         ])
     }
 
@@ -743,11 +765,11 @@ impl DashboardView {
             .title(Span::styled(
                 " Quick Actions ",
                 Style::default()
-                    .fg(ELECTRIC_PURPLE)
+                    .fg(theme::accent_primary())
                     .add_modifier(Modifier::BOLD),
             ))
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(BORDER_DIM));
+            .border_style(Style::default().fg(theme::border()));
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
@@ -762,18 +784,18 @@ impl DashboardView {
             }
             spans.push(Span::styled(
                 format!("[{}]", i + 1),
-                Style::default().fg(ELECTRIC_YELLOW),
+                Style::default().fg(theme::warning()),
             ));
             spans.push(Span::styled(
                 format!(" {}", self.favorite_name(fav_id)),
-                Style::default().fg(BASE_WHITE),
+                Style::default().fg(theme::text_primary()),
             ));
         }
 
         if spans.is_empty() {
             spans.push(Span::styled(
                 "No favorites \u{2014} press [f] in the effect browser to add some",
-                Style::default().fg(DIM_GRAY),
+                Style::default().fg(theme::text_muted()),
             ));
         }
 
@@ -1010,9 +1032,9 @@ fn zone_brightness_span(zone: &ZoneResource) -> Span<'static> {
         return Span::raw("     ");
     }
     let color = if zone.enabled {
-        ELECTRIC_PURPLE
+        theme::accent_primary()
     } else {
-        DIM_GRAY
+        theme::text_muted()
     };
     Span::styled(
         format!("{:>3}% ", brightness_percent(zone.brightness)),

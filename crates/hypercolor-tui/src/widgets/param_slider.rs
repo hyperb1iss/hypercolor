@@ -3,13 +3,15 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::Widget;
 
+use crate::theme;
+
 /// A horizontal parameter slider widget.
 ///
 /// Renders as: `Label    ▓▓▓▓▓▓▓░░░░  65%`
 ///
 /// The label is left-aligned, the percentage is right-aligned, and the bar
 /// fills the remaining space between them. The filled portion uses the
-/// `accent_color` and the empty portion uses a dim gray.
+/// `accent_color` and the empty portion uses the inactive border color.
 pub struct ParamSlider<'a> {
     label: &'a str,
     value: f32,
@@ -19,9 +21,6 @@ pub struct ParamSlider<'a> {
     /// Optional gradient stops (start, end) for per-cell color interpolation.
     gradient: Option<[(u8, u8, u8); 2]>,
 }
-
-/// Dim gray used for the unfilled portion of the slider track.
-const DIM_GRAY: Color = Color::Rgb(68, 68, 68);
 
 /// Minimum number of columns required for the slider bar to be rendered (not
 /// counting label / percentage). Below this we just render label + percentage.
@@ -35,7 +34,7 @@ impl<'a> ParamSlider<'a> {
             value: value.clamp(0.0, 1.0),
             min_label: None,
             max_label: None,
-            accent_color: Color::Rgb(0, 200, 255),
+            accent_color: theme::accent_secondary(),
             gradient: None,
         }
     }
@@ -128,7 +127,7 @@ impl Widget for ParamSlider<'_> {
 
             // Optional min label.
             if !min_text.is_empty() {
-                let dim_style = Style::default().fg(DIM_GRAY);
+                let dim_style = Style::default().fg(theme::text_muted());
                 for ch in min_text.chars() {
                     let cell = &mut buf[(x, y)];
                     cell.set_char(ch);
@@ -164,7 +163,7 @@ impl Widget for ParamSlider<'_> {
                 x += 1;
             }
 
-            let empty_style = Style::default().fg(DIM_GRAY);
+            let empty_style = Style::default().fg(theme::border());
             for _ in 0..empty {
                 let cell = &mut buf[(x, y)];
                 cell.set_char('\u{2591}'); // ░
@@ -177,7 +176,7 @@ impl Widget for ParamSlider<'_> {
                 let cell = &mut buf[(x, y)];
                 cell.set_char(' ');
                 x += 1;
-                let dim_style = Style::default().fg(DIM_GRAY);
+                let dim_style = Style::default().fg(theme::text_muted());
                 for ch in max_text.chars() {
                     let cell = &mut buf[(x, y)];
                     cell.set_char(ch);
@@ -189,7 +188,7 @@ impl Widget for ParamSlider<'_> {
 
         // -- Render percentage right-aligned --
         let pct_x = area.x + area.width - pct_len as u16;
-        let pct_style = Style::default().fg(Color::White);
+        let pct_style = Style::default().fg(theme::text_primary());
         for (i, ch) in pct_str.chars().enumerate() {
             let cell = &mut buf[(pct_x + i as u16, y)];
             cell.set_char(ch);

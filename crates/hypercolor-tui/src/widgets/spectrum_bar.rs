@@ -3,6 +3,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::Widget;
 
+use crate::theme;
+
 /// The eight block-element characters used to quantize bar height, from lowest
 /// (▁ U+2581) to tallest (█ U+2588).
 const BAR_CHARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -24,9 +26,9 @@ impl<'a> SpectrumBar<'a> {
     pub fn new(bins: &'a [f32]) -> Self {
         Self {
             bins,
-            bass_color: Color::Rgb(0, 180, 255),
-            mid_color: Color::Rgb(0, 255, 128),
-            treble_color: Color::Rgb(255, 80, 200),
+            bass_color: theme::spectrum_bass(),
+            mid_color: theme::spectrum_mid(),
+            treble_color: theme::spectrum_treble(),
         }
     }
 

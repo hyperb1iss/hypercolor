@@ -176,7 +176,7 @@ impl ScenePicker {
             ))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme::accent_primary()))
-            .style(Style::default().bg(theme::bg_panel()));
+            .style(Style::default().bg(theme::bg_elevated()));
         let inner = block.inner(modal_area);
         frame.render_widget(block, modal_area);
 

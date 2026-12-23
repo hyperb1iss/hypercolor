@@ -2,8 +2,10 @@ use hypercolor_types::api::effects::EffectSourceKind;
 use hypercolor_types::effect::EffectCategory;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Widget;
+
+use crate::theme;
 
 /// A single-line effect list item widget.
 ///
@@ -25,15 +27,6 @@ pub struct EffectCard<'a> {
     is_favorite: bool,
     is_selected: bool,
 }
-
-/// Accent colour for the selection cursor and active highlight.
-const ACCENT: Color = Color::Rgb(0, 200, 255);
-
-/// Muted text colour for secondary information.
-const MUTED: Color = Color::Rgb(120, 120, 120);
-
-/// Favourite star colour.
-const STAR_COLOR: Color = Color::Rgb(255, 200, 50);
 
 impl<'a> EffectCard<'a> {
     #[must_use]
@@ -88,7 +81,7 @@ impl Widget for EffectCard<'_> {
 
         // -- Selection cursor --
         let cursor_ch = if self.is_selected { '\u{25B8}' } else { ' ' }; // ▸
-        let cursor_style = Style::default().fg(ACCENT);
+        let cursor_style = Style::default().fg(theme::accent_secondary());
         if x < max_x {
             let cell = &mut buf[(x, y)];
             cell.set_char(cursor_ch);
@@ -104,9 +97,11 @@ impl Widget for EffectCard<'_> {
 
         // -- Effect name --
         let name_style = if self.is_active {
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme::accent_secondary())
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(theme::text_primary())
         };
         let name_used = write_str(buf, x, y, max_x, self.name, name_style);
         x += name_used;
@@ -147,7 +142,7 @@ impl Widget for EffectCard<'_> {
 
         // -- Render right-side text with per-segment styles --
         // Category (muted).
-        let cat_style = Style::default().fg(MUTED);
+        let cat_style = Style::default().fg(theme::text_muted());
         x += write_str(buf, x, y, max_x, " ", cat_style);
         x += write_str(buf, x, y, max_x, self.category.as_str(), cat_style);
 
@@ -157,23 +152,23 @@ impl Widget for EffectCard<'_> {
 
         // Source badge.
         let source_style = match self.source {
-            EffectSourceKind::Native => Style::default().fg(Color::Rgb(180, 140, 255)),
-            EffectSourceKind::Html => Style::default().fg(Color::Rgb(255, 180, 80)),
-            EffectSourceKind::Shader => Style::default().fg(Color::Rgb(128, 255, 234)),
+            EffectSourceKind::Native => Style::default().fg(theme::accent_primary()),
+            EffectSourceKind::Html => Style::default().fg(theme::warning()),
+            EffectSourceKind::Shader => Style::default().fg(theme::accent_secondary()),
         };
         x += write_str(buf, x, y, max_x, source_badge, source_style);
 
         // Audio badge.
         if self.audio_reactive {
-            let audio_style = Style::default().fg(Color::Rgb(100, 255, 180));
+            let audio_style = Style::default().fg(theme::success());
             x += write_str(buf, x, y, max_x, " \u{266A}", audio_style);
         }
 
         // Favourite badge.
         let fav_style = if self.is_favorite {
-            Style::default().fg(STAR_COLOR)
+            Style::default().fg(theme::warning())
         } else {
-            Style::default().fg(MUTED)
+            Style::default().fg(theme::text_muted())
         };
         write_str(buf, x, y, max_x, fav_badge, fav_style);
     }

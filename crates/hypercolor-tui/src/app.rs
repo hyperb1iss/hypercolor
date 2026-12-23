@@ -30,6 +30,7 @@ use crate::state::{
     PreviewSource, PreviewTarget, SceneFence, SimulatedDisplay, is_led_zone,
     scene_has_multiple_led_zones, set_zone_effect_control, step_zone_brightness, zone_effect_layer,
 };
+use crate::theme;
 use crate::theme_picker::ThemePicker;
 use crate::zone_brightness::{Settled, ZONE_BRIGHTNESS_SEND_WINDOW, ZoneBrightnessQueue};
 use opaline::widgets::ThemeSelectorAction;
@@ -1614,6 +1615,15 @@ impl App {
         let area = frame.area();
         self.last_frame_area = area;
 
+        // The theme owns the canvas: a light theme's text is unreadable on
+        // whatever dark background the terminal happens to have.
+        frame.buffer_mut().set_style(
+            area,
+            Style::default()
+                .fg(theme::text_primary())
+                .bg(theme::bg_base()),
+        );
+
         // Fullscreen canvas preview — bypass all chrome
         if self.view.fullscreen_preview {
             self.render_fullscreen_preview(frame, area);
@@ -1641,10 +1651,10 @@ impl App {
         // Render notification toast (centered, overlays content bottom)
         if let Some((notif, _)) = &self.notification {
             let color = match notif.level {
-                NotificationLevel::Success => crate::theme::success(),
-                NotificationLevel::Error => crate::theme::error(),
-                NotificationLevel::Warning => crate::theme::warning(),
-                NotificationLevel::Info => crate::theme::accent_primary(),
+                NotificationLevel::Success => theme::success(),
+                NotificationLevel::Error => theme::error(),
+                NotificationLevel::Warning => theme::warning(),
+                NotificationLevel::Info => theme::accent_primary(),
             };
             let icon = match notif.level {
                 NotificationLevel::Success => "\u{2714} ",
@@ -1661,7 +1671,7 @@ impl App {
             let toast = Paragraph::new(Line::from(Span::styled(
                 text,
                 Style::default()
-                    .fg(crate::theme::bg_base())
+                    .fg(theme::bg_base())
                     .bg(color)
                     .add_modifier(Modifier::BOLD),
             )));
@@ -1691,7 +1701,7 @@ impl App {
     #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
     fn render_help(&self, frame: &mut Frame, area: Rect) {
         use ratatui::layout::Rect;
-        use ratatui::style::{Color, Modifier, Style};
+        use ratatui::style::{Modifier, Style};
         use ratatui::text::{Line, Span};
         use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
@@ -1720,10 +1730,10 @@ impl App {
                         Span::styled(
                             format!("  {key:<10}"),
                             Style::default()
-                                .fg(Color::Rgb(128, 255, 234))
+                                .fg(theme::accent_secondary())
                                 .add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(desc, Style::default().fg(Color::Rgb(248, 248, 242))),
+                        Span::styled(desc, Style::default().fg(theme::text_primary())),
                     ])
                 }
             })
@@ -1733,12 +1743,12 @@ impl App {
             .title(" Keybindings ")
             .title_style(
                 Style::default()
-                    .fg(Color::Rgb(225, 53, 255))
+                    .fg(theme::accent_primary())
                     .add_modifier(Modifier::BOLD),
             )
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Rgb(90, 21, 102)))
-            .style(Style::default().bg(Color::Rgb(30, 30, 46)));
+            .border_style(Style::default().fg(theme::accent_primary()))
+            .style(Style::default().bg(theme::bg_elevated()));
 
         let help = Paragraph::new(lines).block(block);
         frame.render_widget(help, help_area);
@@ -1748,7 +1758,7 @@ impl App {
     #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
     fn render_fullscreen_preview(&mut self, frame: &mut Frame, area: Rect) {
         use ratatui::layout::Rect;
-        use ratatui::style::{Color, Modifier, Style};
+        use ratatui::style::{Modifier, Style};
         use ratatui::text::{Line, Span};
         use ratatui::widgets::{Block, Paragraph};
 
@@ -1767,8 +1777,8 @@ impl App {
         self.preview.render(Some(canvas_area), frame.buffer_mut());
 
         if !self.preview.has_current_frame() {
-            // No canvas — fill with dark background
-            let block = Block::default().style(Style::default().bg(Color::Rgb(20, 20, 30)));
+            // No canvas — fill with the panel background
+            let block = Block::default().style(Style::default().bg(theme::bg_panel()));
             frame.render_widget(block, canvas_area);
 
             // Centered "no signal" text
@@ -1782,7 +1792,7 @@ impl App {
             let msg_y = canvas_area.y + canvas_area.height / 2;
             let text = Paragraph::new(Line::from(Span::styled(
                 msg,
-                Style::default().fg(Color::Rgb(100, 100, 120)),
+                Style::default().fg(theme::text_muted()),
             )));
             frame.render_widget(text, Rect::new(msg_x, msg_y, msg_width, 1));
         }
@@ -1835,19 +1845,19 @@ impl App {
         .unwrap_or(0);
         let pad = area.width.saturating_sub(used);
 
-        let muted = Style::default().fg(Color::Rgb(100, 100, 120));
+        let muted = Style::default().fg(theme::text_muted());
         let info_line = Line::from(vec![
             Span::styled(
                 left_preview,
                 Style::default()
-                    .fg(Color::Rgb(20, 20, 30))
-                    .bg(Color::Rgb(225, 53, 255))
+                    .fg(theme::bg_base())
+                    .bg(theme::accent_primary())
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 left_name,
                 Style::default()
-                    .fg(Color::Rgb(128, 255, 234))
+                    .fg(theme::accent_secondary())
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(left_fps, muted),
@@ -1855,7 +1865,7 @@ impl App {
             Span::styled(right_hint, muted),
         ]);
 
-        let info = Paragraph::new(info_line).style(Style::default().bg(Color::Rgb(20, 20, 30)));
+        let info = Paragraph::new(info_line).style(Style::default().bg(theme::bg_panel()));
         frame.render_widget(info, info_area);
     }
 }
