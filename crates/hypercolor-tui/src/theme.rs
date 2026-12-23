@@ -43,25 +43,25 @@ pub fn text_primary() -> Color {
     color_from_token("text.primary")
 }
 
-/// Muted text — medium gray `#82879f`.
+/// Muted text — soft purple `#9580ff`.
 #[must_use]
 pub fn text_muted() -> Color {
     color_from_token("text.muted")
 }
 
-/// Base background — near-black `#121218`.
+/// Base background — near-black `#12101a`.
 #[must_use]
 pub fn bg_base() -> Color {
     color_from_token("bg.base")
 }
 
-/// Panel background — slightly lighter `#181820`.
+/// Panel background — slightly darker `#0a0812`.
 #[must_use]
 pub fn bg_panel() -> Color {
     color_from_token("bg.panel")
 }
 
-/// Highlight background — for selection rows `#37324b`.
+/// Highlight background — for selection rows `#1d1a2d`.
 #[must_use]
 pub fn bg_highlight() -> Color {
     color_from_token("bg.highlight")

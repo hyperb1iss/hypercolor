@@ -8216,19 +8216,19 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
 name = "opaline"
-version = "0.4.2"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e98277da6412c68269539a8edf58106c72cb2af78e6aa0e210d39fa1084d3512"
+checksum = "5ad2e55d1738ab66f2df69b8eaec89d21e236f8cf5466930975ab8d67ac5c084"
 dependencies = [
  "crossterm",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "owo-colors",
  "parking_lot",
  "ratatui",
  "ratatui-core",
  "serde",
  "thiserror 2.0.21",
- "toml 0.8.2",
+ "toml 1.1.6+spec-1.1.0",
  "unicode-segmentation",
  "unicode-width",
 ]
