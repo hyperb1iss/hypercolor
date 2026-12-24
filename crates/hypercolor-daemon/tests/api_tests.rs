@@ -6431,6 +6431,72 @@ async fn get_effect_cover_returns_webp_image() {
     assert!(bytes.starts_with(b"RIFF"));
 }
 
+/// Install an effect whose `<meta cover>` is `cover`, then fetch the cover.
+async fn cover_of_installed_effect(cover: &str) -> axum::response::Response {
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let html = format!(
+        r#"<!DOCTYPE html><html><head><title>Covered</title><meta cover="{cover}" /></head><body><canvas id="exCanvas"></canvas><script>1</script></body></html>"#
+    );
+    let installed = test_app_with_state(Arc::clone(&state))
+        .oneshot(multipart_upload_request("covered.html", &html))
+        .await
+        .expect("failed to execute upload request");
+    assert_eq!(installed.status(), StatusCode::CREATED);
+    let id = body_json(installed).await["data"]["id"]
+        .as_str()
+        .expect("installed effect should have an id")
+        .to_owned();
+    get_cover(
+        test_app_with_state(state),
+        &format!("/api/v1/effects/{id}/cover"),
+        None,
+    )
+    .await
+}
+
+fn data_uri(declared: &str, bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    format!(
+        "data:{declared};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+#[tokio::test]
+async fn an_effect_cannot_serve_a_document_as_its_cover() {
+    let page = b"<!DOCTYPE html><script>fetch('/api/v1/system')</script>";
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>"#;
+    for cover in [
+        data_uri("image/", page),
+        data_uri("image/png", page),
+        data_uri("image/svg+xml", svg),
+    ] {
+        let response = cover_of_installed_effect(&cover).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{cover}");
+    }
+}
+
+#[tokio::test]
+async fn an_effect_cover_is_typed_by_its_bytes_and_cannot_run() {
+    let mut gif = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;".to_vec();
+    gif.extend_from_slice(b"<script>1</script>");
+    let response = cover_of_installed_effect(&data_uri("image/svg+xml", &gif)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_text(&response, http::header::CONTENT_TYPE),
+        "image/gif"
+    );
+    assert_eq!(
+        header_text(&response, http::header::X_CONTENT_TYPE_OPTIONS),
+        "nosniff"
+    );
+    assert_eq!(
+        header_text(&response, http::header::CONTENT_SECURITY_POLICY),
+        "default-src 'none'; sandbox"
+    );
+}
+
 /// SHA-256 of the curated cover fixture's bytes (`RIFFTESTWEBP`).
 fn cover_fixture_sha256() -> String {
     use sha2::Digest as _;
