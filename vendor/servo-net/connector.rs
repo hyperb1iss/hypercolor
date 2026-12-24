@@ -7,7 +7,6 @@ use std::collections::hash_map::HashMap;
 use std::convert::TryFrom;
 use std::error::Error;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 use std::{fmt, io};
 
 use futures::task::{Context, Poll};
@@ -19,9 +18,7 @@ use hyper::rt::Executor;
 use hyper_rustls::{HttpsConnector as HyperRustlsHttpsConnector, MaybeHttpsStream};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::proxy::Tunnel;
-use hyper_util::client::legacy::connect::{
-    Connected, Connection, HttpConnector as HyperHttpConnector,
-};
+use hyper_util::client::legacy::connect::{Connected, Connection};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use log::warn;
 use parking_lot::Mutex;
@@ -45,17 +42,11 @@ pub const ALPN_H2: &str = "h2";
 const HTTP2_MAX_HEADER_LIST_SIZE: u32 = 64 * 1024;
 
 #[derive(Clone)]
-pub struct ServoHttpConnector {
-    inner: HyperHttpConnector,
-}
+pub struct ServoHttpConnector;
 
 impl ServoHttpConnector {
     fn new() -> ServoHttpConnector {
-        let mut inner = HyperHttpConnector::new();
-        inner.enforce_http(false);
-        inner.set_happy_eyeballs_timeout(None);
-        inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
-        ServoHttpConnector { inner }
+        ServoHttpConnector
     }
 }
 
@@ -88,11 +79,16 @@ impl Service<Destination> for ServoHttpConnector {
             }
         }
 
-        Box::pin(
-            self.inner
-                .call(new_dest)
-                .map_err(|error| ConnectionError::HttpError(BoxError::from(error))),
-        )
+        Box::pin(async move {
+            let host = new_dest.host().unwrap_or_default();
+            let port = new_dest
+                .port_u16()
+                .unwrap_or(if new_dest.scheme_str() == Some("https") { 443 } else { 80 });
+            crate::guarded_connect::connect(host, port)
+                .await
+                .map(TokioIo::new)
+                .map_err(|error| ConnectionError::HttpError(BoxError::from(error)))
+        })
     }
 
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
