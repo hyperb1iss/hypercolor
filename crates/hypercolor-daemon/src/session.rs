@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -284,16 +285,19 @@ fn spawn_wake_transition(
     match action {
         WakeAction::Restore { fade_ms } => {
             let generation = begin_session_transition(&runtime);
-            let device_recovery = (matches!(event, SessionEvent::Resumed)
-                && !runtime.output_power.snapshot().session_release_active())
-            .then(|| spawn_host_device_reconnect(&runtime));
+            let released = runtime.output_power.snapshot().session_release_active();
+            if matches!(event, SessionEvent::Resumed) && !released {
+                // Lights that kept working come back without waiting for this.
+                drop(spawn_device_recovery(
+                    &runtime,
+                    recover_host_devices(runtime.clone()),
+                ));
+            }
             Some(tokio::spawn(async move {
-                let current = runtime.output_power.snapshot();
-                if current.session_release_active() {
-                    run_full_reconnect_scan(&runtime).await;
-                } else if let Some(device_recovery) = device_recovery {
-                    let _ = device_recovery.await;
-                    run_host_resume_scan(&runtime).await;
+                if released {
+                    let _ =
+                        spawn_device_recovery(&runtime, run_full_reconnect_scan(runtime.clone()))
+                            .await;
                 }
 
                 if clear_session_sleep(&runtime, generation).await {
@@ -329,7 +333,7 @@ async fn ensure_awake(runtime: &SessionRuntime, generation: u64) -> bool {
     }
 
     if current.session_release_active() {
-        run_full_reconnect_scan(runtime).await;
+        let _ = spawn_device_recovery(runtime, run_full_reconnect_scan(runtime.clone())).await;
     }
     clear_session_sleep(runtime, generation).await
 }
@@ -341,47 +345,53 @@ async fn clear_session_sleep(runtime: &SessionRuntime, generation: u64) -> bool 
         .await
 }
 
-/// Set up every USB and SMBus device again after the host wakes.
+/// Run device work that has to finish even when the next session event aborts
+/// the transition that asked for it, such as the unlock right behind a wake.
+///
+/// A scan stopped halfway abandons the connects it started, and lifecycle
+/// keeps waiting on them. The receiver resolves when the work ends.
+fn spawn_device_recovery<F>(runtime: &SessionRuntime, work: F) -> oneshot::Receiver<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let (done, finished) = oneshot::channel();
+    let discovery = &runtime.discovery_runtime;
+    let accepted = discovery
+        .target_lanes
+        .spawn_background(&discovery.task_spawner, async move {
+            work.await;
+            let _ = done.send(());
+        });
+    if !accepted {
+        debug!("Skipping device recovery; discovery has shut down");
+    }
+    finished
+}
+
+/// Set up every USB and SMBus device again after the host wakes, then look for
+/// devices that came or went.
 ///
 /// Sleep can cut power to a controller that never leaves the bus. It wakes in
 /// its firmware default mode and ignores frames until its setup commands run
-/// again. This is its own task because the next session event, such as the
-/// unlock that follows a wake, aborts the wake transition.
-fn spawn_host_device_reconnect(runtime: &SessionRuntime) -> JoinHandle<()> {
-    let runtime = runtime.clone();
-    let task_spawner = runtime.discovery_runtime.task_spawner.clone();
-    task_spawner.spawn(async move {
-        let config_guard = runtime.config_manager.get();
-        let targets = match DiscoveryTarget::session_resume_targets(
-            config_guard.as_ref(),
-            runtime.driver_registry.as_ref(),
-        ) {
-            Ok(targets) => targets,
-            Err(error) => {
-                warn!(%error, "Failed to resolve devices to reconnect after host resume");
-                return;
-            }
-        };
-        drop(config_guard);
-        let reconnecting =
-            discovery::reconnect_renderable_devices(&runtime.discovery_runtime, &targets).await;
-        debug!(reconnecting, "Reconnecting devices after host resume");
-    })
-}
-
-async fn run_host_resume_scan(runtime: &SessionRuntime) {
+/// again.
+async fn recover_host_devices(runtime: SessionRuntime) {
     let config_guard = runtime.config_manager.get();
     let config = Arc::clone(&*config_guard);
+    drop(config_guard);
     let targets = match DiscoveryTarget::session_resume_targets(
         config.as_ref(),
         runtime.driver_registry.as_ref(),
     ) {
         Ok(targets) => targets,
         Err(error) => {
-            warn!(%error, "Failed to resolve host resume discovery targets");
+            warn!(%error, "Failed to resolve host resume recovery targets");
             return;
         }
     };
+    let reconnecting =
+        discovery::reconnect_renderable_devices(&runtime.discovery_runtime, &targets).await;
+    debug!(reconnecting, "Reconnecting devices after host resume");
+
     let Some(result) = discovery::execute_discovery_scan_or_enqueue(
         runtime.discovery_runtime.clone(),
         Arc::clone(&runtime.driver_registry),
@@ -410,9 +420,10 @@ async fn run_host_resume_scan(runtime: &SessionRuntime) {
     );
 }
 
-async fn run_full_reconnect_scan(runtime: &SessionRuntime) {
+async fn run_full_reconnect_scan(runtime: SessionRuntime) {
     let config_guard = runtime.config_manager.get();
     let config = Arc::clone(&*config_guard);
+    drop(config_guard);
     let targets = match discovery::resolve_targets(None, &config, &runtime.driver_registry) {
         Ok(targets) => targets,
         Err(error) => {
