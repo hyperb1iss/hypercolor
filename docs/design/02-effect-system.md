@@ -768,7 +768,7 @@ Effects in the official registry must use an OSI-approved license (MIT, Apache-2
 
 **What could go wrong:**
 
-- **Malicious effects:** JavaScript that attempts to exfiltrate data, phone home, or abuse system resources. Mitigated by Servo sandboxing (no network access, no filesystem access, no clipboard) and the wgpu shader validator (WGSL is not Turing-complete in a dangerous way)
+- **Malicious effects:** JavaScript that attempts to exfiltrate data, phone home, or abuse system resources. Mitigated by the page sandbox: an effect reads files from its own folder only, and has no network access unless it names the sites it wants and the owner allows them. Even then it reaches those sites over https and never an address on the home network. The wgpu shader validator covers native shaders (WGSL is not Turing-complete in a dangerous way)
 - **Offensive content:** Effects with hate symbols, explicit imagery. Moderated via GitHub PR review process -- all effects enter the registry through pull requests
 - **Copyright infringement:** Brand logos, copyrighted artwork. Same PR review process
 - **Seizure triggers:** Rapid flashing effects. Automated check: reject effects that produce brightness changes > 3Hz across > 25% of the canvas. Flag for manual review if detected

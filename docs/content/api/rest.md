@@ -59,7 +59,7 @@ device route is `/api/v1/devices/{id}`, not `:id`.
   `hypercolor-run-epoch` header that changes when the daemon restarts. See
   [the run epoch header](@/api/rest-envelope-and-errors.md#the-run-epoch-header).
 
-This reference covers 135 operations on 98 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
+This reference covers 136 operations on 99 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
 
 ## Shared error responses
 
@@ -1320,6 +1320,7 @@ It answers complete, so it carries no `data.page` block.
 | `id` | string | yes |
 | `input_reactive` | boolean | no |
 | `name` | string | yes |
+| `network` | [`EffectNetworkAccess`](@/api/rest-schemas.md#EffectNetworkAccess) or null | no |
 | `presets` | array of [`PresetTemplate`](@/api/rest-schemas.md#PresetTemplate) or null | no |
 | `runnable` | boolean | yes |
 | `source` | [`EffectSourceKind`](@/api/rest-schemas.md#EffectSourceKind) | yes |
@@ -1391,6 +1392,10 @@ Uploading a file name that is already installed replaces that effect in place
 and keeps its id, so a scene already running it reloads the new page on its
 next frame.
 
+If the page asks to use the network, the response says so in `network`. The
+page runs without a connection until the
+[owner allows it](#set_effect_network_access).
+
 **Request body** (`multipart/form-data`, required): [`EffectInstallForm`](@/api/rest-schemas.md#EffectInstallForm).
 
 | Field | Type | Required | Description |
@@ -1412,6 +1417,7 @@ next frame.
 | `controls` | integer | yes |  |
 | `id` | string | yes |  |
 | `name` | string | yes |  |
+| `network` | [`EffectNetworkAccess`](@/api/rest-schemas.md#EffectNetworkAccess) or null | no |  |
 | `path` | string | yes |  |
 | `presets` | integer | yes |  |
 
@@ -1444,6 +1450,10 @@ shipping an effect from the SDK.
 The `controls` array (types, ranges, defaults) is what a UI renders into
 sliders, color pickers, and dropdowns.
 
+An effect that asks to use the network carries a `network` object with the
+sites it names, the private things it reads, and whether the owner has allowed
+it. An effect without one has no network access.
+
 **Path parameters**: `id` (string).
 
 **Responses**
@@ -1465,6 +1475,7 @@ sliders, color pickers, and dropdowns.
 | `description` | string | yes |
 | `id` | string | yes |
 | `name` | string | yes |
+| `network` | [`EffectNetworkAccess`](@/api/rest-schemas.md#EffectNetworkAccess) or null | no |
 | `presets` | array of [`PresetTemplate`](@/api/rest-schemas.md#PresetTemplate) | no |
 | `runnable` | boolean | yes |
 | `source` | [`EffectSourceKind`](@/api/rest-schemas.md#EffectSourceKind) | yes |
@@ -1569,6 +1580,57 @@ other request gets `no-cache`. `If-None-Match` with the current `ETag` answers
 | --- | --- | --- |
 | `200` | `image/webp` or `image/png` or `image/jpeg` bytes | Success |
 | `304` | none | Not modified: the copy the client holds is current |
+{% </api_endpoint> %}
+
+{% <api_endpoint method="PUT" path="/api/v1/effects/{id}/network-access" id="set_effect_network_access" summary="Answer an effect's request for network access"> %}
+Allows an effect to use the sites it names, or stops it. Effects run with no
+network access until the owner answers here. Even then an effect only reaches
+those sites, over `https` and `wss`, and never an address on the home network.
+
+This needs protected control, the same authority as screen capture. See
+[auth & security](@/api/auth-and-security.md).
+
+```json
+{
+  "allowed": true,
+  "sites": ["api.weather.gov"],
+  "private_inputs": ["keyboard"]
+}
+```
+
+Send back the `sites` and `private_inputs` the owner was shown. If the effect
+has started asking for something else since, the answer is refused with `409`
+and nothing changes. An allowed effect that later names another site, or reads
+something new, goes back to no network access until the owner answers again.
+
+**Path parameters**: `id` (string).
+
+**Request body** (`application/json`, required): [`SetEffectNetworkAccessRequest`](@/api/rest-schemas.md#SetEffectNetworkAccessRequest).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allowed` | boolean | yes | Whether the effect may reach the sites it names. |
+| `private_inputs` | array of [`PrivateInput`](@/api/rest-schemas.md#PrivateInput) | no | The private inputs the owner was shown. |
+| `sites` | array of [`SiteName`](@/api/rest-schemas.md#SiteName) | no | The sites the owner was shown. |
+
+Unknown fields are rejected.
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | `data`: [`EffectNetworkAccess`](@/api/rest-schemas.md#EffectNetworkAccess) | Success |
+
+<details>
+<summary>Fields: <code>EffectNetworkAccess</code></summary>
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allowed` | boolean | yes | Whether the owner allowed all of this. Until then the effect runs with no network access. |
+| `private_inputs` | array of [`PrivateInput`](@/api/rest-schemas.md#PrivateInput) | no | Private things the effect reads, which it could send to those sites. |
+| `sites` | array of [`SiteName`](@/api/rest-schemas.md#SiteName) | yes | Sites the effect names, sorted. |
+
+</details>
 {% </api_endpoint> %}
 
 {% <api_endpoint method="GET" path="/api/v1/effects/{id}/presets" id="list_effect_presets" summary="List effect presets"> %}

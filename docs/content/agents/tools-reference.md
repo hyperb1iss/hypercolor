@@ -434,6 +434,8 @@ Replaces. Not safe to repeat. Install an HTML effect, or replace one with the sa
 
 The page needs a `<title>`, a `<script>`, and something to draw on: `<canvas id="exCanvas">`, or `<div id="faceContainer">` for a face. If anything is wrong, nothing is installed, and one error lists all the problems.
 
+Pages have no network access. One that shows live data can [name the sites it needs](@/effects/raw-html.md#using-the-network). The result then has a `network` object, and the page stays offline until you allow it in the app. An agent cannot allow it for you.
+
 ```json
 {
   "id": "e77d0339-0967-495f-bf5c-b57fcfbc5faf",

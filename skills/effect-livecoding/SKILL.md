@@ -112,8 +112,11 @@ The validator rejects a page missing any of these, and lists every problem at
 once: a `<title>` (the catalog name), a render surface, and at least one inline
 `<script>`. For an LED effect the render surface is `<canvas id="exCanvas">`; the
 parser looks for that id, so a plain `<canvas>` fails. Keep everything inline:
-a rig without network access cannot fetch an outside script, and the SDK
-validator flags one. `references/starter.html` is a complete page that follows
+effects have no network access, so an outside script, font, or image never
+loads. An effect that shows live data names its sites with
+`<meta network-access="api.weather.gov">` and stays offline until the owner
+allows it in the app; you cannot allow it for them, so tell them it is waiting,
+and draw something sensible meanwhile. The console names each refused site. `references/starter.html` is a complete page that follows
 every rule below; copy it rather than starting blank.
 
 - **Size the canvas from the window.** The engine renders at 640x480 by default

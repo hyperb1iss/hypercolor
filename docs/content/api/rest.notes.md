@@ -483,6 +483,32 @@ It answers complete, so it carries no `data.page` block.
 The `controls` array (types, ranges, defaults) is what a UI renders into
 sliders, color pickers, and dropdowns.
 
+An effect that asks to use the network carries a `network` object with the
+sites it names, the private things it reads, and whether the owner has allowed
+it. An effect without one has no network access.
+
+# PUT /api/v1/effects/{id}/network-access
+
+Allows an effect to use the sites it names, or stops it. Effects run with no
+network access until the owner answers here. Even then an effect only reaches
+those sites, over `https` and `wss`, and never an address on the home network.
+
+This needs protected control, the same authority as screen capture. See
+[auth & security](@/api/auth-and-security.md).
+
+```json
+{
+  "allowed": true,
+  "sites": ["api.weather.gov"],
+  "private_inputs": ["keyboard"]
+}
+```
+
+Send back the `sites` and `private_inputs` the owner was shown. If the effect
+has started asking for something else since, the answer is refused with `409`
+and nothing changes. An allowed effect that later names another site, or reads
+something new, goes back to no network access until the owner answers again.
+
 # POST /api/v1/effects/{id}/apply
 
 Replaces the target zone's whole-zone layers with one new layer running this
@@ -538,6 +564,10 @@ Gets a freshly built HTML bundle into the library without a manual file copy.
 Uploading a file name that is already installed replaces that effect in place
 and keeps its id, so a scene already running it reloads the new page on its
 next frame.
+
+If the page asks to use the network, the response says so in `network`. The
+page runs without a connection until the
+[owner allows it](#set_effect_network_access).
 
 # GET /api/v1/effects/console
 

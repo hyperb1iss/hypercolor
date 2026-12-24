@@ -120,7 +120,7 @@ Effects that show something from outside, or help you set up a rig. **Media Play
 | Effect | Category | Reacts to | What it does |
 |---|---|---|---|
 | Media Player | `source` | none | Plays an image, animation, or video from your [media library](@/studio/layers.md#media-layers) |
-| Web Viewport | `source` | none | Shows a crop of a public web page. Addresses on your own computer or network are refused |
+| Web Viewport | `source` | none | Shows a crop of a public web page. The page cannot reach your own computer or network, even through a public name |
 | Calibration | `utility` | none | Sweeps, quadrants, rings, and corner markers for checking a layout |
 | Screen Cast | `utility` | Screen | Shows a crop of your screen |
 | Screen Cast Canvas2D | `utility` | Screen | A coarser screen projection built with the SDK |

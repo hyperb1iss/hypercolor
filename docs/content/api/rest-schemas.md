@@ -2091,6 +2091,7 @@ Response for `GET /api/v1/effects/{id}`.
 | `description` | string | yes |
 | `id` | string | yes |
 | `name` | string | yes |
+| `network` | [`EffectNetworkAccess`](@/api/rest-schemas.md#EffectNetworkAccess) or null | no |
 | `presets` | array of [`PresetTemplate`](@/api/rest-schemas.md#PresetTemplate) | no |
 | `runnable` | boolean | yes |
 | `source` | [`EffectSourceKind`](@/api/rest-schemas.md#EffectSourceKind) | yes |
@@ -2113,6 +2114,20 @@ daemon reads the part directly rather than deserializing this type.
 | `file` | binary | yes | The HTML effect document, sent as a file part with a file name. |
 
 Used by [`POST /api/v1/effects/install`](@/api/rest.md#install_effect) request.
+
+<div class="schema-anchor" id="EffectNetworkAccess"></div>
+
+### EffectNetworkAccess
+
+What an effect asks to reach, and what it could send there.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allowed` | boolean | yes | Whether the owner allowed all of this. Until then the effect runs with no network access. |
+| `private_inputs` | array of [`PrivateInput`](@/api/rest-schemas.md#PrivateInput) | no | Private things the effect reads, which it could send to those sites. |
+| `sites` | array of [`SiteName`](@/api/rest-schemas.md#SiteName) | yes | Sites the effect names, sorted. |
+
+Used by [`PUT /api/v1/effects/{id}/network-access`](@/api/rest.md#set_effect_network_access) response.
 
 <div class="schema-anchor" id="EffectPresetOrigin"></div>
 
@@ -2193,6 +2208,7 @@ exactly the payload it saw before.
 | `id` | string | yes |
 | `input_reactive` | boolean | no |
 | `name` | string | yes |
+| `network` | [`EffectNetworkAccess`](@/api/rest-schemas.md#EffectNetworkAccess) or null | no |
 | `presets` | array of [`PresetTemplate`](@/api/rest-schemas.md#PresetTemplate) or null | no |
 | `runnable` | boolean | yes |
 | `source` | [`EffectSourceKind`](@/api/rest-schemas.md#EffectSourceKind) | yes |
@@ -2229,10 +2245,19 @@ Response for `POST /api/v1/effects/install`.
 | `controls` | integer | yes |  |
 | `id` | string | yes |  |
 | `name` | string | yes |  |
+| `network` | [`EffectNetworkAccess`](@/api/rest-schemas.md#EffectNetworkAccess) or null | no |  |
 | `path` | string | yes |  |
 | `presets` | integer | yes |  |
 
 Used by [`POST /api/v1/effects/install`](@/api/rest.md#install_effect) response.
+
+<div class="schema-anchor" id="PrivateInput"></div>
+
+### PrivateInput
+
+Something private an effect reads, which network access would let it send.
+
+One of `keyboard`, `screen`, `audio`, `media`.
 
 <div class="schema-anchor" id="RescanResponse"></div>
 
@@ -2250,6 +2275,25 @@ all-zero response means the effect directories were already current.
 | `updated` | integer | yes |
 
 Used by [`POST /api/v1/effects/rescan`](@/api/rest.md#rescan_effects) response.
+
+<div class="schema-anchor" id="SetEffectNetworkAccessRequest"></div>
+
+### SetEffectNetworkAccessRequest
+
+Body of `PUT /api/v1/effects/{id}/network-access`.
+
+It repeats what the owner was shown. The daemon refuses an answer that
+does not match what the effect asks for now.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allowed` | boolean | yes | Whether the effect may reach the sites it names. |
+| `private_inputs` | array of [`PrivateInput`](@/api/rest-schemas.md#PrivateInput) | no | The private inputs the owner was shown. |
+| `sites` | array of [`SiteName`](@/api/rest-schemas.md#SiteName) | no | The sites the owner was shown. |
+
+Unknown fields are rejected.
+
+Used by [`PUT /api/v1/effects/{id}/network-access`](@/api/rest.md#set_effect_network_access) request.
 
 <div class="schema-anchor" id="TransitionType"></div>
 
@@ -2660,11 +2704,23 @@ every effect regardless of rendering path.
 | `input_reactive` | boolean | no | Indicates whether the effect expects host input payload injection. |
 | `license` | string or null | no | SPDX license identifier (e.g. `"MIT"`, `"Apache-2.0"`). |
 | `name` | string | yes | Human-readable display name. |
+| `network` | [`EffectNetwork`](@/api/rest-schemas.md#EffectNetwork) | no | The sites the effect asks to reach, and whether the owner said yes. |
 | `presets` | array of [`PresetTemplate`](@/api/rest-schemas.md#PresetTemplate) | no | Effect-defined preset snapshots. Authored by the effect developer, read-only at runtime. Shown alongside user-created presets in the UI. |
 | `screen_reactive` | boolean | no | Indicates whether the effect expects screen capture payload injection. |
 | `source` | [`EffectSource`](@/api/rest-schemas.md#EffectSource) | yes | How this effect is rendered. Determines the renderer path. |
 | `tags` | array of string | no | Discovery and taxonomy tags. Free-form, lowercase, hyphenated. |
 | `version` | string | no | Semantic version string (e.g. `"1.2.0"`). |
+
+<div class="schema-anchor" id="EffectNetwork"></div>
+
+### EffectNetwork
+
+The sites an effect asks to reach, and whether the owner allowed them.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allowed` | boolean | no | Whether the owner allowed these sites. The effect registry decides this from the owner's saved answers and overwrites any other value. |
+| `sites` | array of [`SiteName`](@/api/rest-schemas.md#SiteName) | no | Sites the effect names, sorted. Empty for an effect that never asks. |
 
 <div class="schema-anchor" id="EffectSource"></div>
 
@@ -5687,6 +5743,15 @@ and a failure carries its reason.
 | --- | --- | --- |
 | `applied` | boolean | yes |
 | `message` | string or null | no |
+
+<div class="schema-anchor" id="SiteName"></div>
+
+### SiteName
+
+A site an effect may ask to reach: a host name such as `api.weather.gov`,
+or `*.example.com` for every host under a domain.
+
+Type: string.
 
 <div class="schema-anchor" id="SourceDiagnosticsDisplayField"></div>
 

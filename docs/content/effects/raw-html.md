@@ -87,7 +87,7 @@ Hypercolor refuses to install a page that lacks one of these:
 - **A `<title>`**, which becomes the effect's name.
 - **A `<script>`.**
 
-Put everything into the one file, and keep it under 1 MiB. Scripts and images from other sites make the effect depend on a connection.
+Put everything into the one file, and keep it under 1 MiB. Effects have no network access of their own, so scripts and images from other sites do not load. An effect that shows live data can [ask for the sites it needs](#using-the-network).
 
 ## Metadata tags
 
@@ -104,12 +104,32 @@ Put these in the `<head>`. Only the title is required:
 | `<meta input-reactive="true" />` | Lets it read keys, the pointer, touches, and device buttons |
 | `<meta screen-reactive="true" />` | Lets it read the colors on the screen |
 | `<meta data-sources="media,net,lighting" />` | The [extra data](@/effects/display-faces.md#data-you-can-show) a face shows. List only what you use |
+| `<meta network-access="api.weather.gov" />` | Asks to [use a site](#using-the-network). Separate several with commas |
 | `<meta renderer="webgl" />` | Says that the page draws with WebGL (`webgl`) or a 2D canvas (`canvas2d`). Without it, Hypercolor looks at your script |
 | `<meta name="hypercolor-version" content="1" />` | The version of this format. The validator warns when it is missing |
 
 The three `-reactive` tags are never guessed. If an effect ignores your music, look for `audio-reactive` first.
 
 Tags inside HTML comments are ignored.
+
+## Using the network
+
+An effect cannot reach the internet or your home network. If yours shows live data, name the sites it fetches from:
+
+```html
+<meta network-access="api.weather.gov, *.tiles.example.org" />
+```
+
+The app then asks the person running the effect, and shows them the list. Until they allow it, the effect runs without a connection, so draw something sensible when a fetch fails.
+
+- Name hosts, without `https://`, a port, or a path. `*.example.org` means every host under `example.org`, but not `example.org` itself. One effect can name 16.
+- Use `https` and `wss`. Unencrypted connections are refused.
+- The site has to allow requests from any origin (CORS), as with any web page that is opened from a file.
+- Addresses on a home network are always refused, even behind a public name.
+- If the effect also reads keys, the screen, sound, or media, the question says that it could send them. Leave out inputs you do not use.
+- A new version that asks for nothing more keeps its answer. One that names another site, or reads something new, asks again.
+
+When a connection is refused, the [console](@/effects/dev-workflow.md) says which site and what to add.
 
 ## Controls as meta tags
 
@@ -124,7 +144,7 @@ A `<meta property="...">` tag adds a control to the app:
 
 | Attribute | What it does |
 | --- | --- |
-| `property` | The control's key, and the name of the variable your script reads. Required |
+| `property` | The control's key, and the name of the variable your script reads. Required. Not `document`, `location`, `top`, or `window`, which every page already has |
 | `label` | What people see. Without it they see the key |
 | `type` | One of the types below. `number` if you leave it out |
 | `default` | The starting value |
