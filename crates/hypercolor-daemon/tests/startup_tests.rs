@@ -3255,6 +3255,77 @@ async fn named_startup_preserves_inactive_default_scene_across_restart() {
 }
 
 #[tokio::test]
+async fn devices_still_being_found_do_not_stop_startup() {
+    use hypercolor_daemon::domain::portable_setup::{
+        PortableSetupService, RestoreMode, RestoreOptions, SetupIdentity,
+    };
+
+    let data = TestDataDirGuard::new();
+    let mut config = default_config();
+    for driver in config.drivers.values_mut() {
+        driver.enabled = false;
+    }
+    config.discovery.background_enabled = false;
+    config.discovery.mdns_enabled = false;
+    config.effect_engine.watch_effects = false;
+    config.audio.enabled = false;
+    config.capture.enabled = false;
+    config.input.enabled = false;
+    let temp = temp_config_file();
+    let manager = config_manager_for(&config, temp.path());
+    let mut first =
+        DaemonState::initialize(boot_config(&config), Arc::clone(&manager), data.host())
+            .expect("first initialization");
+    first.start().await.expect("first startup");
+    let service =
+        PortableSetupService::new(Arc::new(AppState::from_daemon_state(&first))).expect("service");
+    let identity = SetupIdentity {
+        setup_id: uuid::Uuid::now_v7(),
+        name: "Studio".into(),
+    };
+    let bindings = service
+        .assign_bindings(identity.setup_id, None)
+        .await
+        .expect("associations");
+    let saved = service
+        .export(identity, &bindings)
+        .await
+        .expect("saved lighting");
+    service
+        .restore(
+            &saved.manifest,
+            &bindings,
+            RestoreOptions {
+                operation_id: uuid::Uuid::now_v7(),
+                expected_revision: saved.revision,
+                mode: RestoreMode::Merge,
+                apply_selection: true,
+            },
+        )
+        .await
+        .expect("accepted lighting");
+    drop(service);
+    first.shutdown().await.expect("first shutdown");
+    drop(first);
+
+    let mut restarted = DaemonState::initialize(boot_config(&manager.get()), manager, data.host())
+        .expect("restart initialization");
+    // A driver's scan is under way while startup associates saved lighting
+    // with the devices it knows.
+    restarted
+        .discovery_in_progress
+        .store(true, std::sync::atomic::Ordering::Release);
+    restarted
+        .start()
+        .await
+        .expect("startup carries on while devices are still being found");
+    restarted
+        .discovery_in_progress
+        .store(false, std::sync::atomic::Ordering::Release);
+    restarted.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn fresh_portable_setup_is_identical_after_graceful_restart() {
     use hypercolor_daemon::domain::portable_setup::{PortableSetupService, SetupIdentity};
     use hypercolor_types::portable_setup::SetupBindings;
