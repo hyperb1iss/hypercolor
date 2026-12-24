@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use super::scenes::retry_resolved_scene_target;
 use super::zones::{ZoneMatch, requested_zone, resolve_zone};
 use super::{
-    ToolDefinition, ToolError, find_effect_metadata, output_schema, resolve_effect_selector,
-    serialize_result,
+    ToolDefinition, ToolError, describe_rejections, find_effect_metadata, output_schema,
+    resolve_effect_selector, serialize_result,
 };
 use crate::app_state::AppState;
 use crate::domain::MutationContext;
@@ -500,13 +500,9 @@ fn admitted_controls(
     if rejected.is_empty() {
         return Ok(normalized);
     }
-    let rejected = rejected
-        .iter()
-        .map(|change| format!("{} ({})", change.field_id, change.error))
-        .collect::<Vec<_>>();
     Err(ToolError::InvalidParam {
         param: "controls".into(),
-        reason: format!("rejected values: {}", rejected.join(", ")),
+        reason: format!("rejected values: {}", describe_rejections(&rejected)),
     })
 }
 

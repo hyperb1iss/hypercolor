@@ -1989,6 +1989,23 @@ async fn adjust_controls_resolves_the_zone_and_requires_an_id_for_unnamed_layers
         "no_match"
     );
 
+    let refused = execute_tool_with_state(
+        "adjust_controls",
+        &json!({
+            "zone": zone_name,
+            "layer": layer_id,
+            "values": { "speed": { "kind": "text", "value": "fast" } }
+        }),
+        state.as_ref(),
+    )
+    .await
+    .expect_err("a value the control cannot take is refused")
+    .to_string();
+    assert!(
+        refused.contains("speed (control 'speed': expected numeric value"),
+        "{refused}"
+    );
+
     let adjusted = execute_tool_with_state(
         "adjust_controls",
         &json!({
