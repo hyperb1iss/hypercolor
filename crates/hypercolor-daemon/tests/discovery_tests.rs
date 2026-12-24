@@ -6,6 +6,7 @@ mod rig;
 #[path = "support/discovery_metadata.rs"]
 mod discovery_metadata;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
@@ -2694,27 +2695,16 @@ async fn sync_active_layout_connectivity_only_applies_host_attachment_profiles_f
     );
 }
 
-#[derive(Clone, Default)]
-struct CapturedWarnings(Arc<StdMutex<Vec<u8>>>);
-
-impl CapturedWarnings {
-    fn text(&self) -> String {
-        String::from_utf8(
-            self.0
-                .lock()
-                .expect("captured log lock should not be poisoned")
-                .clone(),
-        )
-        .expect("captured logs should be UTF-8")
-    }
+thread_local! {
+    /// The warnings logged on this thread. Every test runs on its own.
+    static CAPTURED_WARNINGS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-impl std::io::Write for CapturedWarnings {
+struct ThreadWarnings;
+
+impl std::io::Write for ThreadWarnings {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .expect("captured log lock should not be poisoned")
-            .extend_from_slice(buf);
+        CAPTURED_WARNINGS.with_borrow_mut(|captured| captured.extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -2723,12 +2713,30 @@ impl std::io::Write for CapturedWarnings {
     }
 }
 
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedWarnings {
-    type Writer = Self;
+/// Start collecting the warnings this test logs.
+///
+/// One subscriber serves the whole process. With a subscriber set for this
+/// thread alone, another test that reaches a log line first finds nobody
+/// listening on its own thread, and tracing caches that answer for every
+/// thread.
+fn capture_warnings() {
+    static SUBSCRIBER: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBER.call_once(|| {
+        tracing_subscriber::fmt()
+            .with_writer(|| ThreadWarnings)
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .init();
+        // Lines reached while the subscriber was being installed.
+        tracing::callsite::rebuild_interest_cache();
+    });
+    CAPTURED_WARNINGS.with_borrow_mut(Vec::clear);
+}
 
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
+fn captured_warnings() -> String {
+    CAPTURED_WARNINGS
+        .with_borrow(|captured| String::from_utf8(captured.clone()))
+        .expect("captured logs should be UTF-8")
 }
 
 /// Connect a device whose backend always refuses, with `running` as the
@@ -2787,17 +2795,9 @@ async fn failed_connect(
             ));
     }
 
-    let logs = CapturedWarnings::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(logs.clone())
-        .with_max_level(tracing::Level::WARN)
-        .with_ansi(false)
-        .finish();
-    {
-        let _guard = tracing::subscriber::set_default(subscriber);
-        sync_active_layout_connectivity(&runtime, None).await;
-    }
-    (logs.text(), runtime.software_conflicts.clone())
+    capture_warnings();
+    sync_active_layout_connectivity(&runtime, None).await;
+    (captured_warnings(), runtime.software_conflicts.clone())
 }
 
 async fn failed_connect_warnings(running: &[&str]) -> String {
