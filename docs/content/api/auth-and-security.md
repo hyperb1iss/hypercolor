@@ -501,8 +501,10 @@ mount undeclared routes beneath the docs paths, which the exemption covers
 whole.
 
 The MCP server (mounted at `/mcp` when `mcp.enabled` is true) lives outside
-`/api/v1` but behind the same security layer: it passes the network policy,
-and a remote client of a keyed daemon needs a key. MCP is **off by default**;
+`/api/v1` but behind the same security layer, with one rule of its own: a
+remote client always needs the control key, even when the daemon has no key set
+or `network.access_mode` is `lan_trusted`. Only a loopback client that nothing
+relayed goes without. MCP is **off by default**;
 enable it before using any agent integration. See [MCP setup](@/api/mcp.md) for the transport and
 client configuration.
 

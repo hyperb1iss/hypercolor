@@ -352,7 +352,7 @@ access_mode = "lan_protected"
 `lan_protected` and `lan_trusted` listen on every network interface. To listen on one only, put its address in `daemon.listen_address`. `custom` ignores `client_scope` and listens on `daemon.listen_address`, so change that too, or set `remote_access = true`. In `local_only` mode, `remote_access = true` also opens every interface, so leave it off unless you mean to.
 
 {% <callout type="warning"> %}
-With `lan_trusted` and no API key, anyone on your network can control your lights and change every setting that isn't [protected](#protected-settings).
+With `lan_trusted` and no API key, anyone on your network can control your lights and change every setting that isn't [protected](#protected-settings). [AI assistants](@/agents/mcp-setup.md#agent-on-another-computer) are the exception: they need the key from another machine in every mode.
 {% </callout> %}
 
 If a browser on another machine is refused with "not a name this daemon answers to", add the name you typed to `allowed_hosts`. [Auth and security](@/api/auth-and-security.md) covers the rules in full, including reverse proxies.

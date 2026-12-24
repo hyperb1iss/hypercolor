@@ -42,8 +42,11 @@ enabled = true
 ## Access
 
 - **From the same computer** no key is needed.
-- **From elsewhere, by address,** the server refuses. It accepts only `localhost`, `127.0.0.1`, and `::1` in the `Host` header and answers anything else with `403` and `Forbidden: Host header is not allowed`. The `network.allowed_hosts` setting does not change this. Use an [SSH tunnel](@/agents/mcp-setup.md#agent-on-another-computer), or a reverse proxy that sends `Host: localhost:9420`.
-- **Requests a proxy relays for another computer** need the control key as `Authorization: Bearer <key>`. A read-only key is refused, because every MCP message is a `POST`. The key is not accepted as a `?token=` parameter here.
+- **From anywhere else** the control key is needed, as `Authorization: Bearer <key>`. The rule holds in every `network.access_mode`, `lan_trusted` included, and for requests a proxy on the same computer relays. Without the key the answer is `401`.
+- **A read-only key** is refused with `403`, because every MCP message is a `POST`.
+- **The key is not accepted** as a `?token=` parameter here.
+
+The daemon must also [accept connections from the network](@/guide/configuration.md#network). [MCP setup](@/agents/mcp-setup.md#agent-on-another-computer) has the steps, and an SSH tunnel for when you would rather not open it.
 
 [Authentication and security](@/api/auth-and-security.md) covers keys, network access, and rate limits, which apply to MCP as they do to REST.
 

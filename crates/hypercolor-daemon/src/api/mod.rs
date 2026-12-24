@@ -269,7 +269,11 @@ pub fn build_router(state: Arc<AppState>, ui_dir: Option<&Path>) -> Router {
     let mut router = root.nest("/api/v1", api);
 
     if mcp_config.enabled {
-        router = router.merge(crate::mcp::build_router(Arc::clone(&state), &mcp_config));
+        router = router.merge(
+            crate::mcp::build_router(Arc::clone(&state), &mcp_config).layer(
+                axum::middleware::from_fn(security::require_local_or_control_key),
+            ),
+        );
     }
 
     router = router.merge(openapi::swagger(document));
