@@ -154,6 +154,9 @@ pub fn install(env_filter: EnvFilter) {
     tracing_subscriber::fmt()
         .with_env_filter(env_filter)
         .with_ansi(ansi)
+        // A failed write would be reported with `eprintln!`, which panics when
+        // stderr is closed as well. Losing the log must not stop the lights.
+        .log_internal_errors(false)
         .event_format(SilkFormat::new(ansi))
         .init();
 }
