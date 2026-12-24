@@ -84,11 +84,16 @@ for bin in hypercolor-daemon hypercolor hyper hypercolor-app hypercolor-tui hype
   fi
 done
 
-# ── Remove Data ──────────────────────────────────────────────
-if [[ -d "${DATA_DIR}" ]]; then
-  info "Removing ${DATA_DIR}"
-  rm -rf "${DATA_DIR}"
-fi
+# ── Remove Installed Files ───────────────────────────────────
+# Scenes, layouts, effects you added and saved logins live in this folder
+# too, so only the two directories install.sh writes go. --purge takes the rest.
+for dir in "${DATA_DIR}/ui" "${DATA_DIR}/effects/bundled"; do
+  if [[ -d "${dir}" ]]; then
+    info "Removing ${dir}"
+    rm -rf "${dir}"
+  fi
+done
+rmdir "${DATA_DIR}/effects" "${DATA_DIR}" 2>/dev/null || true
 
 # ── Remove Desktop Integration ───────────────────────────────
 rm -f "${APP_DIR}/hypercolor.desktop"
@@ -132,8 +137,12 @@ if [[ "${REMOVE_SYSTEM}" -eq 1 ]]; then
   fi
 fi
 
-# ── Purge Config & Cache ────────────────────────────────────
+# ── Purge Config, Data & Cache ──────────────────────────────
 if [[ "${PURGE}" -eq 1 ]]; then
+  if [[ -d "${DATA_DIR}" ]]; then
+    info "Removing data directory ${DATA_DIR}"
+    rm -rf "${DATA_DIR}"
+  fi
   if [[ -d "${CONFIG_DIR}" ]]; then
     info "Removing config directory ${CONFIG_DIR}"
     rm -rf "${CONFIG_DIR}"
@@ -145,3 +154,6 @@ if [[ "${PURGE}" -eq 1 ]]; then
 fi
 
 ok "Hypercolor has been uninstalled"
+if [[ -d "${DATA_DIR}" ]]; then
+  info "Your scenes, layouts and effects are still in ${DATA_DIR}"
+fi

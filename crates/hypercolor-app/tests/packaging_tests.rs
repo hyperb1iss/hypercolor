@@ -519,7 +519,16 @@ fn packaged_user_units_create_every_writable_directory_before_their_sandbox() {
             .filter_map(|line| line.strip_prefix("ReadWritePaths="))
             .flat_map(str::split_ascii_whitespace)
             .collect();
-        assert!(!writable.is_empty(), "{name} grants writable paths");
+        // The cache is as required as the rest: an HTML effect loads from a
+        // page the daemon writes there, so without it no effect draws.
+        for root in [
+            "%h/.config/hypercolor",
+            "%h/.local/share/hypercolor",
+            "%h/.local/state/hypercolor",
+            "%h/.cache/hypercolor",
+        ] {
+            assert!(writable.contains(&root), "{name} cannot write {root}");
+        }
         let prepared: Vec<&str> = unit
             .lines()
             .find_map(|line| line.strip_prefix("ExecStartPre=+mkdir -p -m 0700 "))
