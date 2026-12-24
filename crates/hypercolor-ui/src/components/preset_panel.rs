@@ -82,8 +82,9 @@ pub fn PresetToolbar(
                 Vec::new()
             };
 
-            if fetch_generation.get_value() == request_generation
-                && effect_id.get_untracked() == fetch_eid
+            // The page may be gone by the time the answer arrives.
+            if fetch_generation.try_get_value() == Some(request_generation)
+                && effect_id.try_get_untracked() == Some(fetch_eid)
             {
                 set_presets.set(next_presets);
             }
@@ -142,8 +143,8 @@ pub fn PresetToolbar(
         fetch_generation.set_value(request_generation);
         leptos::task::spawn_local(async move {
             if let Ok(next_presets) = api::fetch_effect_presets(&request_effect_id).await
-                && fetch_generation.get_value() == request_generation
-                && effect_id.get_untracked().as_deref() == Some(request_effect_id.as_str())
+                && fetch_generation.try_get_value() == Some(request_generation)
+                && effect_id.try_get_untracked() == Some(Some(request_effect_id))
             {
                 set_presets.set(next_presets);
             }
