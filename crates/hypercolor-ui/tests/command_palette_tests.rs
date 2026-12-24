@@ -26,6 +26,7 @@ fn effect(name: &str, tag: &str) -> IndexedEffect {
         audio_reactive: false,
         input_reactive: false,
         capabilities: EffectCapabilitySet::default(),
+        network: None,
         cover_image_url: None,
         controls: None,
         presets: None,

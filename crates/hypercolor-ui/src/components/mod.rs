@@ -31,6 +31,7 @@ pub mod media_preview;
 pub mod mobile_nav;
 pub mod modal;
 pub mod mounting_select;
+pub mod network_access_banner;
 pub mod now_playing;
 pub mod page_header;
 pub mod page_search_bar;

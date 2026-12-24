@@ -19,8 +19,9 @@ use crate::control_surface_api::path_segment;
 // ── Types ───────────────────────────────────────────────────────────────────
 
 pub use hypercolor_types::api::effects::{
-    EffectCapabilitySet, EffectDetailResponse, EffectListResponse, EffectPresetListResponse,
-    EffectPresetOrigin, EffectPresetSummary, EffectSummary, InstalledEffectResponse,
+    EffectCapabilitySet, EffectDetailResponse, EffectListResponse, EffectNetworkAccess,
+    EffectPresetListResponse, EffectPresetOrigin, EffectPresetSummary, EffectSummary,
+    InstalledEffectResponse, SetEffectNetworkAccessRequest,
 };
 pub use hypercolor_types::api::scene::ApplyEffectRequest;
 
@@ -383,6 +384,15 @@ pub fn effect_target_from_zone(
         zone_id: zone.id.to_string(),
         layer_id: layer.id.to_string(),
     })
+}
+
+/// Save the owner's answer to an effect that asks for network access.
+pub async fn set_effect_network_access(
+    id: &str,
+    answer: &SetEffectNetworkAccessRequest,
+) -> ApiResult<EffectNetworkAccess> {
+    let url = format!("/api/v1/effects/{}/network-access", path_segment(id));
+    client::put_json(&url, answer).await
 }
 
 pub async fn upload_effect(file: File) -> ApiResult<InstalledEffectResponse> {

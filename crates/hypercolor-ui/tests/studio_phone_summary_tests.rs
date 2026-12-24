@@ -43,6 +43,7 @@ fn effect(id: &str, name: &str, category: EffectCategory, runnable: bool) -> Ind
         audio_reactive: false,
         input_reactive: false,
         capabilities: EffectCapabilitySet::default(),
+        network: None,
         cover_image_url: None,
         controls: None,
         presets: None,
