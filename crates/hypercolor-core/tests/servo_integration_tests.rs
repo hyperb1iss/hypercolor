@@ -95,6 +95,14 @@ const LIT_CHANNEL_THRESHOLD: u8 = 24;
 const LIT_COVERAGE: f32 = 0.01;
 /// Ticks sampled after a switch to prove the old page never comes back.
 const SETTLE_TICKS: usize = 12;
+/// Parks, and page loads, whose first frame each page must show.
+const SHOW_ROUNDS: usize = 10;
+/// Boxes on the pages those rounds show. Servo rebuilds its scene to show a
+/// page, and this many make that slower than the worker's own next step, so
+/// a worker that does not wait for the scene paints an empty one every time.
+const SCENE_BOXES: usize = 4_000;
+/// How long a page stays parked, so Servo finishes hiding it first.
+const PARKED_FOR: Duration = Duration::from_millis(50);
 
 const REQUIRE_CATALOG_ENV: &str = "HYPERCOLOR_REQUIRE_GENERATED_EFFECTS";
 const EFFECTS_DIR_ENV: &str = "HYPERCOLOR_EFFECTS_DIR";
@@ -164,6 +172,21 @@ const CASES: &[Case] = &[
     Case {
         name: "servo_switches_effects_on_the_shared_worker",
         run: switches_effects_on_the_shared_worker,
+        ignored: None,
+    },
+    Case {
+        name: "servo_shows_the_page_in_the_first_frame_after_a_park",
+        run: shows_the_page_in_the_first_frame_after_a_park,
+        ignored: None,
+    },
+    Case {
+        name: "servo_shows_the_page_in_the_first_frame_after_a_load",
+        run: shows_the_page_in_the_first_frame_after_a_load,
+        ignored: None,
+    },
+    Case {
+        name: "servo_presents_a_transparent_page",
+        run: presents_a_transparent_page,
         ignored: None,
     },
     Case {
@@ -603,6 +626,27 @@ impl ServoRun {
         }
     }
 
+    /// Tick until the worker presents a frame it has not presented yet.
+    fn next_presented_frame(&mut self) -> Canvas {
+        loop {
+            let tick = self.tick();
+            if tick.fresh {
+                return tick.frame;
+            }
+            self.check_deadline("Servo presented no new frame");
+        }
+    }
+
+    /// Park the page, then return the first frame requested after the park.
+    fn park_and_resume(&mut self) -> Canvas {
+        self.renderer.park();
+        thread::sleep(PARKED_FOR);
+        // Every tick requests the next frame, so the one this tick collects
+        // was requested before the park.
+        self.tick();
+        self.next_presented_frame()
+    }
+
     /// Fail if the page logged a console error since it started.
     fn assert_no_console_errors(&self) {
         let errors = EffectConsoleJournal::global().read(self.console_cursor, 16, |entry| {
@@ -942,6 +986,103 @@ fn switches_effects_on_the_shared_worker() -> Outcome {
         );
     }
     second.finish();
+    Outcome::Passed
+}
+
+/// A red page whose scene takes a while to build. An `animated` page keeps
+/// redrawing its canvas from its own animation loop, the way most effects do.
+fn slow_scene_page(dir: &TempDir, name: &str, animated: bool) -> EffectMetadata {
+    let next_frame = if animated {
+        "requestAnimationFrame(draw);"
+    } else {
+        ""
+    };
+    write_page(
+        dir,
+        name,
+        &format!(
+            "const ctx = canvas.getContext('2d');
+(function draw() {{
+  ctx.fillStyle = 'rgb(255,0,0)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  {next_frame}
+}})();
+for (let i = 0; i < {SCENE_BOXES}; i += 1) {{
+  const box = document.createElement('div');
+  box.style.cssText = `position:absolute;width:4px;height:4px;border-radius:2px;background:rgb(255,0,0);left:${{(i * 7) % canvas.width}}px;top:${{(i * 3) % canvas.height}}px`;
+  document.body.append(box);
+}}"
+        ),
+    )
+}
+
+/// Count the first frames of `SHOW_ROUNDS` rounds that did not show red.
+/// `first_frame` returns the next frame the worker presents in each round.
+fn assert_first_frames_are_red(what: &str, mut first_frame: impl FnMut() -> Canvas) {
+    let blank: Vec<String> = (0..SHOW_ROUNDS)
+        .map(|round| (round, first_frame()))
+        .filter(|(_, frame)| !is_solid(frame, RED))
+        .map(|(round, frame)| format!("round {round}: {}", describe_frame(&frame)))
+        .collect();
+    assert!(
+        blank.is_empty(),
+        "{what}: {} of {SHOW_ROUNDS} first frames did not show the page:\n  {}",
+        blank.len(),
+        blank.join("\n  ")
+    );
+}
+
+/// The render loop parks its effects while nothing consumes frames, which
+/// hides their pages. The first frame presented after that must show the
+/// page again, because a capture or a returning device takes it as is.
+fn shows_the_page_in_the_first_frame_after_a_park() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    for metadata in [
+        slow_scene_page(&dir, "parked-static", false),
+        slow_scene_page(&dir, "parked-animated", true),
+    ] {
+        let mut run = ServoRun::start(&metadata);
+        run.render_until("a solid red canvas", |tick| is_solid(&tick.frame, RED));
+        assert_first_frames_are_red(&metadata.name, || run.park_and_resume());
+        run.finish();
+    }
+    Outcome::Passed
+}
+
+/// A page loads hidden, and its first presented frame is the one that ends
+/// warming and replaces the outgoing effect, so it must show the page.
+fn shows_the_page_in_the_first_frame_after_a_load() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    let metadata = slow_scene_page(&dir, "loaded-animated", true);
+    let mut frame_state = Some(TestFrameState::new(CANVAS_WIDTH, CANVAS_HEIGHT));
+    assert_first_frames_are_red(&metadata.name, || {
+        let state = frame_state.take().expect("each round returns the clock");
+        let mut run = ServoRun::start_with_state(&metadata, state);
+        let frame = run.next_presented_frame();
+        frame_state = Some(run.finish());
+        frame
+    });
+    Outcome::Passed
+}
+
+/// A page that has drawn nothing looks the same as one missing from the
+/// scene, so waiting for it must end and hand over the blank frame, both
+/// when it loads and after a park.
+fn presents_a_transparent_page() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    let path = dir.path().join("transparent.html");
+    fs::write(&path, "<!doctype html><body style=\"margin:0\"></body>")
+        .expect("transparent page should be written");
+    let mut run = ServoRun::start(&page_metadata(path));
+    for frame in [run.next_presented_frame(), run.park_and_resume()] {
+        assert!(
+            frame.pixels().all(|pixel| pixel == [0; 4]),
+            "a transparent page should stay blank; frame: {}{}",
+            describe_frame(&frame),
+            run.diagnostics()
+        );
+    }
+    run.finish();
     Outcome::Passed
 }
 
