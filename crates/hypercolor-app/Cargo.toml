@@ -61,9 +61,9 @@ hypercolor-install = { workspace = true }
 # out is the type these bindings name.
 webview2-com = "0.39.1"
 win32job = "2.0.3"
-windows-core = "0.62.2"
-windows-registry = "0.100.0"
-windows-sys = { version = "0.61.2", features = [
+windows-core = "0.101.0"
+windows-registry = "0.101.0"
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
