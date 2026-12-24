@@ -41,6 +41,8 @@ expected.
 ### What the server does not tell you
 
 - Input is strict. An unknown argument is an error, not a warning.
+- Go by the tool list you were given. A server that reaches Hypercolor from elsewhere can leave out
+  tools named here, and the `hypercolor://` resources.
 - Nothing is pushed. Resources are read on demand, so read again after a change.
 - `transition` on `set_effect` accepts only `{"type":"cut"}`. For a fade, put on a scene with
   `transition_ms`.
