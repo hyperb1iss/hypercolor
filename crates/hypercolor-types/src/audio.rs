@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{AudioConfig, DEFAULT_BEAT_SENSITIVITY};
+use crate::config::{AudioConfig, DEFAULT_AUDIO_SMOOTHING, DEFAULT_BEAT_SENSITIVITY};
 
 // ─── Constants ────────────────────────────────────────────────────────
 
@@ -190,7 +190,8 @@ pub struct AudioPipelineConfig {
     /// Primary FFT window size (256, 512, 1024, 2048, or 4096).
     pub fft_size: usize,
 
-    /// Asymmetric EMA smoothing factor for falling edges (0.0–1.0).
+    /// How slowly levels fall after a peak, from 0.0 (quickest) to 1.0
+    /// (slowest). It does not change how fast they rise.
     pub smoothing: f32,
 
     /// Input gain multiplier (0.1–5.0, 1.0 = unity).
@@ -248,7 +249,7 @@ impl Default for AudioPipelineConfig {
         Self {
             source: AudioSourceType::default(),
             fft_size: DEFAULT_FFT_SIZE,
-            smoothing: 0.15,
+            smoothing: DEFAULT_AUDIO_SMOOTHING,
             gain: 1.0,
             noise_floor: -60.0,
             beat_sensitivity: DEFAULT_BEAT_SENSITIVITY,

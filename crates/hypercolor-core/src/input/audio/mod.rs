@@ -42,6 +42,7 @@ use crate::input::traits::{
 };
 use crate::input::{SourceIssue, SourceKind, SourceStatusHandle, SourceStatusReporter};
 use hypercolor_types::audio::{AudioData, AudioPipelineConfig, AudioSourceType};
+use hypercolor_types::config::DEFAULT_AUDIO_SMOOTHING;
 use hypercolor_types::event::TimedInputEvent;
 use hypercolor_worker_retention::{retain_worker, spawn_worker};
 
@@ -149,6 +150,17 @@ pub struct AudioAnalyzer {
     time_buf: Vec<f32>,
 }
 
+/// Least the smoothing setting may leave of a level's fall. At zero, a level
+/// would stay at its peak for as long as any sound clears the noise gate.
+const MIN_FALL: f32 = 0.02;
+
+/// How fast a level falls per window at `smoothing`, where `rate` is its fall
+/// at the default setting.
+fn fall_rate(rate: f32, smoothing: f32) -> f32 {
+    let scale = (1.0 - smoothing).max(MIN_FALL) / (1.0 - DEFAULT_AUDIO_SMOOTHING);
+    (rate * scale).min(1.0)
+}
+
 impl AudioAnalyzer {
     /// Create a new analyzer from the given audio config.
     #[must_use]
@@ -162,6 +174,7 @@ impl AudioAnalyzer {
         let fft_size = config.fft_size;
         let harmony = Harmony::new(sample_rate_hz);
         let ring_capacity = (fft_size * 4).max(harmony.window_size());
+        let fall = |rate: f32| fall_rate(rate, config.smoothing);
 
         Self {
             config: config.clone(),
@@ -171,12 +184,12 @@ impl AudioAnalyzer {
             mel: MelFilterbank::new(fft_size, sample_rate_hz, MEL_BANDS),
             beat: BeatDetector::new(config.beat_sensitivity),
 
-            spectrum_smoother: ArraySmoother::new(SPECTRUM_BINS, 0.6, 0.15),
-            mel_smoother: ArraySmoother::new(MEL_BANDS, 0.6, 0.15),
-            chroma_smoother: ArraySmoother::new(CHROMA_BINS, 0.2, 0.05),
-            rms_smoother: Smoother::new(0.4, 0.10),
-            centroid_smoother: Smoother::new(0.3, 0.08),
-            flux_smoother: Smoother::new(0.8, 0.3),
+            spectrum_smoother: ArraySmoother::new(SPECTRUM_BINS, 0.6, fall(0.15)),
+            mel_smoother: ArraySmoother::new(MEL_BANDS, 0.6, fall(0.15)),
+            chroma_smoother: ArraySmoother::new(CHROMA_BINS, 0.2, fall(0.05)),
+            rms_smoother: Smoother::new(0.4, fall(0.10)),
+            centroid_smoother: Smoother::new(0.3, fall(0.08)),
+            flux_smoother: Smoother::new(0.8, fall(0.3)),
 
             sample_index: 0,
             until_window: fft_size,

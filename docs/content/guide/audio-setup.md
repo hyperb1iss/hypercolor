@@ -96,7 +96,7 @@ beat_sensitivity = 1.2
 | `enabled` | `true` | Turns audio capture on or off. |
 | `device` | `"default"` | What to listen to: `"default"`, `"microphone"`, `"none"`, or a device ID from `hypercolor audio devices`. |
 | `fft_size` | `1024` | How many samples each analysis looks at: 256, 512, 1024, 2048, or 4096. Larger values separate low notes better and react a little later. |
-| `smoothing` | `0.8` | How slowly levels fall after a peak, from 0.0 (instantly) to 1.0 (never). |
+| `smoothing` | `0.8` | How slowly levels fall after a peak, from 0.0 (quickest) to 1.0 (slowest). |
 | `noise_gate` | `0.02` | Anything quieter than this counts as silence. |
 | `beat_sensitivity` | `1.2` | How strong a hit must be to count as a beat. Higher means fewer, stronger beats. |
 

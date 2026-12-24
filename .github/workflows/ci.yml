@@ -50,7 +50,7 @@ env:
   RUST_TOOLCHAIN: "1.99.1"
   XCODE_VERSION: "26.5"
   MACOSX_DEPLOYMENT_TARGET: "15.2"
-  APT_STEP_TIMEOUT: 35m
+  APT_STEP_TIMEOUT: 4m
   APT_HTTP_TIMEOUT: "20"
   APT_RETRIES: "5"
   # System deps shared across Linux jobs
