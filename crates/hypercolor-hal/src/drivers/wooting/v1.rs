@@ -1,10 +1,6 @@
 //! v1 colour buffers: per-chip PWM layout behind the Atmel-VID firmware
 //! (Spec 90 §4).
 
-use std::sync::LazyLock;
-
-use hypercolor_color::srgb_to_linear;
-
 use super::types::{MATRIX_COLS, MATRIX_ROWS, V1_PART_PAYLOAD_LEN};
 
 /// Marks a matrix cell with no LED behind it.
@@ -85,26 +81,10 @@ pub const fn part_address(part: usize) -> (u8, u8) {
     (chip, register)
 }
 
-static PWM_LEVELS: LazyLock<[u8; 256]> = LazyLock::new(|| {
-    let mut table = [0_u8; 256];
-    for (level, entry) in table.iter_mut().enumerate() {
-        let linear = srgb_to_linear(level as f32 / 255.0);
-        *entry = (linear * 255.0).round().clamp(0.0, 255.0) as u8;
-    }
-    table
-});
-
-/// PWM duty for an sRGB channel byte.
-///
-/// v1 firmware writes PWM duty straight to the LED drivers, so the encoder
-/// decodes the sRGB transfer curve first; v2 and newer firmware take
-/// colour values and correct on the board.
-#[must_use]
-pub fn pwm_level(srgb: u8) -> u8 {
-    PWM_LEVELS[usize::from(srgb)]
-}
-
 /// Build the PWM payloads for one frame.
+///
+/// Channel bytes are PWM duty, which the v1 firmware writes straight to the
+/// LED drivers.
 ///
 /// `colors` is row-major `rows` by `cols`, landing on the key matrix from
 /// row `first_row` down. LEDs above `led_index_max` are skipped, and the
@@ -141,7 +121,7 @@ fn write_led(parts: &mut [[u8; V1_PART_PAYLOAD_LEN]; MAX_PARTS], led: u8, [r, g,
         return;
     };
     let red = red_register(led % LEDS_PER_PART);
-    part[red] = pwm_level(r);
-    part[red + GREEN_OFFSET] = pwm_level(g);
-    part[red + BLUE_OFFSET] = pwm_level(b);
+    part[red] = r;
+    part[red + GREEN_OFFSET] = g;
+    part[red + BLUE_OFFSET] = b;
 }

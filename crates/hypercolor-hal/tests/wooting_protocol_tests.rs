@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use hypercolor_hal::drivers::wooting::packet::{crc16_xmodem, rgb565};
-use hypercolor_hal::drivers::wooting::v1::{pwm_level, red_register};
+use hypercolor_hal::drivers::wooting::v1::red_register;
 use hypercolor_hal::drivers::wooting::{WootingInterface, WootingModel, WootingProtocol};
 use hypercolor_hal::protocol::{Protocol, ProtocolCommand, TransferType};
-use hypercolor_types::device::DeviceTopologyHint;
+use hypercolor_types::device::{DeviceColorSpace, DeviceTopologyHint};
 
 const V2_LARGE: WootingInterface = WootingInterface::V2 {
     small_packets: false,
@@ -224,19 +224,18 @@ fn v1_pwm_registers_follow_the_two_bank_layout() {
 }
 
 #[test]
-fn v1_pwm_levels_decode_the_srgb_curve() {
-    for (srgb, pwm) in [
-        (0, 0),
-        (1, 0),
-        (10, 1),
-        (64, 13),
-        (128, 55),
-        (192, 134),
-        (254, 253),
-        (255, 255),
-    ] {
-        assert_eq!(pwm_level(srgb), pwm, "sRGB {srgb}");
-    }
+fn v1_frames_carry_channel_bytes_as_pwm_duty() {
+    let two = protocol(WootingModel::Two, WootingInterface::V1);
+    let mut colors = black(&two);
+    colors[0] = [64, 128, 192];
+    let commands = two.encode_frame(&colors);
+
+    let written: Vec<u8> = commands
+        .iter()
+        .flat_map(|command| command.data[6..102].iter().copied())
+        .filter(|&duty| duty != 0)
+        .collect();
+    assert_eq!(written, [64, 128, 192]);
 }
 
 #[test]
@@ -401,6 +400,30 @@ fn encode_frame_into_reuses_the_command_buffer() {
         1,
         "a shorter frame truncates the reused buffer"
     );
+}
+
+#[test]
+fn only_generations_that_correct_colour_on_the_board_take_srgb() {
+    for (model, interface, color_space) in [
+        (
+            WootingModel::Two,
+            WootingInterface::V1,
+            DeviceColorSpace::Rgb,
+        ),
+        (WootingModel::Two, V2_LARGE, DeviceColorSpace::Srgb),
+        (WootingModel::Two, V2_SMALL, DeviceColorSpace::Srgb),
+        (
+            WootingModel::TwoHeArm,
+            WootingInterface::V3,
+            DeviceColorSpace::Srgb,
+        ),
+    ] {
+        assert_eq!(
+            protocol(model, interface).capabilities().color_space,
+            color_space,
+            "{interface:?}"
+        );
+    }
 }
 
 #[test]

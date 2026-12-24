@@ -29,8 +29,9 @@ What follows for an author:
 - **Canvas midtones become small numbers.** At full brightness, a device that takes
   linear bytes gets gray 192 as 135, 128 as 57, 64 as 14, 32 as 4, and 6 or less
   as 0. Dimming happens before rounding, so a low master brightness swallows more of
-  the bottom. Devices declared `DeviceColorSpace::Srgb` (Nanoleaf, ROLI Blocks) get
-  the value encoded back to sRGB, so dark grays reach them as small numbers, not 0.
+  the bottom. Devices declared `DeviceColorSpace::Srgb` (Nanoleaf, LIFX, newer Wooting,
+  ROLI Blocks) get the value encoded back to sRGB, so dark grays reach them as small
+  numbers, not 0.
 - **A capture or preview is taken before this stage.** It shows shape and hue. It
   overstates how visible dark detail is.
 - **Shader math is up to you.** A fragment shader's output is read as sRGB. If you
