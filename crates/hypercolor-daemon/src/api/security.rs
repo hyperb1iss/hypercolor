@@ -49,6 +49,10 @@ const PAIRING_LIMIT_PER_MIN: u32 = 6;
 
 const X_FORWARDED_HOST: &str = "x-forwarded-host";
 
+const MCP_NEEDS_A_KEY: &str = "MCP needs the control key from another computer, even where the \
+                               rest of the API is open to the network. Set HYPERCOLOR_API_KEY \
+                               and send it as Authorization: Bearer <key>.";
+
 /// The longest `Host` value a refusal repeats back.
 const MAX_REFUSED_HOST_CHARS: usize = 260;
 
@@ -1496,6 +1500,29 @@ pub async fn enforce_security(
     rate_limited(&state, request, next, operation).await
 }
 
+/// Keep the MCP server to this computer and holders of a control key.
+///
+/// An agent gets every tool the server has, and connecting one is a choice
+/// its owner makes. Opening the rest of the API to a trusted network does
+/// not make that choice for every device on it, so a network caller needs
+/// a key here whatever `network.access_mode` says.
+///
+/// Runs inside [`enforce_security`], which classifies the caller. A request
+/// it did not classify is refused.
+pub(crate) async fn require_local_or_control_key(request: Request<Body>, next: Next) -> Response {
+    let Some(caller) = request.extensions().get::<RequestAuthContext>().copied() else {
+        return DomainError::unauthorized(MCP_NEEDS_A_KEY).into_response();
+    };
+    if caller.is_loopback() || (caller.presented_credential() && caller.can_control()) {
+        return next.run(request).await;
+    }
+    if caller.presented_credential() {
+        return DomainError::forbidden("MCP needs the control key; this key is read-only")
+            .into_response();
+    }
+    DomainError::unauthorized(MCP_NEEDS_A_KEY).into_response()
+}
+
 /// Spend one unit of `operation`'s budget for this client, then serve.
 async fn rate_limited(
     state: &SecurityState,
@@ -1917,8 +1944,11 @@ fn masked_v6(address: Ipv6Addr, prefix: u8) -> u128 {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
 
     use crate::api::extract::ApiRequestExtension;
+    use crate::api::host_names::HostAllowlist;
+    use crate::app_state::AppStateBuilder;
     use axum::extract::ConnectInfo;
     use axum::http::header::AUTHORIZATION;
     use axum::routing::{get, post};
@@ -1927,7 +1957,10 @@ mod tests {
     use serde_json::Value;
     use tower::ServiceExt;
 
-    use hypercolor_types::config::{NetworkAccessMode, NetworkClientScope, NetworkConfig};
+    use hypercolor_core::config::ConfigManager;
+    use hypercolor_types::config::{
+        HypercolorConfig, NetworkAccessMode, NetworkClientScope, NetworkConfig,
+    };
     use hypercolor_types::service::ProtectedControlCredential;
 
     use super::{
@@ -3430,6 +3463,177 @@ mod tests {
 
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
     const LAN_CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20));
+
+    /// The whole daemon router with its MCP server on, behind `security`.
+    fn mcp_router(security: SecurityState) -> (Router, tempfile::TempDir) {
+        let tempdir = tempfile::tempdir().expect("create tempdir");
+        let manager = Arc::new(
+            ConfigManager::new(tempdir.path().join("config.toml")).expect("create config manager"),
+        );
+        let mut config = HypercolorConfig::default();
+        config.mcp.enabled = true;
+        manager.update(config);
+        let mut state = AppStateBuilder::new(tempdir.path().join("data"))
+            .with_config_manager(manager)
+            .build();
+        state.security_state =
+            security.with_host_allowlist(HostAllowlist::new(["lighting-pc.local".to_owned()]));
+        (crate::api::build_router(Arc::new(state), None), tempdir)
+    }
+
+    async fn mcp_status(
+        app: &Router,
+        method: Method,
+        peer: IpAddr,
+        host: &str,
+        headers: &[(&str, &str)],
+    ) -> StatusCode {
+        let mut request = Request::builder()
+            .method(method)
+            .uri("/mcp")
+            .header(http::header::HOST, host)
+            .header(http::header::ACCEPT, "application/json, text/event-stream")
+            .header(http::header::CONTENT_TYPE, "application/json");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let connect = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#;
+        app.clone()
+            .oneshot(with_connect_info(
+                request
+                    .body(Body::from(connect))
+                    .expect("failed to build request"),
+                peer,
+                40_000,
+            ))
+            .await
+            .expect("request failed")
+            .status()
+    }
+
+    #[tokio::test]
+    async fn mcp_serves_this_computer_and_network_callers_with_the_control_key() {
+        let (app, _tempdir) =
+            mcp_router(SecurityState::with_keys(Some(CONTROL_KEY), Some(READ_KEY)));
+        let control = format!("Bearer {CONTROL_KEY}");
+        let read = format!("Bearer {READ_KEY}");
+        let relayed = ("x-forwarded-for", "192.168.1.20");
+
+        for (caller, peer, host, headers, expected) in [
+            ("this computer", LOOPBACK, "localhost:9420", vec![], 200),
+            ("an SSH tunnel", LOOPBACK, "localhost:19420", vec![], 200),
+            (
+                "the network with the key, by address",
+                LAN_CLIENT,
+                "192.168.1.50:9420",
+                vec![("authorization", control.as_str())],
+                200,
+            ),
+            (
+                "the network with the key, by name",
+                LAN_CLIENT,
+                "lighting-pc.local:9420",
+                vec![("authorization", control.as_str())],
+                200,
+            ),
+            (
+                "a proxied client with the key",
+                LOOPBACK,
+                "lights.example",
+                vec![relayed, ("authorization", control.as_str())],
+                200,
+            ),
+            (
+                "the network without a key",
+                LAN_CLIENT,
+                "192.168.1.50:9420",
+                vec![],
+                401,
+            ),
+            (
+                "the network with a wrong key",
+                LAN_CLIENT,
+                "192.168.1.50:9420",
+                vec![("authorization", "Bearer nope")],
+                401,
+            ),
+            (
+                "the network with the read-only key",
+                LAN_CLIENT,
+                "192.168.1.50:9420",
+                vec![("authorization", read.as_str())],
+                403,
+            ),
+            (
+                "a proxied client without a key",
+                LOOPBACK,
+                "localhost:9420",
+                vec![relayed],
+                401,
+            ),
+            (
+                "a page that points its own name at this computer",
+                LOOPBACK,
+                "rebind.example:9420",
+                vec![],
+                403,
+            ),
+        ] {
+            assert_eq!(
+                mcp_status(&app, Method::POST, peer, host, &headers)
+                    .await
+                    .as_u16(),
+                expected,
+                "{caller}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_the_api_to_the_network_does_not_open_mcp() {
+        for config in [
+            NetworkConfig {
+                access_mode: NetworkAccessMode::LanTrusted,
+                client_scope: NetworkClientScope::PrivateRanges,
+                ..NetworkConfig::default()
+            },
+            NetworkConfig {
+                access_mode: NetworkAccessMode::Custom,
+                allow_unauthenticated_remote_access: true,
+                ..NetworkConfig::default()
+            },
+        ] {
+            let (app, _tempdir) = mcp_router(SecurityState::with_network_config(config));
+
+            let rest = app
+                .clone()
+                .oneshot(request_naming(
+                    LAN_CLIENT,
+                    "/api/v1/effects",
+                    Some("192.168.1.50:9420"),
+                ))
+                .await
+                .expect("request failed");
+            assert_eq!(rest.status(), StatusCode::OK);
+
+            for method in [Method::POST, Method::GET, Method::DELETE] {
+                for (peer, headers) in [
+                    (LAN_CLIENT, vec![]),
+                    (LOOPBACK, vec![("x-forwarded-for", "192.168.1.20")]),
+                ] {
+                    assert_eq!(
+                        mcp_status(&app, method.clone(), peer, "192.168.1.50:9420", &headers).await,
+                        StatusCode::UNAUTHORIZED,
+                        "{method} from {peer}"
+                    );
+                }
+            }
+            assert_eq!(
+                mcp_status(&app, Method::POST, LOOPBACK, "127.0.0.1:9420", &[]).await,
+                StatusCode::OK
+            );
+        }
+    }
 
     #[tokio::test]
     async fn a_keyless_loopback_request_must_name_the_daemon() {

@@ -79,8 +79,8 @@ With the desktop app, quit it from the tray menu and open it again instead. The 
 | Symptom | Cause |
 |---|---|
 | A client gets 404 or 405, or `curl localhost:9420/mcp` returns the web UI's HTML | MCP is off, or the daemon has not restarted since. An enabled server answers that `curl` with 406 |
-| `Forbidden: Host header is not allowed` | You reached the daemon by a name or address other than `localhost` or `127.0.0.1`. Use a tunnel (below) |
-| 401 or 403 with a key set | MCP needs the control key. A read-only key cannot use it at all |
+| 401 from another machine | MCP needs the control key there, even where the rest of the API is open (below) |
+| 403 with a key set | That key is read-only. MCP needs the control key |
 
 ## CLI
 
@@ -157,8 +157,8 @@ From another machine the daemon must be opened to the network and usually wants 
 - CLI: `hypercolor --host <host> --api-key <key> …`, or `HYPERCOLOR_HOST` and
   `HYPERCOLOR_API_KEY`. `hypercolor servers discover` finds daemons on the network.
 - REST: `Authorization: Bearer <key>`.
-- MCP: tunnel it, because `/mcp` answers only to `localhost`:
-  `ssh -o ExitOnForwardFailure=yes -L 19420:127.0.0.1:9420 <host>`, then register
+- MCP: register `http://<host>:9420/mcp` with the same `Authorization` header. Without a key,
+  tunnel it: `ssh -o ExitOnForwardFailure=yes -L 19420:127.0.0.1:9420 <host>`, then register
   `http://localhost:19420/mcp`. A port of its own keeps you from reaching a daemon on this
   machine by mistake. The tunnel ends on the daemon's own machine, so no key is needed.
 

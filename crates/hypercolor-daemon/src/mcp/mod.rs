@@ -77,6 +77,11 @@ fn http_config(config: &McpConfig) -> StreamableHttpServerConfig {
     http.legacy_session_mode = config.stateful_mode;
     http.json_response = config.json_response;
     http.cancellation_token = CancellationToken::new();
+    // rmcp's own list knows only loopback names, so it refuses an agent on
+    // another computer even with a key. `enforce_security` checks the host
+    // of every request that carries no credential, against the names this
+    // daemon really has.
+    http.allowed_hosts.clear();
     http
 }
 

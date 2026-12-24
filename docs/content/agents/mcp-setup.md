@@ -171,31 +171,47 @@ The assistant should answer with your own zones and effects. Now read [Agent wor
 
 ## Agent on another computer
 
-The simplest way, and the safest, is an SSH tunnel. On the computer with the agent:
+An agent on another computer needs your API key. Set it up once on the computer that runs Hypercolor:
+
+1. [Set an API key](@/guide/configuration.md#authentication).
+2. Let the network in, under `[network]` in the config file:
+
+   ```toml
+   [network]
+   access_mode = "lan_protected"
+   ```
+
+3. Restart Hypercolor.
+
+Then register its address on the computer with the agent, with the key:
+
+```bash
+export HYPERCOLOR_API_KEY=<your-key>
+
+claude mcp add --transport http hypercolor http://192.168.1.50:9420/mcp \
+  --header "Authorization: Bearer $HYPERCOLOR_API_KEY"
+
+codex mcp add hypercolor --url http://192.168.1.50:9420/mcp \
+  --bearer-token-env-var HYPERCOLOR_API_KEY
+```
+
+In Cursor, add `"headers": {"Authorization": "Bearer ${env:HYPERCOLOR_API_KEY}"}` beside the `url`.
+
+MCP asks other computers for the key in every network mode, `lan_trusted` included. Opening your lights to the network does not hand them to every agent on it.
+
+### Through an SSH tunnel
+
+The key crosses your network unencrypted. On a network you share with people you don't trust, use an SSH tunnel instead, which needs neither the key nor a change to the network settings. On the computer with the agent:
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes -L 19420:127.0.0.1:9420 you@lighting-pc
 ```
 
-While it runs, `http://localhost:19420/mcp` on that computer is your Hypercolor, so register that address. The tunnel uses port 19420 because the agent's computer may run a Hypercolor of its own on 9420. It ends on the lighting computer itself, so nothing has to be opened to the network and no key is needed.
-
-Entering the other computer's address directly, such as `http://192.168.1.50:9420/mcp`, does not work. The MCP server answers only to the names `localhost`, `127.0.0.1`, and `::1`, and refuses others with `Forbidden: Host header is not allowed`, whatever key you send.
-
-An agent with a terminal has another choice, because the [command line](@/agents/cli-scripting.md#another-computer) works across the network with a key.
+While it runs, `http://localhost:19420/mcp` on that computer is your Hypercolor, so register that address. The tunnel uses port 19420 because the agent's computer may run a Hypercolor of its own on 9420.
 
 ## When Hypercolor wants a key
 
-Requests from the same computer, tunnels included, need no key even when you have set one. Through a proxy that forwards for other computers, send the control key from `HYPERCOLOR_API_KEY`:
-
-```bash
-claude mcp add --transport http hypercolor http://localhost:9420/mcp \
-  --header "Authorization: Bearer $HYPERCOLOR_API_KEY"
-
-codex mcp add hypercolor --url http://localhost:9420/mcp \
-  --bearer-token-env-var HYPERCOLOR_API_KEY
-```
-
-In Cursor, add `"headers": {"Authorization": "Bearer ${env:HYPERCOLOR_API_KEY}"}` beside the `url`. The proxy also has to pass `Host: localhost:9420` on to Hypercolor.
+Requests from the same computer, tunnels included, need no key even when you have set one. Requests from anywhere else need the control key from `HYPERCOLOR_API_KEY`, also when a proxy on the same computer passes them on.
 
 A read-only key does not work with MCP, not even for reading. [Authentication and security](@/api/auth-and-security.md) explains the keys.
 
@@ -204,10 +220,11 @@ A read-only key does not work with MCP, not even for reading. [Authentication an
 | You see | Why | What to do |
 |---|---|---|
 | The client reports `404` or `405`, or `curl` shows a web page | The server is off, or Hypercolor has not restarted since | [Turn it on](#1-turn-it-on), then restart |
-| `Forbidden: Host header is not allowed` | The client uses an address other than `localhost` or `127.0.0.1` | [Use a tunnel](#agent-on-another-computer) |
+| `401` without a key | The agent is on another computer | [Send the control key](#agent-on-another-computer) |
+| `Client IP is not allowed`, or no connection at all | Hypercolor is not open to the network | [Let the network in](#agent-on-another-computer) |
 | `401` or `403` with a key | A wrong key, or a read-only one | Use the control key |
 | Connected, but no tools | The client loaded its tools before Hypercolor was up | Start a new session, or reconnect the server in the client |
-| The client asks you to sign in | It assumes remote servers use OAuth | Hypercolor has no sign-in. Turn OAuth off for this server in the client |
+| The client asks you to sign in | It was refused without a key, and expects a login page | Hypercolor has no sign-in. [Send the control key](#agent-on-another-computer) |
 | The connection stopped after an update | Hypercolor restarted | Reconnect. Nothing is lost |
 
 The remaining `[mcp]` keys are described in the [MCP server reference](@/api/mcp.md#settings).

@@ -89,8 +89,11 @@ async fn spawn_router(router: axum::Router) -> (Client, String) {
         .expect("bind test server");
     let addr = listener.local_addr().expect("read local addr");
 
+    // The daemon tells its router who is calling, and MCP refuses a caller
+    // it cannot place.
+    let service = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
     tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
+        let _ = axum::serve(listener, service).await;
     });
 
     let client = Client::builder()
