@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::extract::State;
+use axum::extract::ws::Message;
+use axum::response::Response;
 use axum::{Router, body::to_bytes, routing::get};
 use hypercolor_core::config::paths::IsolatedUserDirs;
 use hypercolor_core::config::{BootConfig, ConfigManager};
@@ -16,6 +18,7 @@ use hypercolor_core::device::manager::{
     BackendRoutingDebugSnapshot, LayoutRoutingDebugEntry, OrphanedQueueDebugEntry,
 };
 use hypercolor_core::engine::RenderLoopState;
+use hypercolor_daemon::api::extract::ApiWebSocketUpgrade;
 use hypercolor_daemon::api::system::get_status;
 use hypercolor_daemon::app_state::AppState;
 use hypercolor_daemon::daemon::{
@@ -55,6 +58,8 @@ use hypercolor_types::spatial::{
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 type Result<T> = std::result::Result<T, DeviceError>;
 
@@ -599,6 +604,81 @@ fn temp_config_file() -> NamedTempFile {
 async fn stuck_handler(State(state): State<StuckHandlerState>) -> &'static str {
     state.entered.notify_one();
     std::future::pending::<&'static str>().await
+}
+
+/// Answer every client text frame with two frames written back to back,
+/// the way a WebSocket session sends an event and then a command response.
+async fn burst_ws_handler(ApiWebSocketUpgrade(upgrade): ApiWebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(|mut socket| async move {
+        while let Some(Ok(Message::Text(_))) = socket.recv().await {
+            for reply in ["first", "second"] {
+                if socket.send(Message::Text(reply.into())).await.is_err() {
+                    return;
+                }
+            }
+        }
+    })
+}
+
+async fn raw_ws_connect(addr: SocketAddr, path: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(addr)
+        .await
+        .expect("connect to the API listener");
+    let request = format!(
+        "GET {path} HTTP/1.1\r\n\
+         Host: {addr}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\
+         \r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write the upgrade request");
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.expect("read the upgrade response"));
+    }
+    assert!(
+        head.starts_with(b"HTTP/1.1 101"),
+        "expected 101 Switching Protocols, got {}",
+        String::from_utf8_lossy(&head)
+    );
+    stream
+}
+
+/// Write one masked client text frame carrying a payload under 126 bytes.
+async fn raw_ws_send_text(stream: &mut TcpStream, payload: &str) {
+    let mask = [0x1F_u8, 0x2E, 0x3D, 0x4C];
+    let len = u8::try_from(payload.len()).expect("short test payload");
+    assert!(len < 126, "short test payload");
+    let mut frame = vec![0x81, 0x80 | len];
+    frame.extend_from_slice(&mask);
+    frame.extend(
+        payload
+            .bytes()
+            .zip(mask.iter().cycle())
+            .map(|(byte, key)| byte ^ key),
+    );
+    stream.write_all(&frame).await.expect("write a text frame");
+}
+
+/// Read one unmasked server text frame carrying a payload under 126 bytes.
+async fn raw_ws_recv_text(stream: &mut TcpStream) -> String {
+    let mut header = [0_u8; 2];
+    stream
+        .read_exact(&mut header)
+        .await
+        .expect("read a frame header");
+    assert_eq!(header[0], 0x81, "expected one final text frame");
+    let mut payload = vec![0_u8; usize::from(header[1] & 0x7F)];
+    stream
+        .read_exact(&mut payload)
+        .await
+        .expect("read a frame payload");
+    String::from_utf8(payload).expect("text frame payload is UTF-8")
 }
 
 fn compact_perimeter_layout_hint() -> SegmentLayoutHint {
@@ -1500,6 +1580,60 @@ async fn api_shutdown_timeout_forces_stuck_connections_to_close() {
         .expect("server shutdown should succeed");
 
     client.abort();
+}
+
+#[tokio::test]
+async fn api_connections_flush_back_to_back_writes_without_waiting_for_an_ack() {
+    // With Nagle's algorithm on, a second small write waits until the peer
+    // acknowledges the first, and a peer with nothing to send holds that
+    // acknowledgement for its delayed-ACK timer (40 ms on Linux, longer on
+    // macOS and Windows). Every exchange below would then take at least that
+    // long; with Nagle off it is a loopback round trip.
+    let listener = bind_api_listener(
+        "127.0.0.1:0"
+            .parse()
+            .expect("ephemeral loopback address should parse"),
+    )
+    .expect("listener should bind");
+    let addr = listener
+        .local_addr()
+        .expect("listener address should resolve");
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let router = Router::new().route("/burst", get(burst_ws_handler));
+    let server = tokio::spawn(serve_api_listeners_with_shutdown_timeout(
+        vec![listener],
+        router,
+        shutdown_rx,
+        Duration::from_secs(1),
+    ));
+
+    let mut stream = raw_ws_connect(addr, "/burst").await;
+    let mut exchanges = Vec::new();
+    for _ in 0..15 {
+        let started = std::time::Instant::now();
+        raw_ws_send_text(&mut stream, "go").await;
+        assert_eq!(raw_ws_recv_text(&mut stream).await, "first");
+        assert_eq!(raw_ws_recv_text(&mut stream).await, "second");
+        exchanges.push(started.elapsed());
+    }
+    exchanges.sort_unstable();
+    // The median tolerates a few exchanges stretched by a loaded host, while
+    // a Nagle stall lengthens every exchange past the threshold.
+    let median = exchanges[exchanges.len() / 2];
+    assert!(
+        median < Duration::from_millis(20),
+        "back-to-back writes stalled on the peer's delayed ACK: median {median:?}, all {exchanges:?}"
+    );
+
+    drop(stream);
+    shutdown_tx
+        .send(true)
+        .expect("shutdown signal should send to server");
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("server should stop before test timeout")
+        .expect("server task should join")
+        .expect("server shutdown should succeed");
 }
 
 // ── DaemonState Initialization ──────────────────────────────────────────────

@@ -1024,7 +1024,7 @@ impl DaemonState {
                 );
 
                 let mut targets = Vec::new();
-                for driver_id in &report.registered_driver_ids {
+                for driver_id in &report.rescan_driver_ids {
                     match discovery::rescan_targets_for_driver(
                         driver_id,
                         &config,
@@ -1033,7 +1033,7 @@ impl DaemonState {
                         Ok(resolved) => targets.extend(resolved),
                         Err(error) => debug!(
                             driver_id,
-                            error, "no discovery target for a newly registered output backend"
+                            error, "no discovery target for a newly enabled driver"
                         ),
                     }
                 }

@@ -1274,3 +1274,19 @@ fn protocol_descriptors_expose_hal_catalog_entries() {
             && protocol.route_backend_id == "smbus"
     }));
 }
+
+#[test]
+fn the_wireless_receiver_belongs_to_the_transmitter_s_driver() {
+    use hypercolor_hal::drivers::lianli::wireless::transport::{
+        PID_WIRELESS_RX, PID_WIRELESS_TX, WIRELESS_VENDOR_ID,
+    };
+
+    assert!(ProtocolDatabase::lookup(WIRELESS_VENDOR_ID, PID_WIRELESS_RX).is_none());
+    let owner = ProtocolDatabase::companion_owner(WIRELESS_VENDOR_ID, PID_WIRELESS_RX)
+        .expect("the receiver is driven through the transmitter");
+    assert_eq!(owner.product_id, PID_WIRELESS_TX);
+    assert_eq!(owner.driver_id(), "lianli");
+
+    assert!(ProtocolDatabase::companion_owner(WIRELESS_VENDOR_ID, 0x0001).is_none());
+    assert!(ProtocolDatabase::companion_owner(0x1234, PID_WIRELESS_RX).is_none());
+}

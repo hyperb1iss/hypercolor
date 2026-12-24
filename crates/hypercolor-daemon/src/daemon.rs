@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use axum::Router;
+use axum::serve::{Listener, ListenerExt};
 use hypercolor_core::config::{BootConfig, ConfigManager, LoadedConfig};
 use hypercolor_types::api::system::DaemonStartupPhase;
 use hypercolor_types::config::{
@@ -14,7 +15,7 @@ use hypercolor_types::config::{
 use hypercolor_types::scheduling::CpuSchedulingCorrection;
 use hypercolor_types::service::ServiceStatus;
 use socket2::{Domain, Protocol, Socket, Type};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{Duration, sleep};
@@ -1169,7 +1170,7 @@ pub async fn serve_api_handoff_with_shutdown_timeout(
         let shutdown_deadline_rx = shutdown_rx.clone();
 
         servers.spawn(async move {
-            let server = axum::serve(listener, make_service)
+            let server = axum::serve(without_nagle(listener), make_service)
                 .with_graceful_shutdown(wait_for_api_shutdown_signal(bind, shutdown_wait_rx))
                 .into_future();
 
@@ -1216,6 +1217,22 @@ impl Drop for CancelApiRequests {
     fn drop(&mut self) {
         self.0.cancel();
     }
+}
+
+/// Turn off Nagle's algorithm on every connection an API listener accepts.
+///
+/// A WebSocket session writes each message as its own small segment, often
+/// two in a row: a bus event, then the command response that caused it.
+/// With Nagle on, the second segment waits until the client acknowledges
+/// the first, and a client with nothing to send holds that acknowledgement
+/// for its delayed-ACK timer (40 ms on Linux), which lands every such
+/// response that much late.
+fn without_nagle(listener: TcpListener) -> impl Listener<Io = TcpStream, Addr = SocketAddr> {
+    listener.tap_io(|stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            warn!(%error, "Failed to disable Nagle's algorithm on an API connection");
+        }
+    })
 }
 
 async fn wait_for_api_shutdown_signal(bind: SocketAddr, mut shutdown_rx: watch::Receiver<bool>) {

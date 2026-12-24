@@ -33,10 +33,10 @@ const RETIRE_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct DriverBackendReconcileReport {
     /// Output backends registered by this pass, by backend id.
     pub registered: Vec<String>,
-    /// Driver ids whose output provider was newly registered; discovery
-    /// for them is worth scheduling so their devices appear without
-    /// waiting for the periodic scan.
-    pub registered_driver_ids: Vec<String>,
+    /// Drivers this pass turned on or gave a new output backend. Scanning
+    /// for them now makes their devices appear without waiting for the
+    /// periodic scan.
+    pub rescan_driver_ids: BTreeSet<String>,
     /// Output backends unregistered by this pass, by backend id.
     pub unregistered: Vec<String>,
     /// Devices disconnected because their driver or backend went away.
@@ -49,6 +49,7 @@ impl DriverBackendReconcileReport {
     pub fn is_empty(&self) -> bool {
         self.registered.is_empty()
             && self.unregistered.is_empty()
+            && self.rescan_driver_ids.is_empty()
             && self.disconnected_devices.is_empty()
     }
 }
@@ -221,8 +222,16 @@ pub async fn reconcile_driver_output_backends(
             info!(backend_id = %backend_id, driver_id = %provider_driver_id,
                 "registered output backend for enabled driver");
             report.registered.push(backend_id);
-            report.registered_driver_ids.push(provider_driver_id);
+            report.rescan_driver_ids.insert(provider_driver_id);
         }
+    }
+    // A device family shares its backend with others, so turning one on may
+    // register nothing.
+    if let Some(previous) = previous {
+        let previously_enabled = super::enabled_driver_module_ids(registry, previous);
+        report
+            .rescan_driver_ids
+            .extend(enabled_driver_ids.difference(&previously_enabled).cloned());
     }
 
     crate::discovery::release_disabled_driver_ownership(runtime, &disabled_driver_ids).await;

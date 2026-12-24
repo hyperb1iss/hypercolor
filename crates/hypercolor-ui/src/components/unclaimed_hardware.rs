@@ -42,6 +42,23 @@ pub fn vendor_and_model(vendor: &str, model: &str) -> String {
     }
 }
 
+/// What to tell the owner of a device whose driver is switched off.
+///
+/// A driver that ships switched off cannot light its devices yet, so sending
+/// people to turn it on would only waste their time.
+pub fn disabled_driver_hint(driver_id: &str, drivers: &[api::DriverSummary]) -> String {
+    let descriptor = drivers
+        .iter()
+        .map(|driver| &driver.descriptor)
+        .find(|descriptor| descriptor.id == driver_id);
+    let name = descriptor.map_or(driver_id, |descriptor| descriptor.display_name.as_str());
+    if descriptor.is_some_and(|descriptor| !descriptor.default_enabled) {
+        format!("Hypercolor has a {name} driver, but it can't light this yet.")
+    } else {
+        format!("Hypercolor can control this. Turn on {name} in Settings, under Finding devices.")
+    }
+}
+
 /// Prefill detected facts, leaving product identity and lighting questions to
 /// the owner. Serial numbers and host paths never enter the public issue URL.
 pub fn support_issue_url(
@@ -129,6 +146,7 @@ pub fn UnclaimedHardware() -> impl IntoView {
     let inventory = unclaimed_resource();
     let status = api::openrgb::status_resource();
     let devices_resource = expect_context::<crate::app::DevicesContext>().devices_resource;
+    let drivers = api::daemon_resource(api::fetch_drivers);
 
     view! {
         <section class="mt-6 space-y-3" aria-label="Other USB devices">
@@ -138,7 +156,7 @@ pub fn UnclaimedHardware() -> impl IntoView {
                     <p class="text-sm text-fg-secondary">"Hypercolor doesn't control these, and some have no lights at all. If one does, ask for support and say how you control it today."</p>
                     <div class="space-y-2">
                         {devices.into_iter().map(|device| view! {
-                            <UnclaimedRow device=device status=status devices=devices_resource />
+                            <UnclaimedRow device=device status=status devices=devices_resource drivers=drivers />
                         }).collect_view()}
                     </div>
                 }.into_any(),
@@ -154,6 +172,7 @@ fn UnclaimedRow(
     device: UnclaimedDevice,
     status: LocalResource<api::ApiResult<hypercolor_types::api::system::OpenRgbStatus>>,
     devices: LocalResource<api::ApiResult<Vec<api::DeviceSummary>>>,
+    drivers: LocalResource<api::ApiResult<Vec<api::DriverSummary>>>,
 ) -> impl IntoView {
     let daemon = expect_context::<DaemonStatusContext>();
     let title = vendor_and_model(
@@ -204,7 +223,11 @@ fn UnclaimedRow(
         <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-edge-subtle bg-surface-overlay p-3">
             <div class="min-w-0">
                 <h3 class="text-sm font-medium text-fg-primary" title=ids>{title}</h3>
-                {device.claimable_by.map(|driver| view! { <p class="mt-1 text-xs text-fg-secondary">{format!("Hypercolor can control this. Turn on {driver} in Settings, under Finding devices.")}</p> })}
+                {device.claimable_by.map(|driver| move || {
+                    drivers.get().map(|drivers| view! {
+                        <p class="mt-1 text-xs text-fg-secondary">{disabled_driver_hint(&driver, &drivers.unwrap_or_default())}</p>
+                    })
+                })}
             </div>
             <Show when=move || available.get()>
                 <span class="text-xs text-fg-secondary">"Works through OpenRGB"</span>

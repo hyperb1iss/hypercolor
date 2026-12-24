@@ -329,13 +329,17 @@ fn hid_interface_numbers(usb: &nusb::DeviceInfo) -> Vec<u8> {
 /// Everything the unclaimed inventory wants to know about one USB device.
 ///
 /// Shared with the hotplug watcher so a device arriving mid-session is
-/// recorded with the same shape a full scan would give it. HID usage pages
-/// start unknown; the caller joins them when they could matter.
+/// recorded with the same shape a full scan would give it. A product that
+/// `descriptor`'s absence would call unsupported may still be driven through
+/// another one's descriptor. HID usage pages start unknown; the caller joins
+/// them when they could matter.
 pub(crate) fn usb_observation(
     usb: &nusb::DeviceInfo,
     descriptor: Option<&'static DeviceDescriptor>,
 ) -> UsbObservation {
     let path = usb_path(usb);
+    let descriptor =
+        descriptor.or_else(|| ProtocolDatabase::companion_owner(usb.vendor_id(), usb.product_id()));
     UsbObservation {
         vendor_id: usb.vendor_id(),
         product_id: usb.product_id(),

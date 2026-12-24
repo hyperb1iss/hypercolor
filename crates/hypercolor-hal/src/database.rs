@@ -274,6 +274,17 @@ impl ProtocolDatabase {
         Self::lookup_with_firmware(vendor_id, product_id, None, None)
     }
 
+    /// The descriptor whose transport also opens this product, for a product
+    /// that has no descriptor of its own. The Lian Li wireless receiver is
+    /// one: the transmitter's driver runs both.
+    #[must_use]
+    pub fn companion_owner(vendor_id: u16, product_id: u16) -> Option<&'static DeviceDescriptor> {
+        let &(_, _, described) = lianli::devices::COMPANION_PRODUCTS
+            .iter()
+            .find(|&&(vendor, companion, _)| (vendor, companion) == (vendor_id, product_id))?;
+        Self::lookup(vendor_id, described)
+    }
+
     /// Lookup a descriptor by `(VID, PID)`, optional firmware string, and
     /// optional device release (USB `bcdDevice`).
     ///
