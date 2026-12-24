@@ -375,9 +375,13 @@ fn launch_services_opens_the_bundle_at_the_path_not_its_identifier() {
 
     NativeMacosAppHost.open_bundle(&exact).expect("open");
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !marker.exists() {
-        assert!(Instant::now() < deadline, "the bundle never opened");
+    // The shell creates the marker before it writes the name into it.
+    let opened = loop {
+        match std::fs::read_to_string(&marker) {
+            Ok(name) if !name.is_empty() => break name,
+            _ => assert!(Instant::now() < deadline, "the bundle never opened"),
+        }
         std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(std::fs::read_to_string(&marker).expect("marker"), "second");
+    };
+    assert_eq!(opened, "second");
 }
