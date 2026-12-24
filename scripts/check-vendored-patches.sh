@@ -13,7 +13,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-python3 - "$repo_root" Cargo.toml crates/hypercolor-ui/Cargo.toml <<'PY'
+python3 - "$repo_root" Cargo.toml <<'PY'
 import pathlib
 import subprocess
 import sys

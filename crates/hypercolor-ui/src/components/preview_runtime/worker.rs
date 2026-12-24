@@ -6,7 +6,7 @@ use hypercolor_leptos_ext::canvas::{
     supports_global, supports_offscreen_canvas_2d_bitmap,
 };
 use hypercolor_leptos_ext::events::{WorkerMessageHandler, post_worker_canvas_frame};
-use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use web_sys::{HtmlCanvasElement, ImageBitmapRenderingContext, MessageEvent, Worker};
 
 use crate::ws::{CanvasFrame, CanvasPixelFormat};
@@ -387,9 +387,40 @@ impl Drop for PreviewWorkerRuntime {
     }
 }
 
+// A page that requires Trusted Types refuses a worker started from a plain
+// URL. The policy stays inside this module and only sees the URL made here,
+// so the page still refuses a worker from anywhere else.
+#[wasm_bindgen(inline_js = r#"
+let policy;
+
+function trusted(url) {
+    if (!globalThis.trustedTypes) return url;
+    policy ??= trustedTypes.createPolicy("hc-static", { createScriptURL: (value) => value });
+    return policy.createScriptURL(url);
+}
+
+export function startEmbeddedWorker(source) {
+    const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+    try {
+        return [new Worker(trusted(url)), url];
+    } catch (error) {
+        URL.revokeObjectURL(url);
+        throw error;
+    }
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = startEmbeddedWorker)]
+    fn start_embedded_worker(source: &str) -> Result<js_sys::Array, JsValue>;
+}
+
 fn create_worker() -> Result<(Worker, String), JsValue> {
-    let (worker, url) = tachys::renderer::dom::create_static_worker(PREVIEW_WORKER_SOURCE)?;
-    Ok((worker.dyn_into()?, url))
+    let started = start_embedded_worker(PREVIEW_WORKER_SOURCE)?;
+    let url = started
+        .get(1)
+        .as_string()
+        .ok_or_else(|| JsValue::from_str("the preview worker started without its URL"))?;
+    Ok((started.get(0).dyn_into()?, url))
 }
 
 fn post_frame(worker: &Worker, frame: &CanvasFrame) -> Result<(), JsValue> {
