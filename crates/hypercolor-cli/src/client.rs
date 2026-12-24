@@ -54,15 +54,7 @@ impl DaemonClient {
     #[must_use]
     pub fn is_loopback(&self) -> bool {
         reqwest::Url::parse(&self.base_url)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .is_some_and(|host| {
-                host == "localhost"
-                    || host
-                        .trim_matches(['[', ']'])
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-            })
+            .is_ok_and(|url| url.host_str().is_some_and(crate::config::is_loopback_host))
     }
 
     /// Create a new client targeting the given host and port.

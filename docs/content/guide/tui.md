@@ -28,7 +28,7 @@ hypercolor config profile add studio --host 192.168.1.10 --api-key <key-of-that-
 hypercolor --profile studio tui
 ```
 
-Leave out `--api-key` if that machine has none. The first line matters if you have ever set one of those variables. They win over the profile, so your key could go to a different machine than the one you meant.
+Leave out `--api-key` if that machine has none. The first line matters if you have ever set one of those variables. They win over the profile, so you could end up connected to a different machine than the one you meant.
 
 ## What's on screen
 
