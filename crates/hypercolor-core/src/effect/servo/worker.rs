@@ -103,6 +103,9 @@ const ANIMATION_FRAME_GRACE: Duration = Duration::from_millis(2);
 /// Consecutive fruitless waits after which a session stops waiting for
 /// animation frames, until the page publishes one on its own again.
 const ANIMATION_FRAME_MISS_LIMIT: u32 = 3;
+/// Longest a tick waits for Servo to paint a page it just loaded or showed.
+/// Only a page that draws nothing waits this long, once each time.
+const UNPAINTED_PAGE_GRACE: Duration = Duration::from_millis(100);
 pub(super) const HARD_STALL_TIMEOUT: Duration = Duration::from_millis(500);
 pub(super) const RECENT_CONSOLE_SAMPLE_SIZE: usize = 6;
 const SCHEDULER_DRAIN_LIMIT: usize = 64;
@@ -263,7 +266,8 @@ fn elapsed_micros(start: Instant) -> u64 {
 /// Servo throttles a webview while it is hidden: every pipeline in it stops
 /// animations and runs timers at a heavily limited rate, and paint leaves
 /// it out of the display list until it is shown again. A parked page is
-/// never read back, so hiding it is the throttle.
+/// never read back, so hiding it is the throttle. The first render after it
+/// is shown waits in [`ServoWorkerRuntime::await_painted_page`].
 fn apply_webview_throttle(webview: &WebView, throttled: bool) {
     if throttled {
         webview.hide();
@@ -340,6 +344,9 @@ struct ServoSession {
     /// nothing beyond the flag check.
     last_canvas: Option<Canvas>,
     consecutive_no_ready_frames: u32,
+    /// The page loaded or was hidden since the last render tick, so Servo may
+    /// still be painting a scene without it.
+    page_unpainted: bool,
     /// Mirror of the webview's throttle state so render ticks only pay the
     /// embedder show or hide call when the state actually changes.
     throttled: bool,
@@ -616,6 +623,7 @@ impl ServoWorkerRuntime {
                 renders_since_load: 0,
                 last_canvas: None,
                 consecutive_no_ready_frames: 0,
+                page_unpainted: true,
                 // `build_webview` constructs the webview throttled.
                 throttled: true,
             },
@@ -699,6 +707,7 @@ impl ServoWorkerRuntime {
             .ok_or_else(|| anyhow!("Servo webview is not initialized"))?;
         apply_webview_throttle(webview, throttled);
         session.throttled = throttled;
+        session.page_unpainted |= throttled;
         Ok(())
     }
 
@@ -724,6 +733,7 @@ impl ServoWorkerRuntime {
             session.last_canvas = None;
             session.consecutive_no_ready_frames = 0;
             session.animation_frame_misses = 0;
+            session.page_unpainted = true;
         }
         self.active_webview(session_id)?.load(url.clone());
         self.wait_for_load_completion(session_id, timeout, Some(url.as_str()))?;
@@ -891,6 +901,9 @@ impl ServoWorkerRuntime {
             self.servo.spin_event_loop();
             timings.event_loop_us = elapsed_micros(event_loop_start);
             let frame_wait_start = Instant::now();
+            if std::mem::take(&mut self.session_mut(session_id)?.page_unpainted) {
+                self.await_painted_page(session_id)?;
+            }
             let frame_ready = self.await_animation_frame(session_id, update_count)?;
             timings.frame_wait_us = elapsed_micros(frame_wait_start);
             if frame_ready {
@@ -1144,6 +1157,58 @@ impl ServoWorkerRuntime {
             session.animation_frame_misses.saturating_add(1)
         };
         Ok(frame_ready)
+    }
+
+    /// Wait until Servo paints the page this session just loaded or showed.
+    ///
+    /// Showing a page only queues a new scene. Until `WebRender` has built
+    /// it, every paint draws the scene from before, which after a park or a
+    /// first load is empty. A readiness report cannot tell the two apart,
+    /// because hiding the page announced a frame as well, so this looks at
+    /// the pixels: an empty scene leaves the framebuffer fully transparent. A
+    /// page that draws nothing looks the same, so the wait has a limit.
+    fn await_painted_page(&mut self, session_id: ServoSessionId) -> Result<()> {
+        let started = Instant::now();
+        // Each paint uses up whatever frame was ready, so the next report
+        // announces a newer one.
+        self.session(session_id)?.delegate.take_frame_ready();
+        let mut painted = self.paint_shows_page(session_id)?;
+        let mut paints = 1_u32;
+        // The first paint of a session also compiles shaders, which can
+        // outlast the limit, so only the waiting after it counts.
+        let deadline = Instant::now() + UNPAINTED_PAGE_GRACE;
+        while !painted && Instant::now() < deadline {
+            self.session(session_id)?.frame_clock.start_frame();
+            self.wake_signal.wait_until(deadline);
+            self.servo.spin_event_loop();
+            if self.session(session_id)?.delegate.take_frame_ready() {
+                painted = self.paint_shows_page(session_id)?;
+                paints += 1;
+            }
+        }
+        trace!(
+            ?session_id,
+            painted,
+            paints,
+            waited_us = elapsed_micros(started),
+            "Waited for Servo to paint a page it loaded or showed"
+        );
+        Ok(())
+    }
+
+    /// Paint the session and report whether anything reached its framebuffer.
+    fn paint_shows_page(&mut self, session_id: ServoSessionId) -> Result<bool> {
+        self.make_session_rendering_context_current(session_id)?;
+        self.active_webview(session_id)?.paint();
+        let session = self.session_mut(session_id)?;
+        let size = session.rendering_context.size();
+        let width = i32::try_from(size.width).context("canvas width overflow for Servo paint")?;
+        let height =
+            i32::try_from(size.height).context("canvas height overflow for Servo paint")?;
+        let canvas = read_framebuffer_into_canvas(session, width, height)?;
+        let painted = canvas_has_visible_alpha(&canvas);
+        session.readback_buffers.retire_canvas(canvas);
+        Ok(painted)
     }
 
     fn resize_if_needed(&self, session_id: ServoSessionId, width: u32, height: u32) -> Result<()> {
