@@ -204,7 +204,7 @@ Each entry in `items` is a summary:
 
 ## Browse from an MCP agent
 
-The `list_effects` tool takes `category`, `audio_reactive`, `query` (names, descriptions, and tags), `limit` (default 20, at most 100), and `offset`.
+The `list_effects` tool takes `category`, `audio_reactive`, `query` (names, descriptions, and tags), `limit` (default 20, at most 100), and `offset`. It returns names, descriptions, categories, and tags. To get controls and presets as well, add `"include": ["controls", "presets"]`.
 
 ```json
 {

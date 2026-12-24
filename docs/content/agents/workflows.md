@@ -48,7 +48,7 @@ Then it reads the zones again. The desk should now show "Agent preview". If it s
 
 ```json
 // list_effects
-{ "query": "northern lights", "limit": 5 }
+{ "query": "northern lights", "include": ["controls"], "limit": 5 }
 ```
 
 ```json

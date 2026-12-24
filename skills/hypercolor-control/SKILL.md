@@ -85,9 +85,11 @@ Leave out the zone for the default described above. CLI commands start with `hyp
 | Prepare a look for several zones, lights untouched | `compose_scene {name, zones, palette?}` | `scenes compose look.json [--save]` |
 | Put a face on a screen | `set_display_face {device, effect_id}` | none; use MCP, REST, or Studio |
 
-Read a control's real range before you set it: `list_effects` over MCP, or
-`effects info borealis -j`. Ranges are per effect. One `speed` runs 1 to 10, another 0 to
-100, so avoid the CLI's `--speed` and `--intensity` shorthands and pass `--param`.
+Read a control's real range before you set it: `list_effects {query:"Borealis",
+include:["controls","presets"]}` over MCP, or `effects info borealis -j`. Without `include`,
+`list_effects` returns only names, descriptions, categories, and tags. Ranges are per effect. One
+`speed` runs 1 to 10, another 0 to 100, so avoid the CLI's `--speed` and `--intensity` shorthands
+and pass `--param`.
 
 The same two calls return the effect's **presets**, which are looks its author tuned and
 often the quickest good answer. Pass a preset's `controls` to `set_effect` as plain values, or
@@ -143,8 +145,8 @@ neither.
 
 **Only MCP, no shell.** The same two recipes work:
 
-- Own scene: `create_scene`, `activate_scene`, check in `hypercolor://zones` that the zone shows
-  it, then `set_effect`. Undo with `deactivate_scene {name:"<scene-id>"}`. MCP cannot delete the
+- Own scene: `create_scene`, `activate_scene`, check with `get_status` that the zone's `scene` is
+  yours, then `set_effect`. Undo with `deactivate_scene {name:"<scene-id>"}`. MCP cannot delete the
   scene, so tell the owner it is still in the list.
 - Snapshot: `snapshot_scene {name, zones:["Desk"]}` returns the ID to activate later.
 

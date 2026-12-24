@@ -15,8 +15,8 @@ taking scenes off always lands somewhere.
 - Zone power and brightness belong to the scene the zone is showing, so they change when the
   scene does. Whether a zone reacts to audio belongs to the zone and stays.
 
-Read `scene.{id,name,mutation_mode}` on each zone (`hypercolor zones list -j` or
-`hypercolor://zones`) before you edit.
+Read `scene.{id,name,mutation_mode}` on each zone (`hypercolor zones list -j`, or
+`get_status` over MCP) before you edit.
 
 ## Live and locked scenes
 

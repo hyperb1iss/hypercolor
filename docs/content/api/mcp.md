@@ -4,7 +4,7 @@ description = "The endpoint, settings, transport, access rules, and errors of Hy
 weight = 80
 +++
 
-Hypercolor's daemon includes a [Model Context Protocol](https://modelcontextprotocol.io/) server, so AI agents can read and change the lighting through typed tools. This page is about the connection itself. To connect an existing assistant, follow [MCP setup](@/agents/mcp-setup.md). What the server offers is documented under Agents: [tools](@/agents/tools-reference.md), [resources](@/agents/resources-reference.md), and [prompts](@/agents/prompt-templates.md).
+Hypercolor's daemon includes a [Model Context Protocol](https://modelcontextprotocol.io/) server, so AI agents can read and change the lighting through typed tools. This page is about the connection itself. To connect an existing assistant, follow [MCP setup](@/agents/mcp-setup.md). What the server offers is documented under Agents: [tools](@/agents/tools-reference.md), [resources](@/agents/resources-reference.md), [prompts](@/agents/prompt-templates.md), and [skills](@/agents/skills.md).
 
 ## Endpoint
 
@@ -17,6 +17,7 @@ Every MCP message: listing and calling tools, reading resources, fetching prompt
 | Address | `http://localhost:9420/mcp` |
 | Transport | Streamable HTTP. There is no stdio program to launch |
 | Capabilities | Tools, resources, and prompts. Resource subscriptions are not offered, so read a resource again to see changes |
+| Extensions | `io.modelcontextprotocol/skills`: `skills/list`, `skills/get`, and the files through `resources/read` |
 | Default | Off. Until it is enabled, no MCP server answers at this path |
 
 On connect the server also sends instructions for the model: read the state first, look at a capture after a change, and how zones are addressed.

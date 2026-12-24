@@ -1,12 +1,13 @@
 //! MCP (Model Context Protocol) HTTP server for Hypercolor.
 //!
-//! Exposes Hypercolor tools, resources, and prompt templates over the MCP
-//! Streamable HTTP transport using `rmcp`.
+//! Exposes Hypercolor tools, resources, skills, and prompt templates over the
+//! MCP Streamable HTTP transport using `rmcp`.
 
 pub mod fuzzy;
 pub mod prompts;
 pub mod resources;
 pub mod selector;
+pub mod skills;
 pub mod tools;
 
 mod control_payload;
@@ -27,11 +28,12 @@ use rmcp::{
     ErrorData, ServerHandler,
     model::{
         Annotations, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
-        GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation, JsonObject,
-        ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
-        PaginatedRequestParams, Prompt, PromptArgument, PromptMessage, ReadResourceRequestParams,
-        ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, Role,
-        ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+        GetPromptRequestParams, GetPromptResponse, GetPromptResult, GetSkillRequestParams,
+        GetSkillResult, Implementation, JsonObject, ListPromptsResult, ListResourceTemplatesResult,
+        ListResourcesResult, ListSkillsResult, ListToolsResult, PaginatedRequestParams, Prompt,
+        PromptArgument, PromptMessage, ReadResourceRequestParams, ReadResourceResponse,
+        ReadResourceResult, Resource, ResourceContents, Role, ServerCapabilities, ServerConfig,
+        Tool, ToolAnnotations,
     },
     service::{RequestContext, RoleServer},
 };
@@ -165,6 +167,7 @@ impl ServerHandler for HypercolorMcpServer {
             .enable_tools()
             .enable_resources()
             .enable_prompts()
+            .enable_skills()
             .build();
 
         ServerConfig::new(capabilities)
@@ -177,7 +180,7 @@ impl ServerHandler for HypercolorMcpServer {
                     .with_website_url("https://github.com/hyperb1iss/hypercolor"),
             )
             .with_instructions(
-                "You are controlling Hypercolor, an RGB lighting system. Start with get_status or the hypercolor://state resource before making changes. Use list_effects to discover the effect catalog before applying visuals. The rig may be split into several zones, each with its own effect, brightness, and power; get_status and the hypercolor://zones resource list them by name. set_effect, set_color, set_brightness, and set_output_power take an optional zone, its ID or its exact name in any case (a part of a name is refused, and automations should store the ID): omitted, content goes to the primary zone and brightness and power apply to the whole rig. Zones stay the same under every scene; activate_scene changes the zones a scene covers, or only the ones named in zones, and leaves the rest alone. Use inspect_zone for members, layer IDs, released devices and delivery samples. Use set_zone_control only for an explicit release or reclaim of network controllers for this daemon run. A named zone preserves global pause. An unscoped effect or color can resume every enabled zone. Preview a multi-zone look with compose_scene, save it with preview=false and the returned revision and run_epoch, then use activate_scene. Use snapshot_scene for the existing look and deactivate_scene by ID to release just that scene. Neither capture_canvas nor device queue activity proves a lamp physically changed. To write or debug an HTML effect, install_effect it, apply it once with set_effect, then on each iteration read get_effect_console from console_after and look with capture_canvas; reinstalling under the same file_name hot swaps the running effect. Prefer structured tool arguments and resource reads over guessing current state.",
+                "You are controlling Hypercolor, an RGB lighting system. Read the hypercolor-control skill (skill://hypercolor-control/SKILL.md) before changing lights and effect-livecoding (skill://effect-livecoding/SKILL.md) before writing an effect. Start with get_status or the hypercolor://state resource before making changes. Use list_effects to discover the effect catalog before applying visuals. The rig may be split into several zones, each with its own effect, brightness, and power; get_status and the hypercolor://zones resource list them by name. set_effect, set_color, set_brightness, and set_output_power take an optional zone, its ID or its exact name in any case (a part of a name is refused, and automations should store the ID): omitted, content goes to the primary zone and brightness and power apply to the whole rig. Zones stay the same under every scene; activate_scene changes the zones a scene covers, or only the ones named in zones, and leaves the rest alone. Use inspect_zone for members, layer IDs, released devices and delivery samples. Use set_zone_control only for an explicit release or reclaim of network controllers for this daemon run. A named zone preserves global pause. An unscoped effect or color can resume every enabled zone. Preview a multi-zone look with compose_scene, save it with preview=false and the returned revision and run_epoch, then use activate_scene. Use snapshot_scene for the existing look and deactivate_scene by ID to release just that scene. Neither capture_canvas nor device queue activity proves a lamp physically changed. To write or debug an HTML effect, install_effect it, apply it once with set_effect, then on each iteration read get_effect_console from console_after and look with capture_canvas; reinstalling under the same file_name hot swaps the running effect. Prefer structured tool arguments and resource reads over guessing current state.",
             )
     }
 
@@ -243,7 +246,11 @@ impl ServerHandler for HypercolorMcpServer {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListResourcesResult, ErrorData>> + Send + '_ {
         ready(Ok(ListResourcesResult::with_all_items(
-            self.resources.iter().map(resource_to_mcp).collect(),
+            self.resources
+                .iter()
+                .map(resource_to_mcp)
+                .chain(skills::skill_resources())
+                .collect(),
         )))
     }
 
@@ -266,6 +273,9 @@ impl ServerHandler for HypercolorMcpServer {
     ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send + '_ {
         async move {
             let uri = request.uri;
+            if let Some(file) = skills::read_skill_file(&uri) {
+                return Ok(file.into());
+            }
             let Some(definition) = self.resources.iter().find(|resource| resource.uri == uri)
             else {
                 return Err(ErrorData::resource_not_found(
@@ -296,6 +306,22 @@ impl ServerHandler for HypercolorMcpServer {
             ])
             .into())
         }
+    }
+
+    fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListSkillsResult, ErrorData>> + Send + '_ {
+        ready(Ok(skills::list_skills()))
+    }
+
+    fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<GetSkillResult, ErrorData>> + Send + '_ {
+        ready(skills::get_skill(&request.uri))
     }
 
     fn list_prompts(

@@ -151,6 +151,7 @@ rmcp = { workspace = true }
 uuid = { workspace = true }
 clap = { workspace = true }
 toml = { workspace = true }
+yaml_serde = { workspace = true }
 cpal = { workspace = true }
 image = { workspace = true }
 turbojpeg = { workspace = true }
