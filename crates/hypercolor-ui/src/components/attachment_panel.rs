@@ -30,7 +30,8 @@ use crate::toasts;
 
 /// Held while a device's components or the layout that follows them are read,
 /// changed, and written back. Both are written whole, so two at once would
-/// each put back what the other had just replaced.
+/// each put back what the other had just replaced. Adding to the component
+/// library takes the same turn, or two saves would each add the same part.
 static WIRING_WRITES: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
 
 /// How long the device or the layout may take to answer while
@@ -150,6 +151,7 @@ pub fn WiringPanel(
             let first = shown_first(&channels);
             let hidden = first.iter().filter(|shown| !**shown).count();
             let templates = StoredValue::new(templates);
+            let zones = StoredValue::new(profile.suggested_zones);
             let bindings = RwSignal::new(profile.bindings);
             view! {
                 <section class="py-4">
@@ -182,6 +184,7 @@ pub fn WiringPanel(
                                         layout_name=layout_name
                                         bindings=bindings
                                         templates=templates
+                                        zones=zones
                                         device=device
                                         layouts=ctx.layouts_resource
                                     />
