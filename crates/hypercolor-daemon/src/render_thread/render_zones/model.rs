@@ -11,7 +11,7 @@ use hypercolor_types::audio::AudioData;
 #[cfg(test)]
 use hypercolor_types::canvas::PublishedSurface;
 use hypercolor_types::display::DisplayDescriptor;
-use hypercolor_types::event::LayerHealth;
+use hypercolor_types::event::{HypercolorEvent, LayerHealth};
 use hypercolor_types::lighting::LightingState;
 use hypercolor_types::media::MediaState;
 use hypercolor_types::net::NetStats;
@@ -529,6 +529,16 @@ pub(crate) struct ZoneEffectError {
     pub(crate) zone_id: ZoneId,
     pub(crate) zone_name: String,
     pub(crate) error: String,
+}
+
+impl ZoneEffectError {
+    pub(crate) fn event(&self) -> HypercolorEvent {
+        HypercolorEvent::EffectError {
+            effect_id: self.effect_id.clone(),
+            error: self.to_string(),
+            fallback: None,
+        }
+    }
 }
 
 #[derive(Clone)]

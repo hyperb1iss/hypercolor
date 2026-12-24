@@ -7,6 +7,7 @@
 //!
 //! [`ServoRenderer`]: crate::effect::servo::ServoRenderer
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -343,15 +344,24 @@ pub trait EffectRenderer: Send {
         false
     }
 
-    /// Whether the renderer has given up on its current content, for
-    /// example a page whose load failed or whose render has hung.
+    /// Why the renderer has given up on its current content, for example a
+    /// page whose load failed or whose render has hung. `None` while the
+    /// content renders or can still arrive, however slowly.
     ///
-    /// Only a rebuild retries such content, so the effect pool never hands
-    /// a failed renderer on to a layer that takes its layer's place:
-    /// replacing the layer, or applying its effect again, builds a fresh
-    /// one. Renderers that cannot fail this way keep the default.
+    /// Whatever a failed renderer draws stands in for its content, so the
+    /// render loop reports its layer failed with this reason. Only a rebuild
+    /// retries such content, so the effect pool never hands a failed renderer
+    /// on to a layer that takes its layer's place: replacing the layer, or
+    /// applying its effect again, builds a fresh one. Renderers that cannot
+    /// fail this way keep the default.
+    fn failure(&self) -> Option<Cow<'_, str>> {
+        None
+    }
+
+    /// Whether the renderer has given up on its current content. See
+    /// [`failure`](Self::failure).
     fn has_failed(&self) -> bool {
-        false
+        self.failure().is_some()
     }
 
     /// Tear down the renderer and release all resources.

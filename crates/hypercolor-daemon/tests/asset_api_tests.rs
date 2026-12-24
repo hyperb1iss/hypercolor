@@ -188,7 +188,7 @@ async fn asset_upload_list_metadata_blob_and_thumbnail_work() {
     );
     assert_eq!(
         blob.headers()
-            .get("x-content-type-options")
+            .get(http::header::X_CONTENT_TYPE_OPTIONS)
             .and_then(|value| value.to_str().ok()),
         Some("nosniff")
     );
@@ -210,7 +210,7 @@ async fn asset_upload_list_metadata_blob_and_thumbnail_work() {
     assert_eq!(
         thumbnail
             .headers()
-            .get("x-content-type-options")
+            .get(http::header::X_CONTENT_TYPE_OPTIONS)
             .and_then(|value| value.to_str().ok()),
         Some("nosniff")
     );

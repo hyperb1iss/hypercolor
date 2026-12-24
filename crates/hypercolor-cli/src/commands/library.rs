@@ -402,7 +402,7 @@ async fn execute_presets(
             let path = format!(
                 "/effects/{}/presets/{}/apply",
                 urlencoded(&effect_id),
-                urlencoded(&apply_args.preset)
+                urlencoded(&preset.id.to_string())
             );
             // The preset-apply body has no named contract on purpose: the
             // daemon builds it with serde_json, which widens the f32

@@ -41,6 +41,7 @@
 use std::error::Error as StdError;
 use std::ops::{Deref, DerefMut};
 
+use axum::body::Body;
 use axum::extract::multipart::MultipartRejection;
 use axum::extract::rejection::{
     BytesRejection, ExtensionRejection, JsonRejection, PathRejection, QueryRejection,
@@ -52,6 +53,7 @@ use axum::extract::{
     OptionalFromRequestParts, Path, Query, Request,
 };
 use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use serde::de::DeserializeOwned;
 
@@ -73,8 +75,10 @@ pub const API_BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 /// unsupported_media_type` (no JSON content type), or `413
 /// payload_too_large` (without a limit, which Axum does not expose).
 ///
-/// As `Option<ApiJson<T>>` it is absent when the request carries no
-/// `Content-Type`, matching `Option<axum::Json<T>>`.
+/// As `Option<ApiJson<T>>` it is absent when the request carries neither a
+/// `Content-Type` nor a body. A body with no type is refused like any other
+/// that does not say it is JSON: taken for absent, a request to clear one
+/// zone would clear them all.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApiJson<T>(pub T);
 
@@ -101,6 +105,16 @@ where
     type Rejection = DomainError;
 
     async fn from_request(request: Request, state: &S) -> Result<Option<Self>, Self::Rejection> {
+        if !request.headers().contains_key(CONTENT_TYPE) {
+            let (parts, body) = buffer_request(request).await?;
+            if body.is_empty() {
+                return Ok(None);
+            }
+            let request = Request::from_parts(parts, Body::from(body));
+            return <Self as FromRequest<S>>::from_request(request, state)
+                .await
+                .map(Some);
+        }
         <axum::Json<T> as OptionalFromRequest<S>>::from_request(request, state)
             .await
             .map(|body| body.map(|axum::Json(value)| Self(value)))

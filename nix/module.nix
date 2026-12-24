@@ -109,6 +109,7 @@ in
       "d %h/.config/hypercolor 0700 - - -"
       "d %h/.local/share/hypercolor 0700 - - -"
       "d %h/.local/state/hypercolor 0700 - - -"
+      "d %h/.cache/hypercolor 0700 - - -"
     ];
 
     systemd.user.services.hypercolor = {
@@ -150,6 +151,7 @@ in
           "%h/.config/hypercolor"
           "%h/.local/share/hypercolor"
           "%h/.local/state/hypercolor"
+          "%h/.cache/hypercolor"
         ];
         PrivateTmp = true;
         NoNewPrivileges = true;

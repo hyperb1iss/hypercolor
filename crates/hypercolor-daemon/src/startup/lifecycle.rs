@@ -191,8 +191,19 @@ impl DaemonState {
         activate_simulated_displays(&self.discovery_runtime(), &self.simulated_displays)
             .await
             .context("failed to activate virtual display simulators")?;
-        portable_setup.reconcile_active_bindings().await?;
-        self.spawn_portable_binding_worker(portable_setup);
+        // The worker listens before the first pass, so a scan that ends while
+        // that pass runs is still followed by one that sees its devices.
+        self.spawn_portable_binding_worker(portable_setup.clone());
+        match portable_setup.reconcile_active_bindings().await {
+            Ok(()) => {}
+            // Drivers can already be finding devices. Lights that turn up now
+            // get their saved settings from the worker, and are no reason to
+            // refuse to start.
+            Err(error @ crate::domain::DomainError::Conflict { .. }) => {
+                warn!(%error, "Saved lighting is waiting for device association reconciliation");
+            }
+            Err(error) => return Err(error.into()),
+        }
         let session_config = config.session.clone();
         let monitors = self
             .session_monitors
@@ -1013,7 +1024,7 @@ impl DaemonState {
                 );
 
                 let mut targets = Vec::new();
-                for driver_id in &report.registered_driver_ids {
+                for driver_id in &report.rescan_driver_ids {
                     match discovery::rescan_targets_for_driver(
                         driver_id,
                         &config,
@@ -1022,7 +1033,7 @@ impl DaemonState {
                         Ok(resolved) => targets.extend(resolved),
                         Err(error) => debug!(
                             driver_id,
-                            error, "no discovery target for a newly registered output backend"
+                            error, "no discovery target for a newly enabled driver"
                         ),
                     }
                 }

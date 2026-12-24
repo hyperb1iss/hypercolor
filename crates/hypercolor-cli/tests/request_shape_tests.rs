@@ -2272,3 +2272,46 @@ async fn scenes_compose_requires_an_explicit_save_even_when_the_recipe_disables_
     task.await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn library_presets_apply_by_name_sends_the_preset_id() -> Result<()> {
+    const EFFECT_ID: &str = "0198c5b6-1111-7000-8000-000000000004";
+    const PRESET_ID: &str = "0198c5b6-1111-7000-8000-0000000000aa";
+    let captured_uri: SharedUri = Arc::new(Mutex::new(None));
+    let router = Router::new()
+        .route(
+            "/api/v1/library/presets/{preset}",
+            get(|| async {
+                Json(serde_json::json!({
+                    "data": {
+                        "id": PRESET_ID,
+                        "name": "Night Mode",
+                        "description": null,
+                        "effect_id": EFFECT_ID,
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/api/v1/effects/{effect}/presets/{preset}/apply",
+            post(
+                |State(uri): State<SharedUri>, request_uri: Uri| async move {
+                    *uri.lock().await = Some(request_uri.to_string());
+                    Json(serde_json::json!({ "data": {} }))
+                },
+            ),
+        )
+        .with_state(Arc::clone(&captured_uri));
+    let (port, shutdown_tx, task) = spawn_server(router).await?;
+
+    let cli_result = run_hyper(port, &["library", "presets", "apply", "Night Mode"]).await;
+
+    let _ = shutdown_tx.send(());
+    task.await.context("test server task join failed")?;
+    cli_result?;
+    assert_eq!(
+        captured_uri.lock().await.as_deref(),
+        Some(format!("/api/v1/effects/{EFFECT_ID}/presets/{PRESET_ID}/apply").as_str())
+    );
+    Ok(())
+}

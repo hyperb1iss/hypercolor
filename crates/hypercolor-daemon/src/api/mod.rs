@@ -579,6 +579,22 @@ mod static_asset_surface_tests {
     }
 }
 
+/// Mark a response as data, for bytes that came from an effect or an upload.
+///
+/// This origin is trusted to control the lights, so a browser must not guess
+/// a document type for such bytes, and one opened as a page must get no
+/// scripts and no origin.
+pub(crate) fn keep_from_running(headers: &mut axum::http::HeaderMap) {
+    headers.insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        axum::http::header::CONTENT_SECURITY_POLICY,
+        axum::http::HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+}
+
 /// Whether `If-None-Match` lists this `ETag` (or `*`). A `GET` compares
 /// weakly (RFC 9110, 13.1.2), so `W/` on either side still matches.
 fn if_none_match_names(headers: &axum::http::HeaderMap, etag: &str) -> bool {

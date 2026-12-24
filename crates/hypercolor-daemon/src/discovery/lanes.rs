@@ -105,7 +105,7 @@ impl TargetLanes {
 
     /// Run background lifecycle work on `handle`. Returns `false`, without
     /// running it, once discovery has shut down.
-    pub(super) fn spawn_background<F>(&self, handle: &Handle, work: F) -> bool
+    pub(crate) fn spawn_background<F>(&self, handle: &Handle, work: F) -> bool
     where
         F: Future<Output = ()> + Send + 'static,
     {

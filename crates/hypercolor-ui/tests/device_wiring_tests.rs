@@ -6,13 +6,17 @@ use std::future::Future;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use hypercolor_types::attachment::ComponentTemplate;
 use hypercolor_ui::api::client::{install_http_transport, install_verified_daemon_connection};
 use hypercolor_ui::api::http_transport::{
     HttpMethod, HttpRequest, HttpRequestBody, HttpResponse, HttpTransport, HttpTransportError,
     HttpTransportFuture,
 };
 use hypercolor_ui::api::{ApiError, ComponentBinding, ComponentBindingSummary};
-use hypercolor_ui::components::attachment_panel::wiring::{Unwired, Wired, rebind, rewire};
+use hypercolor_ui::components::attachment_editor::{ComponentDraft, DraftRow};
+use hypercolor_ui::components::attachment_panel::wiring::{
+    Unwired, Wired, place_rows, rebind, rewire,
+};
 use serde_json::{Value, json};
 
 /// What becomes of a change sent to the device.
@@ -190,4 +194,106 @@ fn a_refused_change_is_not_in_place_even_when_the_device_shows_it() {
     let unwired = save_second_channel(Change::Refused, true).expect_err("refused");
     assert!(matches!(unwired.error, ApiError::Http { status: 500, .. }));
     assert!(unwired.bindings.is_none());
+}
+
+/// A component library that takes `room` more templates, then refuses.
+struct Library {
+    made: RefCell<Vec<ComponentTemplate>>,
+    room: Cell<usize>,
+}
+
+impl HttpTransport for Library {
+    fn send(&self, request: HttpRequest) -> HttpTransportFuture<'_> {
+        assert_eq!(request.path, "/api/v1/attachments/templates");
+        assert_eq!(request.method, HttpMethod::Post);
+        let HttpRequestBody::Bytes(bytes) = &request.body else {
+            panic!("a template is a JSON body");
+        };
+        let template: ComponentTemplate = serde_json::from_slice(bytes).expect("a template");
+        let status = match self.room.get().checked_sub(1) {
+            Some(room) => {
+                self.room.set(room);
+                self.made.borrow_mut().push(template.clone());
+                201
+            }
+            None => 500,
+        };
+        let mut data = serde_json::to_value(&template).expect("a template");
+        data["led_count"] = json!(template.led_count());
+        Box::pin(async move {
+            Ok(HttpResponse {
+                status,
+                headers: Vec::new(),
+                body: serde_json::to_vec(&json!({
+                    "data": data,
+                    "meta": {"api_version": "1.0", "request_id": "test", "timestamp": "1970-01-01T00:00:00Z"}
+                }))
+                .expect("valid response"),
+            })
+        })
+    }
+}
+
+fn library(room: usize) -> Rc<Library> {
+    let library = Rc::new(Library {
+        made: RefCell::default(),
+        room: Cell::new(room),
+    });
+    install_verified_daemon_connection("http://127.0.0.1:9420", None);
+    install_http_transport(library.clone()).expect("library installed");
+    library
+}
+
+fn ids(placed: &[ComponentBinding]) -> Vec<&str> {
+    placed
+        .iter()
+        .map(|binding| binding.template_id.as_str())
+        .collect()
+}
+
+#[test]
+fn parts_alike_share_one_template_across_rows_and_saves() {
+    let daemon = library(usize::MAX);
+    let mut known = Vec::new();
+    let mut matrix = DraftRow::new_strip(1);
+    matrix.kind = ComponentDraft::Matrix { cols: 8, rows: 2 };
+    let mut rows = vec![DraftRow::new_strip(30), DraftRow::new_strip(30), matrix];
+    rows[1].name = "Shelf".to_owned();
+
+    let first = ready(place_rows("channel-1", &rows, &mut known)).expect("placed");
+    assert_eq!(first[0].template_id, first[1].template_id);
+    assert_eq!(first[1].name.as_deref(), Some("Shelf"));
+    let offsets: Vec<_> = first.iter().map(|binding| binding.led_offset).collect();
+    assert_eq!(offsets, [0, 30, 60]);
+
+    // The same channel again, and another with the same strip.
+    let again = ready(place_rows("channel-1", &rows, &mut known)).expect("placed");
+    assert_eq!(ids(&again), ids(&first));
+    let other = ready(place_rows("channel-2", &rows[..1], &mut known)).expect("placed");
+    assert_eq!(ids(&other), ids(&first)[..1]);
+
+    let made = daemon.made.borrow();
+    let names: Vec<_> = made.iter().map(|template| template.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Custom Strip - 30 LEDs", "Custom Matrix - 8\u{d7}2"]
+    );
+}
+
+/// What was made before a save failed is there for the next try.
+#[test]
+fn a_retry_makes_only_what_is_still_missing() {
+    let daemon = library(1);
+    let mut known = Vec::new();
+    let rows = [DraftRow::new_strip(10), DraftRow::new_strip(20)];
+    ready(place_rows("channel-1", &rows, &mut known)).expect_err("the second is refused");
+    daemon.room.set(1);
+    ready(place_rows("channel-1", &rows, &mut known)).expect("placed");
+    let sizes: Vec<_> = daemon
+        .made
+        .borrow()
+        .iter()
+        .map(ComponentTemplate::led_count)
+        .collect();
+    assert_eq!(sizes, [10, 20]);
 }

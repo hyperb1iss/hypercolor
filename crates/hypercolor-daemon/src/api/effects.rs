@@ -664,6 +664,7 @@ fn effect_cover_response(
     if let Ok(value) = HeaderValue::from_str(&identity.content_type) {
         headers.insert(header::CONTENT_TYPE, value);
     }
+    super::keep_from_running(&mut headers);
     (headers, cover.bytes.clone()).into_response()
 }
 

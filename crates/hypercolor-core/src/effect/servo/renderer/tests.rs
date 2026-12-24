@@ -192,6 +192,11 @@ fn solid_canvas(width: u32, height: u32, r: u8, g: u8, b: u8) -> Canvas {
 }
 
 fn wait_for_load_completion(renderer: &mut ServoRenderer) {
+    wait_for_load_reply(renderer);
+    assert!(renderer.session.is_some(), "{:?}", renderer.load_failed);
+}
+
+fn wait_for_load_reply(renderer: &mut ServoRenderer) {
     // Wait for the helper's single reply and put it back for the renderer's
     // nonblocking poll. The helper owns the only sender.
     let task = renderer.load_task.as_mut().expect("queued Servo load");
@@ -201,7 +206,6 @@ fn wait_for_load_completion(renderer: &mut ServoRenderer) {
     task.response_rx = rx;
     renderer.poll_load_task();
     assert!(renderer.load_task.is_none());
-    assert!(renderer.session.is_some(), "{:?}", renderer.load_failed);
 }
 
 fn release_page_load(
@@ -674,12 +678,58 @@ fn init_and_render_return_before_servo_session_create_completes() {
     assert_worker_unloaded(&unload_rx, &stopped);
 }
 
-/// Whatever consumer asks, a page without a frame hands its layer none.
+/// Whatever consumer asks, a page without a frame hands its layer none, and
+/// however long it takes, a page that can still draw has not failed.
 fn assert_draws_nothing_yet(renderer: &mut ServoRenderer, input: &FrameInput<'_>) {
+    assert_eq!(renderer.failure(), None);
     let gpu = renderer.render_output(input).expect("render");
     assert!(matches!(gpu, EffectRenderOutput::Pending), "{gpu:?}");
     let cpu = renderer.render_cpu_output(input).expect("render");
     assert!(matches!(cpu, EffectRenderOutput::Pending), "{cpu:?}");
+}
+
+/// A page whose runtime copy cannot be written never loads. The renderer
+/// says what stopped it, not only which page it was, and draws nothing.
+#[test]
+fn a_page_that_cannot_be_prepared_fails_with_the_cause() {
+    let _lock = SHARED_WORKER_STATE_TEST_LOCK
+        .lock()
+        .expect("shared worker test lock");
+    reset_shared_servo_worker_state();
+
+    let (worker, _load_rx, _unload_rx, _stopped) = spawn_load_test_worker();
+    install_running_shared_worker(worker);
+
+    let page = page_fixture();
+    // A file where the cache folder belongs, so the folder cannot be made.
+    let cache_dir = crate::config::paths::servo_runtime_cache_dir();
+    std::fs::create_dir_all(cache_dir.parent().expect("cache folder has a parent"))
+        .expect("create the cache folder's parent");
+    std::fs::write(&cache_dir, "in the way").expect("block the cache folder");
+
+    let mut renderer = ServoRenderer::new();
+    renderer
+        .init_with_canvas_size(&html_metadata(page.source_path.clone()), 640, 480)
+        .expect("renderer should queue initialization");
+    wait_for_load_reply(&mut renderer);
+
+    let reason = renderer.failure().expect("the load failed").into_owned();
+    assert!(
+        reason.contains("effect.html")
+            && reason.contains("failed to create Servo runtime cache directory"),
+        "the reason should name the page and what stopped it: {reason}"
+    );
+    assert!(!renderer.is_warming(), "nothing more can arrive");
+    let input = frame_input_with(1.0 / 30.0, 1, &SILENCE, &DEFAULT_INTERACTION, 4, 3);
+    let output = renderer.render_cpu_output(&input).expect("render");
+    let canvas = output
+        .as_cpu_canvas()
+        .expect("a failed page is not pending");
+    assert_eq!(canvas.get_pixel(0, 0), Rgba::TRANSPARENT);
+
+    renderer.destroy();
+    assert_eq!(renderer.failure(), None);
+    reset_shared_servo_worker_state();
 }
 
 #[test]

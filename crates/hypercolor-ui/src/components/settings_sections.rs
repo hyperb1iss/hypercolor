@@ -33,7 +33,7 @@ mod input;
 mod openrgb;
 mod session;
 
-use input::MacosSystemSettingsButton;
+use input::MacosPermissionRow;
 
 pub use about::AboutSection;
 pub use appearance::AppearanceSection;
@@ -237,7 +237,7 @@ pub fn CaptureSection(
             capture_status.refetch();
         });
     };
-    let authorize_screen = move |_| {
+    let authorize_screen = Callback::new(move |()| {
         if authorizing.get_untracked() {
             return;
         }
@@ -250,7 +250,7 @@ pub fn CaptureSection(
             set_authorizing.set(false);
             capture_status.refetch();
         });
-    };
+    });
 
     view! {
         <SettingsSection id="capture" title="Screen capture" icon=LuMonitor>
@@ -267,25 +267,12 @@ pub fn CaptureSection(
                     .and_then(Result::ok)
                     .is_some_and(|status| macos_screen_needs_authorization(&status.input))
             }>
-                <SettingRow
-                    label="Screen Recording"
-                    description="Open Screen Recording in System Settings, turn on Hypercolor, then come back here."
-                    policy=RowPolicy::local()
-                >
-                    <div class="flex flex-wrap items-center gap-2">
-                        <MacosSystemSettingsButton
-                            pane=crate::tauri_bridge::MacosSystemSettingsPane::ScreenRecording
-                        />
-                        <button
-                            type="button"
-                            class=SETTINGS_BUTTON_ACCENT
-                            disabled=move || !enabled.get() || authorizing.get()
-                            on:click=authorize_screen
-                        >
-                            {move || if authorizing.get() { "Asking…" } else { "Allow" }}
-                        </button>
-                    </div>
-                </SettingRow>
+                <MacosPermissionRow
+                    pane=crate::tauri_bridge::MacosSystemSettingsPane::ScreenRecording
+                    asking=authorizing
+                    disabled=Signal::derive(move || !enabled.get())
+                    on_allow=authorize_screen
+                />
             </Show>
             {move || capture_status
                 .get()

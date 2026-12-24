@@ -193,11 +193,7 @@ ISO boards have an Enter key and a left Shift the matrix has no cell for. Their 
 
 ### 4.5 Channel values
 
-v1 firmware writes the PWM duty it is given. The vendor SDK runs each channel through its own gamma lookup first (and quantises to RGB565 along the way, an artefact of its shared matrix buffer). Hypercolor instead decodes the sRGB transfer curve (IEC 61966-2-1) so PWM duty is proportional to linear light: `pwm = round(255 * srgb_to_linear(value / 255))`.
-
-| sRGB | 0 | 1 | 10 | 64 | 128 | 192 | 254 | 255 |
-|---|---|---|---|---|---|---|---|---|
-| PWM | 0 | 0 | 1 | 13 | 55 | 134 | 253 | 255 |
+v1 firmware writes the PWM duty it is given. The vendor SDK runs each channel through its own gamma lookup first (and quantises to RGB565 along the way, an artefact of its shared matrix buffer). Hypercolor declares `DeviceColorSpace::Rgb` for v1, so the engine decodes the sRGB transfer curve once in its output stage and the encoder writes the linear bytes unchanged.
 
 ### 4.6 Golden checksums
 
@@ -256,7 +252,7 @@ v2 and multi-report colour reports carry the matrix as 126 little-endian 16-bit 
 | `FF FF FF` | `0xFFFF` | `FF FF` |
 | `01 02 03` | `0x0000` | `00 00` |
 
-The firmware corrects colour on the board, so the cells take the sRGB values directly.
+The firmware corrects colour on the board, so the cells take the sRGB values directly. v2 and multi-report boards declare `DeviceColorSpace::Srgb`.
 
 ### 5.3 Responses
 
@@ -342,7 +338,7 @@ The write is always 2047 bytes, the longest report plus its ID, which is the len
 |---|---|
 | `drivers/wooting/types.rs` | VIDs, usage pages, command IDs, report sizes, `GamepadMode`, `WootingInterface` (v1, v2 with packet size, multi-report), `WootingModel` geometry |
 | `drivers/wooting/packet.rs` | Zerocopy report structs with compile-time size assertions, RGB565 packing, matrix fill, CRC-16/XMODEM |
-| `drivers/wooting/v1.rs` | §4 LED index matrix, PWM register layout, part addressing, sRGB decode |
+| `drivers/wooting/v1.rs` | §4 LED index matrix, PWM register layout, part addressing |
 | `drivers/wooting/protocol.rs` | `WootingProtocol`: one encoder per model and generation, `encode_frame_into` over `CommandBuffer`, `Cow` normalization |
 | `drivers/wooting/devices.rs` | `MODELS` table, gamepad-variant expansion, descriptors, `transport_for` |
 
@@ -411,7 +407,7 @@ No test opens a device. `crates/hypercolor-hal/tests/`:
 
 | File | Asserts |
 |---|---|
-| `wooting_protocol_tests.rs` | RGB565 table (§5.2), CRC check value, feature commands per generation (§5.1), multi-report frame length, header and 21-column stride (§7), 60% row offset and UwU grid (§2.2), v2 large report and small-packet split (§6), v1 register layout, sRGB decode table, golden checksums, ANSI to ISO mirroring, numpad chip (§4), zone geometry, truncate and pad, command-buffer reuse without reallocation |
+| `wooting_protocol_tests.rs` | RGB565 table (§5.2), CRC check value, feature commands per generation (§5.1), multi-report frame length, header and 21-column stride (§7), 60% row offset and UwU grid (§2.2), v2 large report and small-packet split (§6), v1 register layout, channel bytes as PWM duty, golden checksums, colour space per generation, ANSI to ISO mirroring, numpad chip (§4), zone geometry, truncate and pad, command-buffer reuse without reallocation |
 | `wooting_devices_tests.rs` | Every VID/PID in §2 resolves to exactly one descriptor and protocol ID; §2.3 products stay unregistered; gamepad variants agree; each generation binds its usage page and report length; every transport rides the host HID stack and selects the vendor collection by usage page; the hidapi and hidraw transport sources contain no interface claim or detach call (a textual guard on the source, not behavioral proof) |
 | `udev_rules_tests.rs` | Checked against its own evidence table (the two §8.3 rows with their sources), not against driver metadata: each evidenced PID has exactly its interface-scoped rule, every other registered Wooting product has none, no Wooting rule opens the USB device node, and every Wooting rule excludes the boot keyboard class |
 

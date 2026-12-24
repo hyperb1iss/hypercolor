@@ -33,7 +33,6 @@ pub fn DiscoverySection(
     let discovery_drivers = Signal::derive(move || {
         let mut drivers = discovery_driver_settings(&driver_modules.get());
         drivers.retain(|driver| driver.id != OPENRGB_DRIVER);
-        drivers.sort_by_key(|driver| !matches!(driver.id.as_str(), "usb" | "smbus"));
         drivers
     });
     let openrgb = Memo::new(move |_| {
@@ -310,10 +309,11 @@ fn DiscoveryDriverRow(
     on_change: Callback<(String, serde_json::Value)>,
 ) -> impl IntoView {
     let key = setting.key.clone();
-    let (label, facts) = driver_copy(&setting);
+    let label = setting.label.clone();
+    let facts = driver_facts(&setting);
     view! {
         <SettingBlock
-            keywords=format!("{label} {facts} {} {}", setting.id, setting.label)
+            keywords=format!("{label} {facts} {}", setting.id)
             class="flex items-start justify-between gap-4 py-2"
         >
             <div class="min-w-0">
@@ -333,26 +333,9 @@ fn DiscoveryDriverRow(
     }
 }
 
-/// What a row calls a driver, and the line under it. The daemon names its
-/// two local transports after the bus they use; people know them by what is
-/// plugged in.
-fn driver_copy(setting: &DiscoveryDriverSetting) -> (String, String) {
-    match setting.id.as_str() {
-        "usb" => {
-            return (
-                "USB devices".to_owned(),
-                "Keyboards, mice, fans, and lighting hubs".to_owned(),
-            );
-        }
-        "smbus" => {
-            return (
-                "Motherboard and memory".to_owned(),
-                "Lights built into the board and RAM".to_owned(),
-            );
-        }
-        _ => {}
-    }
-    let facts = setting
+/// The line under a driver's name.
+fn driver_facts(setting: &DiscoveryDriverSetting) -> String {
+    setting
         .transport_labels
         .iter()
         .filter(|transport| !setting.label.contains(transport.as_str()))
@@ -360,8 +343,7 @@ fn driver_copy(setting: &DiscoveryDriverSetting) -> (String, String) {
         .chain(setting.supports_pairing.then_some("needs pairing"))
         .chain(setting.hint)
         .collect::<Vec<_>>()
-        .join(", ");
-    (setting.label.clone(), facts)
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -381,21 +363,12 @@ mod tests {
     }
 
     #[test]
-    fn local_transports_are_named_for_what_is_plugged_in() {
-        for (id, label) in [("usb", "USB Transport"), ("smbus", "SMBus Transport")] {
-            let (name, facts) = driver_copy(&setting(id, label, &["USB"]));
-            assert!(!name.contains("Transport"), "{name}");
-            assert!(!facts.is_empty());
-        }
-    }
-
-    #[test]
     fn a_driver_s_line_never_repeats_its_name() {
-        let (_, facts) = driver_copy(&setting("adalight", "Adalight Serial", &["Serial"]));
-        assert_eq!(facts, "");
+        let adalight = setting("adalight", "Adalight Serial", &["Serial"]);
+        assert_eq!(driver_facts(&adalight), "");
 
         let mut hue = setting("hue", "Philips Hue", &["Network"]);
         hue.supports_pairing = true;
-        assert_eq!(driver_copy(&hue).1, "Network, needs pairing");
+        assert_eq!(driver_facts(&hue), "Network, needs pairing");
     }
 }

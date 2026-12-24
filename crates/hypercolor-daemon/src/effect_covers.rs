@@ -26,9 +26,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::resource_summary::{effect_cover_image_path, html_effect_source_path};
 
-/// Content type of curated override art.
-const CURATED_CONTENT_TYPE: &str = "image/webp";
-
 /// A cover's bytes and the identity they hash to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EffectCover {
@@ -275,7 +272,16 @@ fn remember(key: String, sources: CoverSources, identity: Option<CoverIdentity>)
 fn read_curated(metadata: &EffectMetadata) -> Option<EffectCover> {
     let path = effect_cover_image_path(metadata)?;
     match std::fs::read(&path) {
-        Ok(bytes) => Some(named(CURATED_CONTENT_TYPE.to_owned(), bytes)),
+        Ok(bytes) => {
+            let cover = named_image(bytes);
+            if cover.is_none() {
+                warn!(
+                    path = %path.display(),
+                    "Curated effect cover is not an image; falling back to inline cover"
+                );
+            }
+            cover
+        }
         Err(error) => {
             warn!(
                 path = %path.display(),
@@ -288,18 +294,24 @@ fn read_curated(metadata: &EffectMetadata) -> Option<EffectCover> {
 }
 
 /// Decode the `data:image/<type>;base64,` cover an HTML effect declares in
-/// its `<meta cover>` tag.
+/// its `<meta cover>` tag. The declared type is ignored: the page chose it,
+/// and the bytes say what they are.
 fn read_inline(metadata: &EffectMetadata) -> Option<EffectCover> {
     let path = html_effect_source_path(metadata)?;
     let html = std::fs::read_to_string(path).ok()?;
     let cover = hypercolor_core::effect::parse_html_effect_metadata(&html).cover?;
-    let (declaration, payload) = cover.split_once(";base64,")?;
-    let content_type = declaration.strip_prefix("data:")?.to_ascii_lowercase();
-    if !content_type.starts_with("image/") {
-        return None;
-    }
+    let (_, payload) = cover.split_once(";base64,")?;
     match BASE64_STANDARD.decode(payload) {
-        Ok(bytes) => Some(named(content_type, bytes)),
+        Ok(bytes) => {
+            let cover = named_image(bytes);
+            if cover.is_none() {
+                warn!(
+                    effect = %metadata.name,
+                    "Effect declared an inline cover that is not a PNG, JPEG, WebP or GIF"
+                );
+            }
+            cover
+        }
         Err(error) => {
             warn!(
                 effect = %metadata.name,
@@ -309,6 +321,21 @@ fn read_inline(metadata: &EffectMetadata) -> Option<EffectCover> {
             None
         }
     }
+}
+
+/// Name a cover by what its bytes are, or refuse it.
+///
+/// Covers are served from the daemon's own origin, where a document could
+/// call the API as the user. Only raster formats pass: SVG is a document.
+fn named_image(bytes: Vec<u8>) -> Option<EffectCover> {
+    let content_type = match image::guess_format(&bytes).ok()? {
+        image::ImageFormat::Png => "image/png",
+        image::ImageFormat::Jpeg => "image/jpeg",
+        image::ImageFormat::WebP => "image/webp",
+        image::ImageFormat::Gif => "image/gif",
+        _ => return None,
+    };
+    Some(named(content_type.to_owned(), bytes))
 }
 
 fn named(content_type: String, bytes: Vec<u8>) -> EffectCover {

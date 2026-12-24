@@ -420,10 +420,7 @@ fn binary_response(
         HeaderValue::from_str(&content_type)
             .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
     );
-    headers.insert(
-        "x-content-type-options",
-        HeaderValue::from_static("nosniff"),
-    );
+    super::keep_from_running(&mut headers);
     if let Some(content_disposition) = content_disposition {
         headers.insert(header::CONTENT_DISPOSITION, content_disposition);
     }

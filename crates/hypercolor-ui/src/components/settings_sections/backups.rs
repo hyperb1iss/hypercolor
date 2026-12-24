@@ -70,9 +70,11 @@ pub fn BackupsSection() -> impl IntoView {
             }
             busy.set(false);
             match result {
-                Ok(Ok(())) => status.set(Some("Backup downloaded.".into())),
+                Ok(Ok(api::backups::BackupDownload::Saved)) => {
+                    status.set(Some("Backup downloaded.".into()));
+                }
+                Ok(Ok(api::backups::BackupDownload::Cancelled)) | Err(_) => {}
                 Ok(Err(problem)) => error.set(Some(problem.to_string())),
-                Err(_) => {}
             }
         });
     };

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -43,7 +44,7 @@ pub struct WebViewportRenderer {
     url_dirty_at: Option<Instant>,
     loaded_url: Option<String>,
     preview_canvas: Option<Canvas>,
-    load_failed: bool,
+    load_failed: Option<String>,
 }
 
 /// Matches Spec 46 § 8.1 — both axes share the same 0..32768 upper
@@ -70,7 +71,7 @@ impl WebViewportRenderer {
             url_dirty_at: None,
             loaded_url: None,
             preview_canvas: None,
-            load_failed: false,
+            load_failed: None,
         }
     }
 
@@ -120,7 +121,7 @@ impl WebViewportRenderer {
             None => Ok(()),
         });
         self.url_dirty_at = None;
-        self.load_failed = loaded.is_err();
+        self.load_failed = loaded.as_ref().err().map(|error| format!("{error:#}"));
         if loaded.is_ok() {
             self.url.clone_from(&url);
             self.loaded_url = Some(url);
@@ -154,7 +155,7 @@ impl WebViewportRenderer {
 
     /// Whether the page at the current URL has yet to show a frame, and can.
     fn awaits_page(&self) -> bool {
-        !self.load_failed && (self.url_dirty_at.is_some() || self.preview_canvas.is_none())
+        self.load_failed.is_none() && (self.url_dirty_at.is_some() || self.preview_canvas.is_none())
     }
 
     fn maybe_reload(&mut self, time_secs: f64) -> anyhow::Result<()> {
@@ -193,13 +194,13 @@ impl EffectRenderer for WebViewportRenderer {
         validate_web_url(&url)?;
         if let Err(error) = session.load_url(&url) {
             note_servo_session_error("web viewport initial URL load failed", &error);
-            self.load_failed = true;
+            self.load_failed = Some(format!("{error:#}"));
             self.loaded_url = None;
             let _ = session.load_url(BLANK_URL);
         } else {
             self.url.clone_from(&url);
             self.loaded_url = Some(url);
-            self.load_failed = false;
+            self.load_failed = None;
         }
         let _ = session.request_render_cpu(Vec::new())?;
         self.last_refresh_time_secs = Some(0.0);
@@ -218,7 +219,7 @@ impl EffectRenderer for WebViewportRenderer {
         }
         // A page that failed draws nothing over the layers below it, and the
         // session still holds the page before it.
-        if self.load_failed {
+        if self.load_failed.is_some() {
             canvas.fill(Rgba::TRANSPARENT);
             return Ok(());
         }
@@ -292,8 +293,8 @@ impl EffectRenderer for WebViewportRenderer {
         self.session.is_some() && self.awaits_page()
     }
 
-    fn has_failed(&self) -> bool {
-        self.load_failed
+    fn failure(&self) -> Option<Cow<'_, str>> {
+        self.load_failed.as_deref().map(Cow::Borrowed)
     }
 
     fn park(&mut self) {
@@ -315,7 +316,7 @@ impl EffectRenderer for WebViewportRenderer {
                         if normalized != self.url {
                             self.url = normalized;
                             self.loaded_url = None;
-                            self.load_failed = false;
+                            self.load_failed = None;
                             self.preview_canvas = None;
                             self.url_dirty_at = Some(Instant::now());
                         }
@@ -387,7 +388,7 @@ impl EffectRenderer for WebViewportRenderer {
         self.preview_canvas = None;
         self.loaded_url = None;
         self.url_dirty_at = None;
-        self.load_failed = false;
+        self.load_failed = None;
         // Scroll is bound to the session, so a fresh session must
         // re-dispatch the current scroll on its first paint.
         self.last_applied_scroll = None;
@@ -711,8 +712,9 @@ mod tests {
         assert!(!renderer.awaits_page(), "the new page shows");
 
         renderer.preview_canvas = None;
-        renderer.load_failed = true;
+        renderer.load_failed = Some("the page cannot load".to_owned());
         assert!(!renderer.awaits_page(), "the page cannot load");
+        assert_eq!(renderer.failure().as_deref(), Some("the page cannot load"));
     }
 
     #[test]

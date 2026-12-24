@@ -2339,6 +2339,60 @@ async fn persistent_effect_failure_reports_once_per_transition() {
     );
 }
 
+/// A page that cannot load is one zone's trouble. Its `EffectError` reaches
+/// the bus once, on the frame its layer fails, and the zone beside it keeps
+/// its color, because the scene itself renders.
+#[cfg(feature = "servo")]
+#[tokio::test]
+async fn a_page_that_cannot_load_reports_once_and_leaves_its_neighbor_lit() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut scene = make_scene("Missing Page");
+    scene.transition.duration_ms = 0;
+    scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Cpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    let page_id =
+        super::layers::register_missing_page(&mut *pipeline.state.effect_registry.write().await);
+    set_effect_zone(&mut scene.zones[1], page_id, HashMap::new());
+    let mut events = pipeline.state.event_bus.subscribe_all();
+    pipeline.update_scene(scene.clone()).await;
+
+    let mut counts = EffectEventCounts::default();
+    for _ in 0..MAX_WAIT_FRAMES {
+        let _ = pipeline.frame().await;
+        counts = drain_effect_events(&mut events);
+        if counts.errors > 0 {
+            break;
+        }
+    }
+    assert_eq!(counts.errors, 1, "the failed load should publish its error");
+
+    for _ in 0..8 {
+        let frame = pipeline.frame().await;
+        assert_eq!(
+            zone_led(&frame, "zone_red"),
+            Some([255, 0, 0]),
+            "the zone beside the failed page should stay lit: {}",
+            frame_summary(&frame)
+        );
+    }
+    assert_eq!(
+        drain_effect_events(&mut events).errors,
+        0,
+        "the error should not publish on every frame"
+    );
+}
+
 /// A scene that keeps failing after its zones rendered publishes black, but
 /// keeps its admitted zone resources: it does not tear down and rebuild its
 /// effect pool and layer registry every frame, so its layers report their

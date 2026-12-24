@@ -1,7 +1,7 @@
 //! Live driver registration (Spec 81 §2.3): enabling a driver registers its
 //! output backend, disabling it disconnects its devices and unregisters.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -167,6 +167,28 @@ impl DiscoveryCapability for CountingDiscoveryDriver {
     ) -> Result<DiscoveryBatch, DriverError> {
         self.scans.fetch_add(1, Ordering::Relaxed);
         Ok(DiscoveryBatch::complete([]))
+    }
+}
+
+static FAMILY_DESCRIPTOR: DriverDescriptor = DriverDescriptor::new(
+    "fixture-family",
+    "Fixture Family",
+    DriverTransportKind::Bridge,
+    false,
+    false,
+);
+
+/// A device family that sends its output through the fixture bridge, the way
+/// USB families share one backend.
+struct FamilyDriver;
+
+impl DriverModule for FamilyDriver {
+    fn descriptor(&self) -> &'static DriverDescriptor {
+        &FAMILY_DESCRIPTOR
+    }
+
+    fn output(&self) -> OutputBinding<'_> {
+        OutputBinding::Shared(BackendId::new("fixture-bridge").expect("valid backend id"))
     }
 }
 
@@ -447,8 +469,8 @@ async fn flipping_a_driver_registers_then_unregisters_its_output_backend() {
             .expect("reconcile with the driver enabled");
     assert_eq!(report.registered, vec!["fixture-bridge".to_owned()]);
     assert_eq!(
-        report.registered_driver_ids,
-        vec!["fixture-bridge".to_owned()]
+        report.rescan_driver_ids,
+        BTreeSet::from(["fixture-bridge".to_owned()])
     );
     assert!(report.unregistered.is_empty());
     {
@@ -623,6 +645,57 @@ async fn flipping_a_driver_registers_then_unregisters_its_output_backend() {
 }
 
 #[tokio::test]
+async fn turning_on_a_family_whose_backend_already_runs_asks_for_a_scan() {
+    let mut registry = DriverModuleRegistry::new();
+    registry
+        .register(FixtureDriver {
+            counters: Arc::new(Counters::default()),
+        })
+        .expect("fixture driver should register");
+    registry
+        .register(FamilyDriver)
+        .expect("family driver should register");
+    let (state, _tmp) = isolated_state(registry);
+    let runtime = state.driver_host().discovery_runtime();
+    let registry = Arc::clone(state.driver_registry());
+    let host = Arc::clone(state.driver_host());
+    let config = |family: DriverConfigEntry| {
+        let mut config = config_with_fixture(true);
+        config.drivers.insert("fixture-family".to_owned(), family);
+        config
+    };
+    let off = config(DriverConfigEntry::disabled(BTreeMap::new()));
+    let on = config(DriverConfigEntry::enabled(BTreeMap::new()));
+    reconcile_driver_output_backends(&runtime, &registry, host.as_ref(), &off, None)
+        .await
+        .expect("startup reconcile");
+
+    let report =
+        reconcile_driver_output_backends(&runtime, &registry, host.as_ref(), &on, Some(&off))
+            .await
+            .expect("reconcile with the family turned on");
+    assert!(report.registered.is_empty(), "the shared backend was up");
+    assert_eq!(
+        report.rescan_driver_ids,
+        BTreeSet::from(["fixture-family".to_owned()])
+    );
+    assert!(!report.is_empty(), "the scan is work for the caller");
+
+    for (current, previous) in [(&on, &on), (&off, &on)] {
+        let report = reconcile_driver_output_backends(
+            &runtime,
+            &registry,
+            host.as_ref(),
+            current,
+            Some(previous),
+        )
+        .await
+        .expect("reconcile without a newly enabled driver");
+        assert!(report.rescan_driver_ids.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn daemon_owned_backends_are_never_unregistered() {
     let (state, _tmp) = isolated_state(DriverModuleRegistry::new());
     let runtime = state.driver_host().discovery_runtime();
@@ -751,7 +824,10 @@ async fn changing_enabled_driver_settings_rebuilds_output_and_requests_discovery
     .await
     .expect("settings rebuild");
     assert_eq!(report.disconnected_devices, vec![id]);
-    assert_eq!(report.registered_driver_ids, vec!["fixture-bridge"]);
+    assert_eq!(
+        report.rescan_driver_ids,
+        BTreeSet::from(["fixture-bridge".to_owned()])
+    );
     assert_eq!(report.unregistered, vec!["fixture-bridge"]);
     assert_eq!(report.registered, vec!["fixture-bridge"]);
     assert_eq!(counters.disconnects.load(Ordering::Relaxed), 1);
