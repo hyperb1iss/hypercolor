@@ -35,7 +35,7 @@ use super::{
     map_tahoe_selection_capabilities, nonzero_telemetry, pixel_format_name, timing_status,
     transfer_function_name,
 };
-use super::{MacosSurfacePool, NativeCaptureControl};
+use super::{MacosSurfacePool, NativeCaptureControl, RecentAnswer};
 
 impl CaptureWorker {
     fn exact_command_endpoint(&self) -> MacosExactCommandEndpoint {
@@ -168,6 +168,7 @@ impl MacosScreenCaptureInput {
             compute_capacity_policy,
             Arc::new(NativeCaptureControl {
                 session,
+                screen_authorized: RecentAnswer::default(),
                 clock,
                 host_capabilities,
             }),

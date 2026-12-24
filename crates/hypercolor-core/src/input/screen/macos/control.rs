@@ -6,8 +6,10 @@ use super::{
     Instant, MacosCaptureCallbackDiagnostics, MacosCaptureControl, MacosCaptureSelection,
     MacosFrameMailbox, MacosScreenAuthorizationState, MacosScreenCaptureSession,
     MacosScreenshotReferenceCapture, NativeCaptureControl, NativeProtectedSourceState,
-    NativeTahoeSelectionCapabilities, mpsc,
+    NativeTahoeSelectionCapabilities, lock, mpsc,
 };
+use std::sync::Mutex;
+use std::time::Duration;
 
 impl StreamRequest {
     #[cfg(feature = "macos-capture-fixtures")]
@@ -28,6 +30,33 @@ impl StreamRequest {
     }
 }
 
+/// How long one answer about Screen Recording permission stands. Every
+/// capture poll asks, and each question costs a round trip to the system's
+/// permission service.
+pub(super) const AUTHORIZATION_RECHECK: Duration = Duration::from_secs(1);
+
+/// A system answer that is asked for again only once it is old.
+#[derive(Default)]
+pub(super) struct RecentAnswer(Mutex<Option<(Instant, bool)>>);
+
+impl RecentAnswer {
+    pub(super) fn get(&self, now: Instant, ask: impl FnOnce() -> bool) -> bool {
+        let mut recent = lock(&self.0);
+        if let Some((asked_at, answer)) = *recent
+            && now.saturating_duration_since(asked_at) < AUTHORIZATION_RECHECK
+        {
+            return answer;
+        }
+        let answer = ask();
+        *recent = Some((now, answer));
+        answer
+    }
+
+    pub(super) fn forget(&self) {
+        *lock(&self.0) = None;
+    }
+}
+
 impl MacosCaptureControl for NativeCaptureControl {
     fn mailbox(&self) -> MacosFrameMailbox {
         self.session.mailbox()
@@ -42,7 +71,9 @@ impl MacosCaptureControl for NativeCaptureControl {
     }
 
     fn request_authorization(&self) -> NativeProtectedSourceState {
-        self.session.request_authorization()
+        let state = self.session.request_authorization();
+        self.screen_authorized.forget();
+        state
     }
 
     fn status(&self) -> NativeProtectedSourceState {
@@ -75,7 +106,10 @@ impl MacosCaptureControl for NativeCaptureControl {
     }
 
     fn authorization(&self) -> MacosScreenAuthorizationState {
-        if MacosScreenCaptureSession::screen_authorized() {
+        if self
+            .screen_authorized
+            .get(Instant::now(), MacosScreenCaptureSession::screen_authorized)
+        {
             MacosScreenAuthorizationState::Authorized
         } else if self.session.status() == NativeProtectedSourceState::PermissionDenied {
             MacosScreenAuthorizationState::Denied
