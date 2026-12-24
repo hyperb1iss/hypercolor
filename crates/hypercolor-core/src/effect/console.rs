@@ -11,9 +11,11 @@
 //! the author's file before an entry is recorded.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use url::Url;
 
 /// Entries retained before the oldest are evicted.
 pub const CONSOLE_JOURNAL_CAPACITY: usize = 512;
@@ -21,6 +23,17 @@ pub const CONSOLE_JOURNAL_CAPACITY: usize = 512;
 /// Longest message the journal stores, in characters. Longer messages keep
 /// their head and gain a truncation marker, which bounds the journal's memory.
 pub const MAX_CONSOLE_MESSAGE_CHARS: usize = 2000;
+
+/// `message` without the folder its page lives in, for a reader who should
+/// not learn where on the computer that is. File names and lines stay.
+#[must_use]
+pub fn without_folder(message: &str, folder: &Path) -> String {
+    let message = Url::from_directory_path(folder).map_or_else(
+        |()| message.to_owned(),
+        |url| message.replace(url.as_str(), ""),
+    );
+    message.replace(&format!("{}{MAIN_SEPARATOR}", folder.display()), "")
+}
 
 static GLOBAL_JOURNAL: LazyLock<EffectConsoleJournal> =
     LazyLock::new(|| EffectConsoleJournal::with_capacity(CONSOLE_JOURNAL_CAPACITY));

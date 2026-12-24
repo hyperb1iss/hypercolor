@@ -30,6 +30,7 @@ use crate::domain;
 use crate::api::extract::{ApiJson, ApiMultipart, ApiPath, ApiQuery, ApiRequestExtension};
 use crate::api::security::RequestAuthContext;
 use crate::domain::effect::RequestedTransition;
+use crate::domain::effect::guest::{EffectAuthor, guest_effects_dir, guest_refusals};
 use crate::domain::{DomainError, MutationContext, ResourceKind};
 use crate::resource_summary::{
     EffectListIncludes, effect_cover_image_url, effect_network_access, effect_summary,
@@ -426,6 +427,7 @@ pub async fn get_effect_console(
             .unwrap_or(domain::effect::console::DEFAULT_CONSOLE_LIMIT),
         effect: query.effect,
         level: query.level.unwrap_or_default(),
+        guest_pages_in: None,
     };
     match domain::effect::console::read_console(
         &state.domains.effects,
@@ -479,7 +481,14 @@ pub async fn install_effect(
     };
 
     let console_after = domain::effect::console::console_cursor(EffectConsoleJournal::global());
-    match install_html_effect(state.as_ref(), file_name.as_deref(), &html).await {
+    match install_html_effect(
+        state.as_ref(),
+        EffectAuthor::Owner,
+        file_name.as_deref(),
+        &html,
+    )
+    .await
+    {
         Ok(installed) => envelope::created(InstalledEffectResponse {
             id: installed.metadata.id.to_string(),
             network: effect_network_access(&installed.metadata),
@@ -519,7 +528,7 @@ impl From<EffectInstallError> for DomainError {
     }
 }
 
-/// Validate one HTML effect and install it into the user effects directory.
+/// Validate one HTML effect and install it into its author's folder.
 ///
 /// The file is named after `file_name`'s stem, or the page title when no name
 /// is given. Installing over an existing stem replaces that effect in place:
@@ -527,6 +536,7 @@ impl From<EffectInstallError> for DomainError {
 /// page on their next frame instead of a `-2` copy appearing beside it.
 pub(crate) async fn install_html_effect(
     state: &AppState,
+    author: EffectAuthor,
     file_name: Option<&str>,
     html: &str,
 ) -> Result<domain::effect::InstalledEffect, EffectInstallError> {
@@ -539,7 +549,17 @@ pub(crate) async fn install_html_effect(
         || sanitize_effect_filename_stem(&validated.title),
         sanitize_effect_filename_stem,
     );
-    let installed_path = user_effects_install_dir(state).join(format!("{preferred_stem}.html"));
+    let folder = match author {
+        EffectAuthor::Owner => user_effects_install_dir(state),
+        EffectAuthor::Guest => guest_effects_dir(&state.data_dir),
+    };
+    let installed_path = folder.join(format!("{preferred_stem}.html"));
+    if author == EffectAuthor::Guest {
+        let refusals = guest_refusals(&installed_path, html);
+        if !refusals.is_empty() {
+            return Err(EffectInstallError::Invalid(refusals));
+        }
+    }
     let installed = state
         .domains
         .effects
@@ -726,8 +746,10 @@ async fn next_uploaded_html_field(
 }
 
 fn validate_uploaded_html(html: &str) -> Result<ValidatedUploadedHtml, Vec<String>> {
+    // Parsed from the page itself, as the loader does. The parser strips
+    // comments too, and stripping twice could hide a tag the loader sees.
+    let parsed = parse_html_effect_metadata(html);
     let sanitized = strip_html_comments(html);
-    let parsed = parse_html_effect_metadata(&sanitized);
     let mut errors = Vec::new();
 
     if extract_html_title(&sanitized).is_none() {

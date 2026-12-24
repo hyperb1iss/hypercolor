@@ -6,7 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use hypercolor_core::effect::console::{EffectConsoleEntry as JournalEntry, EffectConsoleJournal};
+use hypercolor_core::effect::console::{
+    EffectConsoleEntry as JournalEntry, EffectConsoleJournal, without_folder,
+};
 use hypercolor_core::effect::resolve_html_source_path;
 use hypercolor_types::api::effects::{
     EffectConsoleEntry, EffectConsoleLevel, EffectConsoleResponse,
@@ -14,6 +16,7 @@ use hypercolor_types::api::effects::{
 use hypercolor_types::effect::{EffectId, EffectMetadata, EffectSource};
 
 use super::EffectContext;
+use super::guest::is_guest_page;
 use crate::domain::DomainError;
 
 /// Messages one read returns when the caller does not say.
@@ -33,6 +36,10 @@ pub struct ConsoleRead {
     pub effect: Option<String>,
     /// Lowest severity to include.
     pub level: EffectConsoleLevel,
+    /// The data folder, to return only what guests' pages printed. A script
+    /// error names its page by full path, which holds the account name, so
+    /// the folder is left out.
+    pub guest_pages_in: Option<PathBuf>,
 }
 
 /// The journal cursor that skips everything recorded so far, for callers
@@ -68,8 +75,13 @@ pub async fn read_console(
         }),
     };
 
+    let for_guest = read.guest_pages_in.is_some();
     let page = journal.read(read.after, read.limit, |entry| {
         EffectConsoleLevel::of_label(&entry.level) >= read.level
+            && read
+                .guest_pages_in
+                .as_deref()
+                .is_none_or(|data_dir| is_guest_page(data_dir, &entry.source_path))
             && target
                 .as_ref()
                 .is_none_or(|target| target.matches(entry, &catalog))
@@ -78,7 +90,12 @@ pub async fn read_console(
         entries: page
             .entries
             .into_iter()
-            .map(|entry| wire_entry(entry, &catalog))
+            .map(|mut entry| {
+                if for_guest && let Some(folder) = entry.source_path.parent() {
+                    entry.message = without_folder(&entry.message, folder);
+                }
+                wire_entry(entry, &catalog)
+            })
             .collect(),
         next_seq: page.next_seq,
         truncated: page.truncated,

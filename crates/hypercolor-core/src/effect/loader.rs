@@ -251,6 +251,15 @@ pub fn load_html_effect_file(file: &Path) -> Result<Option<EffectEntry>, HtmlDis
     inspect_html_effect_file(file).map(|loaded| loaded.entry)
 }
 
+/// What installing this page at `file` would register, without writing it.
+pub fn describe_html_effect(
+    file: &Path,
+    raw_html: &str,
+) -> Result<Option<EffectMetadata>, HtmlDiscoveryError> {
+    inspect_html_effect_source(file, raw_html, SystemTime::now())
+        .map(|loaded| loaded.entry.map(|entry| entry.metadata))
+}
+
 pub(super) fn inspect_html_effect_file(file: &Path) -> Result<HtmlEffectFile, HtmlDiscoveryError> {
     if super::bundle::is_pending(file) {
         return Ok(HtmlEffectFile {

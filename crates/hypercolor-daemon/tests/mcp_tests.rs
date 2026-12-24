@@ -16,6 +16,7 @@ use hypercolor_core::scene::OutputPlacement;
 use hypercolor_daemon::api;
 use hypercolor_daemon::app_state::{AppState, AppStateBuilder};
 use hypercolor_daemon::device_settings::DeviceSettingsStore;
+use hypercolor_daemon::domain::effect::guest::{EffectAuthor, is_guest_effect};
 use hypercolor_daemon::logical_devices::{LogicalDevice, LogicalDeviceKind};
 use hypercolor_daemon::mcp;
 use hypercolor_daemon::mcp::prompts::{
@@ -24,7 +25,9 @@ use hypercolor_daemon::mcp::prompts::{
 use hypercolor_daemon::mcp::resources::{
     build_resource_definitions, is_valid_resource_uri, read_resource_with_state,
 };
-use hypercolor_daemon::mcp::tools::{ToolError, build_tool_definitions, execute_tool_with_state};
+use hypercolor_daemon::mcp::tools::{
+    ToolError, build_tool_definitions, execute_tool_response_as, execute_tool_with_state,
+};
 use hypercolor_daemon::runtime_state;
 use hypercolor_daemon::scene_store;
 use hypercolor_types::config::{CURRENT_SCHEMA_VERSION, McpConfig};
@@ -3951,6 +3954,167 @@ async fn install_effect_says_when_a_page_waits_for_the_owner() {
     .expect("a page may ask for the network");
     assert_eq!(installed["network"]["sites"], json!(["api.weather.gov"]));
     assert_eq!(installed["network"]["allowed"], false);
+}
+
+#[tokio::test]
+async fn a_guests_page_never_touches_the_owners() {
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let install = |author, html: String| {
+        let state = &state;
+        async move {
+            let params = json!({ "html": html, "file_name": "ember.html" });
+            execute_tool_response_as(author, "install_effect", &params, state)
+                .await
+                .map(|response| response.payload)
+                .expect("the page should install")
+        }
+    };
+    let user_dir = state.data_dir.join("effects").join("user");
+    let guests = LIVECODE_HTML.replace("'frame'", "'guest'");
+
+    let owner = install(EffectAuthor::Owner, LIVECODE_HTML.to_owned()).await;
+    let guest = install(EffectAuthor::Guest, guests.clone()).await;
+    assert_eq!(guest["replaced_existing"], false);
+    assert_ne!(guest["id"], owner["id"]);
+    assert_eq!(guest["path"], "ember.html", "a full path names the account");
+
+    let read = |path: PathBuf| std::fs::read_to_string(path).expect("installed page");
+    assert_eq!(read(user_dir.join("ember.html")), LIVECODE_HTML);
+    assert_eq!(read(user_dir.join("agents").join("ember.html")), guests);
+
+    let effects = state.domains.effects.all_metadata().await;
+    let from_guest = |id: &Value| {
+        let metadata = effects
+            .iter()
+            .find(|metadata| id == metadata.id.to_string().as_str())
+            .expect("installed effect");
+        is_guest_effect(&state.data_dir, metadata)
+    };
+    assert!(from_guest(&guest["id"]));
+    assert!(!from_guest(&owner["id"]));
+
+    let again = install(EffectAuthor::Guest, guests).await;
+    assert_eq!(again["replaced_existing"], true);
+    assert_eq!(again["id"], guest["id"], "an in-place update keeps the id");
+}
+
+#[tokio::test]
+async fn a_guests_page_reads_nothing_private_and_poses_as_nothing_else() {
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let install = |author, tags: &str| {
+        let html = LIVECODE_HTML.replace("</title>", &format!("</title>{tags}"));
+        let state = &state;
+        async move {
+            let params = json!({ "html": html, "file_name": "probe.html" });
+            execute_tool_response_as(author, "install_effect", &params, state).await
+        }
+    };
+
+    for (tags, reason) in [
+        (
+            r#"<meta network-access="api.weather.gov">"#,
+            "api.weather.gov",
+        ),
+        (r#"<meta input-reactive="true">"#, "keys and the pointer"),
+        (r#"<meta screen-reactive="true">"#, "the screen"),
+        (r#"<meta data-sources="media">"#, "what is playing"),
+        (r#"<meta builtin-id="web_viewport">"#, "builtin-id"),
+        (
+            r#"<!-<!-- x -->- <meta builtin-id="web_viewport"> -->"#,
+            "builtin-id",
+        ),
+        (
+            r#"<!-<!-- x -->- <meta screen-reactive="true"> -->"#,
+            "the screen",
+        ),
+    ] {
+        let Err(ToolError::InvalidParam { reason: said, .. }) =
+            install(EffectAuthor::Guest, tags).await
+        else {
+            panic!("a guest installed a page with {tags}");
+        };
+        assert!(said.contains(reason), "{tags}: {said}");
+    }
+    assert!(
+        !state
+            .data_dir
+            .join("effects/user/agents/probe.html")
+            .exists(),
+        "a refused page is never written"
+    );
+
+    for (author, tags) in [
+        (EffectAuthor::Guest, r#"<meta audio-reactive="true">"#),
+        (EffectAuthor::Guest, r#"<meta data-sources="lighting">"#),
+        (EffectAuthor::Owner, r#"<meta screen-reactive="true">"#),
+        (
+            EffectAuthor::Owner,
+            r#"<meta network-access="api.weather.gov">"#,
+        ),
+    ] {
+        install(author, tags)
+            .await
+            .unwrap_or_else(|error| panic!("{author:?} should install {tags}: {error}"));
+    }
+}
+
+#[tokio::test]
+async fn a_guest_reads_only_what_guests_pages_printed() {
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let journal = hypercolor_core::effect::console::EffectConsoleJournal::global();
+    let mark = journal.latest_seq();
+    let user_dir = state.data_dir.join("effects").join("user");
+    let guests = user_dir.join("agents");
+    let full = format!("guest at {}:3", guests.join("ember.html").display());
+    for (page, message) in [
+        (user_dir.join("diary.html"), "owner"),
+        (guests.join("ember.html"), full.as_str()),
+        (user_dir.join("agents-notes.html"), "lookalike"),
+    ] {
+        journal.record(hypercolor_core::effect::console::EffectConsoleRecord {
+            level: "log".to_owned(),
+            message: message.to_owned(),
+            effect_name: "guest-console-probe".to_owned(),
+            source_path: page,
+            line: None,
+        });
+    }
+
+    let params = json!({ "after": mark, "effect": "guest-console-probe" });
+    let mut seen = Vec::new();
+    for author in [EffectAuthor::Guest, EffectAuthor::Owner] {
+        let page = execute_tool_response_as(author, "get_effect_console", &params, &state)
+            .await
+            .expect("console read should succeed")
+            .payload;
+        let entries = page["entries"].as_array().expect("entries");
+        seen.push(
+            entries
+                .iter()
+                .map(|entry| entry["message"].as_str().expect("message").to_owned())
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(
+        seen,
+        [
+            vec!["guest at ember.html:3"],
+            vec!["owner", &full, "lookalike"]
+        ]
+    );
+}
+
+#[tokio::test]
+async fn validation_sees_every_tag_the_loader_does() {
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let html = LIVECODE_HTML.replace(
+        "</title>",
+        r#"</title><!-<!-- x -->- <meta property="location" label="Place" type="text"> -->"#,
+    );
+    let error = execute_tool_with_state("install_effect", &json!({ "html": html }), &state)
+        .await
+        .expect_err("a control named after a page global should be refused");
+    assert!(error.to_string().contains("location"), "{error}");
 }
 
 #[tokio::test]

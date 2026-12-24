@@ -8,6 +8,7 @@
 //! mutation, and ordered events.
 
 pub mod console;
+pub mod guest;
 mod identity;
 mod network_access;
 pub(crate) mod portable;
