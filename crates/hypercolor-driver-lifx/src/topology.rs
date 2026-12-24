@@ -502,7 +502,9 @@ impl LifxDeviceProfile {
                 has_display: false,
                 display_resolution: None,
                 max_fps,
-                color_space: DeviceColorSpace::default(),
+                // `HsbkEncoder` takes sRGB bytes, and the bulb runs its own
+                // brightness curve.
+                color_space: DeviceColorSpace::Srgb,
                 features: DeviceFeatures::default(),
             },
         }

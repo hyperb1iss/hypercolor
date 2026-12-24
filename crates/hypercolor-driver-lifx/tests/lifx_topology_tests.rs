@@ -8,7 +8,7 @@ use hypercolor_driver_lifx::scanner::max_fps_for;
 use hypercolor_driver_lifx::topology::{
     LifxDeviceProfile, LifxTopology, MatrixSlot, Orientation, TileGeometry, segments_for,
 };
-use hypercolor_types::device::DeviceTopologyHint;
+use hypercolor_types::device::{DeviceColorSpace, DeviceTopologyHint};
 use hypercolor_types::spatial::LedTopology;
 
 fn tile(width: u8, height: u8, user: (f32, f32), orientation: Orientation) -> TileGeometry {
@@ -281,6 +281,11 @@ fn device_info_describes_the_light() {
     assert_eq!(info.total_led_count(), 82);
     assert_eq!(info.capabilities.max_fps, 20);
     assert!(info.capabilities.supports_brightness);
+    assert_eq!(
+        info.capabilities.color_space,
+        DeviceColorSpace::Srgb,
+        "the HSBK encoder reads its input as sRGB"
+    );
 
     let unlabeled = self::profile(LifxTopology::SingleZone, 9_999, "");
     assert_eq!(unlabeled.display_name(), "LIFX d073d5123456");

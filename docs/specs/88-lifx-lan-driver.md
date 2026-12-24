@@ -538,9 +538,9 @@ being sampled from a corner of the downlight grid.
 
 ## 8. Color Encoding
 
-The engine hands the driver sRGB-encoded RGB bytes (the device path applies
-no extra gamma; see `docs/color-science-led-guide.md`, section 9). The
-conversion per pixel:
+The driver declares `DeviceColorSpace::Srgb`, so the engine hands it
+sRGB-encoded RGB bytes (see "Who owns gamma" in
+`docs/color-science-led-guide.md`). The conversion per pixel:
 
 | HSBK field | Derivation |
 |---|---|

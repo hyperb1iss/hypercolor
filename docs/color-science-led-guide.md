@@ -53,7 +53,7 @@ sets it in the device's capabilities.
 | Variant | The driver receives | Use it when |
 |---|---|---|
 | `Rgb` (default) | Linear-light bytes | The byte sets the LED's PWM duty directly. Addressable strips and most USB controllers |
-| `Srgb` | sRGB-encoded bytes | The device applies its own gamma curve. Nanoleaf panels and ROLI Blocks |
+| `Srgb` | sRGB-encoded bytes | The device applies its own gamma curve. Nanoleaf panels, LIFX bulbs, ROLI Blocks, and Wooting boards from the v2 firmware on |
 | `CieXy` | The same linear bytes as `Rgb` | The driver converts to CIE xy and brightness itself. Hue |
 
 Getting this wrong is visible. Linear bytes sent to a device with its own curve

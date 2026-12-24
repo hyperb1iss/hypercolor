@@ -283,7 +283,12 @@ impl Protocol for WootingProtocol {
             has_display: false,
             display_resolution: None,
             max_fps: u32::try_from(1000 / interval_ms).unwrap_or(u32::MAX),
-            color_space: DeviceColorSpace::default(),
+            color_space: match self.interface {
+                // Bytes land on the LED drivers as PWM duty.
+                WootingInterface::V1 => DeviceColorSpace::Rgb,
+                // The firmware corrects colour on the board.
+                WootingInterface::V2 { .. } | WootingInterface::V3 => DeviceColorSpace::Srgb,
+            },
             features: DeviceFeatures::default(),
         }
     }
