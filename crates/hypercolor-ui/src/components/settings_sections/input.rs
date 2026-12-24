@@ -12,6 +12,8 @@ use crate::input_access::{StatusLineTone, input_status_line};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct MacosSystemSettingsRemedy {
+    /// What macOS calls the permission.
+    permission: &'static str,
     label: &'static str,
     pane: crate::tauri_bridge::MacosSystemSettingsPane,
 }
@@ -22,12 +24,14 @@ pub(super) const fn macos_system_settings_remedy(
     match pane {
         crate::tauri_bridge::MacosSystemSettingsPane::InputMonitoring => {
             MacosSystemSettingsRemedy {
+                permission: "Input Monitoring",
                 label: "Open Input Monitoring",
                 pane,
             }
         }
         crate::tauri_bridge::MacosSystemSettingsPane::ScreenRecording => {
             MacosSystemSettingsRemedy {
+                permission: "Screen Recording",
                 label: "Open Screen Recording",
                 pane,
             }
@@ -35,10 +39,40 @@ pub(super) const fn macos_system_settings_remedy(
     }
 }
 
+/// A macOS permission Hypercolor still needs, and how to grant it. macOS
+/// lists an app under a permission only once the app has asked for it, so
+/// Allow, which asks, comes before the way to System Settings.
 #[component]
-pub(super) fn MacosSystemSettingsButton(
+pub(super) fn MacosPermissionRow(
     pane: crate::tauri_bridge::MacosSystemSettingsPane,
+    /// While macOS is being asked.
+    asking: ReadSignal<bool>,
+    #[prop(into)] disabled: Signal<bool>,
+    on_allow: Callback<()>,
 ) -> impl IntoView {
+    view! {
+        <SettingRow
+            label=macos_system_settings_remedy(pane).permission
+            description="Press Allow, then turn on Hypercolor in System Settings."
+            policy=RowPolicy::local()
+        >
+            <div class="flex flex-wrap items-center gap-2">
+                <button
+                    type="button"
+                    class=SETTINGS_BUTTON_ACCENT
+                    disabled=move || disabled.get() || asking.get()
+                    on:click=move |_| on_allow.run(())
+                >
+                    {move || if asking.get() { "Asking…" } else { "Allow" }}
+                </button>
+                <MacosSystemSettingsButton pane=pane />
+            </div>
+        </SettingRow>
+    }
+}
+
+#[component]
+fn MacosSystemSettingsButton(pane: crate::tauri_bridge::MacosSystemSettingsPane) -> impl IntoView {
     let remedy = macos_system_settings_remedy(pane);
     let native_available = crate::tauri_bridge::is_tauri_available();
     let open_settings = move |_| {
@@ -108,7 +142,7 @@ pub fn InputSection(
     });
     let (authorizing, set_authorizing) = signal(false);
     let (authorization_error, set_authorization_error) = signal(None::<String>);
-    let authorize_keyboard = move |_| {
+    let authorize_keyboard = Callback::new(move |()| {
         if authorizing.get_untracked() {
             return;
         }
@@ -121,7 +155,7 @@ pub fn InputSection(
             }
             set_authorizing.set(false);
         });
-    };
+    });
 
     view! {
         <SettingsSection id="input" title="Keyboard and mouse" icon=LuKeyboard>
@@ -138,25 +172,12 @@ pub fn InputSection(
                     .and_then(Result::ok)
                     .is_some_and(|status| keyboard_needs_authorization(&status.input))
             }>
-                <SettingRow
-                    label="Input Monitoring"
-                    description="Open Input Monitoring in System Settings, turn on Hypercolor, then come back here."
-                    policy=RowPolicy::local()
-                >
-                    <div class="flex flex-wrap items-center gap-2">
-                        <MacosSystemSettingsButton
-                            pane=crate::tauri_bridge::MacosSystemSettingsPane::InputMonitoring
-                        />
-                        <button
-                            type="button"
-                            class=SETTINGS_BUTTON_ACCENT
-                            disabled=move || authorizing.get()
-                            on:click=authorize_keyboard
-                        >
-                            {move || if authorizing.get() { "Asking…" } else { "Allow" }}
-                        </button>
-                    </div>
-                </SettingRow>
+                <MacosPermissionRow
+                    pane=crate::tauri_bridge::MacosSystemSettingsPane::InputMonitoring
+                    asking=authorizing
+                    disabled=false
+                    on_allow=authorize_keyboard
+                />
             </Show>
             {move || input_status
                 .get()
@@ -514,6 +535,7 @@ mod tests {
         let input = macos_system_settings_remedy(
             crate::tauri_bridge::MacosSystemSettingsPane::InputMonitoring,
         );
+        assert_eq!(input.permission, "Input Monitoring");
         assert_eq!(input.label, "Open Input Monitoring");
         assert_eq!(
             input.pane,
@@ -523,6 +545,7 @@ mod tests {
         let screen = macos_system_settings_remedy(
             crate::tauri_bridge::MacosSystemSettingsPane::ScreenRecording,
         );
+        assert_eq!(screen.permission, "Screen Recording");
         assert_eq!(screen.label, "Open Screen Recording");
         assert_eq!(
             screen.pane,

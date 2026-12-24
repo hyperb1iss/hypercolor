@@ -56,3 +56,29 @@ test("a backup is saved to the file chosen in the browser's dialog", async ({ pa
   });
   expect(format).toBe("ustar");
 });
+
+// macOS lists an app under a permission only after the app has asked for it.
+test("macOS permissions ask first and open System Settings second", async ({ page }) => {
+  const permissions = [
+    ["capture", "screen", "Screen Recording"],
+    ["input", "interaction", "Input Monitoring"],
+  ];
+  await page.route("**/api/v1/system", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.data.status.input.sources = permissions.map(([, kind]) => ({
+      source_id: kind, kind, backend: "macos", configured: true, consented: true, demanded: false,
+      active_consumer_count: 0, state: "starting", freshness: "awaiting_sample",
+      source_graph_generation: 1, session_generation: 1, resource_count: 0,
+      denied_resource_count: 0, retired: false,
+      action_issue: { code: "authorization_required", message: "Permission needed", retryable: true },
+    }));
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto(`${getStack().appOrigin}/settings`, { waitUntil: "domcontentloaded" });
+  for (const [section, , permission] of permissions) {
+    const row = page.locator(`#section-${section} .setting-row`).filter({ hasText: permission });
+    await expect(row).toContainText("Press Allow, then turn on Hypercolor in System Settings.");
+    await expect(row.getByRole("button")).toHaveText(["Allow", `Open ${permission}`]);
+  }
+});
