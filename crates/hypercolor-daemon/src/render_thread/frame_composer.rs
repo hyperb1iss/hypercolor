@@ -881,11 +881,7 @@ impl ComposeContext<'_> {
             return;
         };
 
-        self.state.event_bus.publish(HypercolorEvent::EffectError {
-            effect_id: effect_error.effect_id.clone(),
-            error: effect_error.to_string(),
-            fallback: None,
-        });
+        self.state.event_bus.publish(effect_error.event());
         self.publish_effect_degraded(&effect_error, EffectDegradationState::Failed, Some(error));
     }
 

@@ -180,7 +180,7 @@ watch_effects                = true     # Reload an effect when its file changes
 
 **`compositor_acceleration_mode`** chooses where zones and layers are blended. `"auto"` uses the GPU when it can and the CPU when it can't. `"gpu"` insists on the GPU, and the daemon won't start without a usable one. `"cpu"` never uses it.
 
-**`effect_error_fallback`** decides what happens when an effect fails while it runs. `"none"` leaves it in place and reports the error. `"clear_zones"` clears it from the zones that were showing it.
+**`effect_error_fallback`** decides what happens when an effect fails to load or fails while it runs. `"none"` leaves it in place and reports the error. `"clear_zones"` clears it from the zones that were showing it.
 
 **`extra_effect_dirs`** adds folders of built effect files (`.html`) beside the bundled effects and your own. Write full paths. With `watch_effects` on, saving a file in one of them updates the running effect, which is handy while you're writing one:
 

@@ -22,11 +22,13 @@ struct LayerRuntimeState {
     health: LayerHealth,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 struct PendingLayerHealthEvent {
     scene_id: SceneId,
     key: LayerRuntimeKey,
     health: LayerHealth,
+    /// The effect error behind a layer that just failed.
+    effect_error: Option<HypercolorEvent>,
 }
 
 #[derive(Debug, Default)]
@@ -83,6 +85,19 @@ impl LayerRuntimeRegistry {
         layer_id: SceneLayerId,
         health: LayerHealth,
     ) {
+        self.note_effect_health(active_scene_id, zone_id, layer_id, health, || None);
+    }
+
+    /// Record a layer's health and, when it changed, the effect error to
+    /// publish with it. A layer that stays failed publishes neither again.
+    pub(crate) fn note_effect_health(
+        &mut self,
+        active_scene_id: Option<SceneId>,
+        zone_id: ZoneId,
+        layer_id: SceneLayerId,
+        health: LayerHealth,
+        effect_error: impl FnOnce() -> Option<HypercolorEvent>,
+    ) {
         let scene_id = active_scene_id.unwrap_or(SceneId::DEFAULT);
         let key = LayerRuntimeKey::new(zone_id, layer_id);
         if self
@@ -106,17 +121,21 @@ impl LayerRuntimeRegistry {
             scene_id,
             key,
             health,
+            effect_error: effect_error(),
         });
     }
 
     pub(crate) fn drain_events(&mut self) -> Vec<HypercolorEvent> {
         self.pending
             .drain(..)
-            .map(|event| HypercolorEvent::LayerHealthChanged {
-                scene_id: event.scene_id,
-                zone_id: event.key.zone_id,
-                layer_id: event.key.layer_id,
-                health: event.health,
+            .flat_map(|event| {
+                let health = HypercolorEvent::LayerHealthChanged {
+                    scene_id: event.scene_id,
+                    zone_id: event.key.zone_id,
+                    layer_id: event.key.layer_id,
+                    health: event.health,
+                };
+                std::iter::once(health).chain(event.effect_error)
             })
             .collect()
     }

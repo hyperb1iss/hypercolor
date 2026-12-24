@@ -13,6 +13,7 @@ use hypercolor_types::canvas::{Canvas, DEFAULT_CANVAS_HEIGHT, DEFAULT_CANVAS_WID
 use hypercolor_types::control::{ControlDeltaBatch, ControlValue};
 use hypercolor_types::display::DisplayDescriptor;
 use hypercolor_types::effect::{ControlKind, EffectMetadata, EffectSource};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -45,6 +46,15 @@ const SOFT_STALL_FRAME_INTERVALS: u32 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ServoHardStall {
     executing: Duration,
+}
+
+impl ServoHardStall {
+    fn reason(self) -> String {
+        format!(
+            "Servo frame render hard-stalled after {}ms; the in-process worker cannot be interrupted safely",
+            self.executing.as_millis()
+        )
+    }
 }
 
 /// Feature-gated renderer for HTML effects.
@@ -294,8 +304,11 @@ impl EffectRenderer for ServoRenderer {
             && (self.load_task.is_some() || (self.session.is_some() && self.awaiting_first_frame))
     }
 
-    fn has_failed(&self) -> bool {
-        self.load_failed.is_some() || self.hard_stall.is_some()
+    fn failure(&self) -> Option<Cow<'_, str>> {
+        self.load_failed
+            .as_deref()
+            .map(Cow::Borrowed)
+            .or_else(|| self.hard_stall.map(|stall| stall.reason().into()))
     }
 
     fn destroy(&mut self) {
@@ -346,10 +359,7 @@ impl EffectRenderer for ServoRenderer {
 impl ServoRenderer {
     fn fail_if_render_degraded(&self) -> Result<()> {
         if let Some(stall) = self.hard_stall {
-            bail!(
-                "Servo frame render hard-stalled after {}ms; the in-process worker cannot be interrupted safely",
-                stall.executing.as_millis()
-            )
+            bail!(stall.reason())
         }
         if self.command_queue_saturated {
             bail!("Servo worker render queue is saturated; retaining the latest frame")

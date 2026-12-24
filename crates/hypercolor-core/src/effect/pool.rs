@@ -1,5 +1,6 @@
 mod control_sync;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -426,6 +427,15 @@ impl EffectPool {
         self.slots
             .get(&EffectSlotKey::new(zone_id, layer_id))
             .is_some_and(|slot| slot.renderer.is_warming())
+    }
+
+    /// Why one layer's renderer has given up on its content, so what it
+    /// draws is not its content either. See [`EffectRenderer::failure`].
+    #[must_use]
+    pub fn layer_failure(&self, zone_id: ZoneId, layer_id: SceneLayerId) -> Option<Cow<'_, str>> {
+        self.slots
+            .get(&EffectSlotKey::new(zone_id, layer_id))
+            .and_then(|slot| slot.renderer.failure())
     }
 
     pub fn remove_zone(&mut self, zone_id: ZoneId) {
@@ -1152,6 +1162,7 @@ const fn fit_mode_control_value(fit: FitMode) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1285,8 +1296,8 @@ mod tests {
             Ok(())
         }
 
-        fn has_failed(&self) -> bool {
-            true
+        fn failure(&self) -> Option<Cow<'_, str>> {
+            Some("page did not load".into())
         }
 
         fn destroy(&mut self) {
