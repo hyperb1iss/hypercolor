@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use axum::Router;
+use hypercolor_core::config::local_session::LocalDaemonSession;
 use hypercolor_core::config::{BootConfig, ConfigManager, LoadedConfig};
 use hypercolor_types::api::system::DaemonStartupPhase;
 use hypercolor_types::config::{
@@ -246,9 +247,14 @@ impl PreparedDaemon {
         }
 
         progress.enter(DaemonStartupPhase::PreparingApi);
+        // macOS publishes its session through the owner store instead.
+        let local_session = macos_daemon_session_attestation
+            .is_none()
+            .then(|| start_local_session(daemon_state.api_listen_addresses()));
         let app_state = Arc::new(api::build_state(
             &daemon_state,
             macos_daemon_session_attestation.as_ref(),
+            local_session.as_ref(),
             credential_authority,
         ));
         let api_auth_required = app_state.security_state.security_enabled();
@@ -953,6 +959,21 @@ fn advertised_bind(addresses: &[SocketAddr], degraded: bool) -> Option<SocketAdd
     } else {
         addresses.first().copied()
     }
+}
+
+/// Mint this run's credential and leave it for a desktop app that did not
+/// start the daemon. Without the file, that app's window can only watch.
+fn start_local_session(listen: &[SocketAddr]) -> LocalDaemonSession {
+    let session = LocalDaemonSession::mint(listen.to_vec());
+    let path = LocalDaemonSession::path();
+    if let Err(error) = session.save(&path) {
+        warn!(
+            %error,
+            path = %path.display(),
+            "the desktop app may not be able to change anything on this daemon: its credential was not saved"
+        );
+    }
+    session
 }
 
 /// The address each listener actually bound, in order.

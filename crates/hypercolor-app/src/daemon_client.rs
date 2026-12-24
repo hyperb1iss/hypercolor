@@ -105,6 +105,25 @@ pub async fn fetch_device_summaries(
 
 type EventSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// Build an HTTP client for a daemon.
+///
+/// Building one loads the system's CA certificates and fails when there are
+/// none. The daemon on this computer speaks plain HTTP, so the app does
+/// without them, and only a daemon behind HTTPS stays out of reach.
+pub(crate) fn http_client(timeout: Option<Duration>) -> reqwest::Result<reqwest::Client> {
+    let builder = || {
+        let builder = reqwest::Client::builder();
+        match timeout {
+            Some(timeout) => builder.timeout(timeout),
+            None => builder,
+        }
+    };
+    builder().build().or_else(|error| {
+        tracing::warn!(%error, "no usable CA certificates; daemons behind HTTPS stay out of reach");
+        builder().tls_certs_only([]).build()
+    })
+}
+
 /// Manages communication with the Hypercolor daemon.
 pub struct DaemonClient {
     base_url: String,
@@ -152,7 +171,7 @@ impl DaemonClient {
             known_servers: Vec::new(),
             stored_api_keys,
             tx,
-            http: reqwest::Client::builder().timeout(HTTP_TIMEOUT).build()?,
+            http: http_client(Some(HTTP_TIMEOUT))?,
             zones_refresh_at: None,
             zones: ZoneTracker::default(),
         })

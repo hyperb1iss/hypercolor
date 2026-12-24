@@ -8,6 +8,7 @@
 mod change_stream;
 mod transaction;
 pub use transaction::PreparedConfigMutation;
+pub mod local_session;
 pub mod paths;
 pub mod servers;
 pub mod sources;

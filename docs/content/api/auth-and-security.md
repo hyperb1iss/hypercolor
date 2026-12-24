@@ -209,6 +209,30 @@ listener applies the same guard to every client it admits, since it grants
 them the same ambient control.
 {% </callout> %}
 
+### The desktop app's window
+
+The desktop app's window is a page on an origin of its own, so the CSRF guard
+applies to it too. The app gets past the guard with a session credential. It
+grants protected control and works only from loopback, and the guard accepts it
+only on writes from the app's own origin. There are two ways to get one:
+
+- A daemon the app starts receives the credential from the app.
+- On Linux and Windows, every daemon also writes a new one at each start to
+  `local-session.json` in its state directory (`~/.local/state/hypercolor` on
+  Linux), beside the addresses it listens on. On Linux, only the daemon's own
+  user can read the file. An app that finds the daemon already running, such as
+  the Linux user service, uses this one.
+
+The app uses the file only for a loopback address it names, and only after the
+running daemon accepts the credential, so a file that an earlier daemon left
+behind is ignored. `localhost` counts when the daemon listens on both the IPv4
+and the IPv6 loopback address.
+
+The credential ends with the daemon run that wrote it. An app that runs under a
+different user account than the daemon cannot read it, so its window can show
+that daemon but not change it. On macOS, the app and a daemon it did not start
+use the ownership record in the data directory for the same purpose.
+
 ## Network access policy
 
 Before authentication, every request passes the network allowlist. By default

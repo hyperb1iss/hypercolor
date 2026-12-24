@@ -322,9 +322,7 @@ pub async fn tcp_port_open(addr: SocketAddr, timeout: Duration) -> bool {
 /// native drivers for hardware), or when the managed config path cannot be
 /// passed to the detected binary.
 pub async fn inspect(daemon_base_url: &str, managed_pid: Option<u32>) -> Result<OpenRgbInspection> {
-    let http = reqwest::Client::builder()
-        .timeout(DAEMON_HTTP_TIMEOUT)
-        .build()
+    let http = crate::daemon_client::http_client(Some(DAEMON_HTTP_TIMEOUT))
         .context("failed to build the daemon HTTP client")?;
     let directory = super::openrgb_control::local_directory(&http, daemon_base_url).await?;
     let config: ApiResponse<DriverConfigResponse> = http

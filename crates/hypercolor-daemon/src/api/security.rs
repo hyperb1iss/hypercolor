@@ -32,6 +32,7 @@ use super::host_names::HostAllowlist;
 use crate::domain::DomainError;
 use crate::extensions::{ApiExtension, PublicRateClass};
 use crate::macos_owner::MacosDaemonSessionAttestation;
+use hypercolor_core::config::local_session::LocalDaemonSession;
 use hypercolor_types::config::{
     HypercolorConfig, NetworkAccessMode, NetworkClientScope, NetworkConfig,
 };
@@ -74,7 +75,9 @@ const HEADER_RETRY_AFTER: HeaderName = HeaderName::from_static("retry-after");
 pub struct SecurityState {
     auth: AuthConfig,
     launcher_session_credential: Option<ProtectedControlCredential>,
-    attested_session_credential: Option<ProtectedControlCredential>,
+    /// The credential this daemon run published for a desktop app it was not
+    /// started by.
+    published_session_credential: Option<ProtectedControlCredential>,
     authority: Option<Arc<dyn CredentialAuthority>>,
     network: NetworkAccessPolicy,
     rate_limiter: Arc<Mutex<RateLimiter>>,
@@ -360,7 +363,7 @@ impl SecurityState {
         Self {
             auth: AuthConfig::default(),
             launcher_session_credential: None,
-            attested_session_credential: None,
+            published_session_credential: None,
             authority: None,
             network: NetworkAccessPolicy::default(),
             rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
@@ -384,7 +387,7 @@ impl SecurityState {
                 read_key,
             },
             launcher_session_credential: protected_control_credential_from_env(),
-            attested_session_credential: None,
+            published_session_credential: None,
             authority: None,
             network: NetworkAccessPolicy::default(),
             rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
@@ -508,17 +511,21 @@ impl SecurityState {
         }
     }
 
+    pub(crate) fn install_local_session(&mut self, session: &LocalDaemonSession) {
+        self.published_session_credential = Some(session.credential().clone());
+    }
+
     pub(crate) fn install_macos_daemon_session(
         &mut self,
         attestation: &MacosDaemonSessionAttestation,
     ) {
-        self.attested_session_credential = Some(attestation.protected_control_credential.clone());
+        self.published_session_credential = Some(attestation.protected_control_credential.clone());
     }
 
     fn is_session_credential(&self, token: &str) -> bool {
         [
             self.launcher_session_credential.as_ref(),
-            self.attested_session_credential.as_ref(),
+            self.published_session_credential.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -811,7 +818,7 @@ impl SecurityState {
                 read_key: read_key.map(ToOwned::to_owned),
             },
             launcher_session_credential: None,
-            attested_session_credential: None,
+            published_session_credential: None,
             authority: None,
             network: NetworkAccessPolicy::default(),
             rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
@@ -825,7 +832,7 @@ impl SecurityState {
         Self {
             auth: AuthConfig::default(),
             launcher_session_credential: None,
-            attested_session_credential: None,
+            published_session_credential: None,
             authority: None,
             network: NetworkAccessPolicy::from_config(&network),
             rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
@@ -845,7 +852,7 @@ impl SecurityState {
         Self {
             auth: AuthConfig::default(),
             launcher_session_credential: None,
-            attested_session_credential: None,
+            published_session_credential: None,
             authority: None,
             network,
             rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),

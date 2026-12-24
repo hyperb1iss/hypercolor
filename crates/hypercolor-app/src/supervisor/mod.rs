@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use hypercolor_core::config::local_session::LocalDaemonSession;
 #[cfg(target_os = "macos")]
 use hypercolor_core::config::paths::data_dir;
 use hypercolor_macos_owner::{
@@ -979,18 +980,81 @@ pub fn health_url(base: &Url) -> Url {
         .expect("static health endpoint path should be valid")
 }
 
-#[cfg(target_os = "macos")]
 fn system_url(base: &Url) -> Url {
     base.join("/api/v1/system")
         .expect("static system endpoint path should be valid")
 }
 
-fn health_verified_daemon_connection(base: &Url) -> VerifiedDaemonConnection {
+/// The connection to a healthy daemon this app did not start, with the
+/// credential that daemon left for its own user.
+async fn health_verified_daemon_connection(base: &Url) -> VerifiedDaemonConnection {
+    attached_daemon_connection(base, &LocalDaemonSession::path()).await
+}
+
+async fn attached_daemon_connection(base: &Url, session: &Path) -> VerifiedDaemonConnection {
+    let left =
+        LocalDaemonSession::load(session).and_then(|session| session.credential_for(base).cloned());
+    let protected_control_credential = match left {
+        Some(credential) if daemon_accepts(base, &credential).await => Some(credential),
+        _ => None,
+    };
     VerifiedDaemonConnection {
         base_url: base.as_str().trim_end_matches('/').to_owned(),
         server_session_id: None,
-        protected_control_credential: None,
+        protected_control_credential,
     }
+}
+
+/// Whether the daemon at `base` is the run that left `credential`.
+///
+/// An earlier daemon's file can outlive it, and the window is worse off with
+/// a refused credential than with none. The request goes straight to the
+/// loopback address: a proxy or a redirect would hand the secret to someone
+/// else.
+async fn daemon_accepts(base: &Url, credential: &ProtectedControlCredential) -> bool {
+    let answer = async {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .tls_certs_only([])
+            .timeout(HEALTH_PROBE_TIMEOUT)
+            .build()?
+            .get(system_url(base))
+            .bearer_auth(credential.expose_secret())
+            .send()
+            .await
+    };
+    match answer.await {
+        Ok(response) if response.status().is_success() => true,
+        Ok(response) => {
+            tracing::info!(
+                status = %response.status(),
+                "ignoring the credential an earlier daemon left"
+            );
+            false
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not check the credential the daemon left");
+            false
+        }
+    }
+}
+
+/// Keep the connection to a daemon this app did not start current.
+///
+/// A restart gives the daemon a new credential, written before it accepts
+/// the event socket, so every opened socket is the moment to read it again.
+#[cfg(not(target_os = "macos"))]
+async fn follow_attached_daemon(base: &Url, session: &Path, state: &SupervisorState) {
+    let (change_tx, mut change_rx) = tokio::sync::mpsc::channel::<DaemonSessionChange>(16);
+    let session_watch = tokio::spawn(watch_daemon_session(base.clone(), change_tx));
+    while let Some(change) = change_rx.recv().await {
+        if change == DaemonSessionChange::SessionOpened {
+            let connection = attached_daemon_connection(base, session).await;
+            state.replace_verified_connection(Some(connection));
+        }
+    }
+    session_watch.abort();
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
@@ -1153,11 +1217,11 @@ async fn verify_macos_daemon_connection(
     })
 }
 
-/// Why the external-owner monitor re-verifies the connection.
-#[cfg(target_os = "macos")]
+/// Why the connection to a daemon this app did not start needs another look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExternalOwnerChange {
+enum DaemonSessionChange {
     /// The owner store directory changed (record, attestation, journal).
+    #[cfg(target_os = "macos")]
     OwnerStore,
     /// The daemon's event socket opened: a live session to confirm.
     SessionOpened,
@@ -1185,7 +1249,7 @@ async fn monitor_external_macos_daemon_connection(
 ) {
     let store = MacosOwnerStore::new(data_dir());
     let guard_path = canonical_daemon_guard_path();
-    let (change_tx, mut change_rx) = tokio::sync::mpsc::channel::<ExternalOwnerChange>(16);
+    let (change_tx, mut change_rx) = tokio::sync::mpsc::channel::<DaemonSessionChange>(16);
     let _store_watch = match watch_owner_store(&store, change_tx.clone()) {
         Ok(watch) => Some(watch),
         Err(error) => {
@@ -1213,7 +1277,7 @@ async fn monitor_external_macos_daemon_connection(
 #[cfg(target_os = "macos")]
 fn watch_owner_store(
     store: &MacosOwnerStore,
-    change_tx: tokio::sync::mpsc::Sender<ExternalOwnerChange>,
+    change_tx: tokio::sync::mpsc::Sender<DaemonSessionChange>,
 ) -> Result<notify::RecommendedWatcher> {
     use notify::Watcher as _;
 
@@ -1228,7 +1292,7 @@ fn watch_owner_store(
         if event.is_ok() {
             // A full queue already carries a pending re-verify; dropping the
             // duplicate loses nothing.
-            let _ = change_tx.try_send(ExternalOwnerChange::OwnerStore);
+            let _ = change_tx.try_send(DaemonSessionChange::OwnerStore);
         }
     })
     .context("failed to create the owner store watcher")?;
@@ -1238,11 +1302,15 @@ fn watch_owner_store(
     Ok(watcher)
 }
 
+/// Longest wait before looking for the daemon's event socket again. The
+/// window reconnects within seconds of a restart, and until this socket opens
+/// it still holds the last run's credential.
+const SESSION_RETRY_MAX: Duration = Duration::from_secs(2);
+
 /// Hold one `events` subscription to the daemon and report session edges.
-#[cfg(target_os = "macos")]
 async fn watch_daemon_session(
     base: Url,
-    change_tx: tokio::sync::mpsc::Sender<ExternalOwnerChange>,
+    change_tx: tokio::sync::mpsc::Sender<DaemonSessionChange>,
 ) {
     use futures_util::{SinkExt as _, StreamExt as _};
 
@@ -1274,7 +1342,7 @@ async fn watch_daemon_session(
             {
                 attempt = 0;
                 if change_tx
-                    .send(ExternalOwnerChange::SessionOpened)
+                    .send(DaemonSessionChange::SessionOpened)
                     .await
                     .is_err()
                 {
@@ -1284,7 +1352,7 @@ async fn watch_daemon_session(
                     if let tokio_tungstenite::tungstenite::Message::Text(text) = message
                         && text.contains("service_identity_changed")
                         && change_tx
-                            .send(ExternalOwnerChange::IdentityChanged)
+                            .send(DaemonSessionChange::IdentityChanged)
                             .await
                             .is_err()
                     {
@@ -1294,13 +1362,13 @@ async fn watch_daemon_session(
             }
         }
         if change_tx
-            .send(ExternalOwnerChange::SessionLost)
+            .send(DaemonSessionChange::SessionLost)
             .await
             .is_err()
         {
             return;
         }
-        tokio::time::sleep(restart_backoff(attempt)).await;
+        tokio::time::sleep(restart_backoff(attempt).min(SESSION_RETRY_MAX)).await;
         attempt = attempt.saturating_add(1);
     }
 }
@@ -1678,7 +1746,13 @@ fn start_with_plan_inputs<R: Runtime>(
     let app = app.clone();
 
     tauri::async_runtime::spawn(async move {
-        let client = reqwest::Client::new();
+        let client = match crate::daemon_client::http_client(None) {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::error!(%error, "cannot reach the daemon: the HTTP client did not start");
+                return;
+            }
+        };
         let spawn = build_daemon_command(
             &daemon_path,
             &listen,
@@ -1776,7 +1850,8 @@ async fn probe_launcher(
             return (probe, OwnerPreference::Flexible);
         }
         let probe = if probe_health(client, daemon_url, HEALTH_PROBE_TIMEOUT).await {
-            state.replace_verified_connection(Some(health_verified_daemon_connection(daemon_url)));
+            let connection = health_verified_daemon_connection(daemon_url).await;
+            state.replace_verified_connection(Some(connection));
             LauncherProbe::online(ServiceIdentity::STANDALONE)
         } else {
             LauncherProbe::NOTHING
@@ -1826,9 +1901,8 @@ async fn execute_launcher_plan<R: Runtime>(plan: LauncherPlan, context: Launcher
             if state.verified_daemon_connection().connection.is_none() {
                 match wait_until_healthy(&client, &endpoint, DAEMON_STARTUP_POLL_INTERVAL).await {
                     Ok(()) => {
-                        state.replace_verified_connection(Some(health_verified_daemon_connection(
-                            &endpoint,
-                        )));
+                        let connection = health_verified_daemon_connection(&endpoint).await;
+                        state.replace_verified_connection(Some(connection));
                     }
                     Err(gave_up) => tracing::warn!(
                         launcher = %identity,
@@ -1850,7 +1924,10 @@ async fn execute_launcher_plan<R: Runtime>(plan: LauncherPlan, context: Launcher
                 .await;
             }
             #[cfg(not(target_os = "macos"))]
-            let _ = (external_owner, app);
+            {
+                let _ = (external_owner, app);
+                follow_attached_daemon(&endpoint, &LocalDaemonSession::path(), &state).await;
+            }
         }
         LauncherPlan::Hold { identity, reason } => {
             tracing::warn!(
@@ -1872,9 +1949,8 @@ async fn execute_launcher_plan<R: Runtime>(plan: LauncherPlan, context: Launcher
                 match wait_until_healthy(&client, &daemon_url, DAEMON_STARTUP_POLL_INTERVAL).await {
                     Ok(()) => {
                         tracing::info!(launcher = %identity, "registered launcher reported healthy");
-                        state.replace_verified_connection(Some(health_verified_daemon_connection(
-                            &daemon_url,
-                        )));
+                        let connection = health_verified_daemon_connection(&daemon_url).await;
+                        state.replace_verified_connection(Some(connection));
                     }
                     Err(gave_up) => tracing::warn!(
                         launcher = %identity,
@@ -1884,6 +1960,8 @@ async fn execute_launcher_plan<R: Runtime>(plan: LauncherPlan, context: Launcher
                         "started registered launcher but the daemon did not become healthy"
                     ),
                 }
+                #[cfg(not(target_os = "macos"))]
+                follow_attached_daemon(&daemon_url, &LocalDaemonSession::path(), &state).await;
                 return;
             }
             // The service manager refused (typically privilege on the SCM
@@ -3066,13 +3144,16 @@ mod tests {
         assert!(events[1].connection.is_none());
     }
 
-    #[test]
-    fn native_health_proof_enables_base_without_macos_session_authority() {
+    #[tokio::test]
+    async fn native_health_proof_enables_base_without_macos_session_authority() {
+        let dir = tempfile::tempdir().expect("tempdir");
         let state = super::SupervisorState::default();
         assert!(state.verified_daemon_connection().connection.is_none());
 
         let base = url::Url::parse("https://daemon.lan:19420/").expect("URL should parse");
-        state.replace_verified_connection(Some(super::health_verified_daemon_connection(&base)));
+        state.replace_verified_connection(Some(
+            super::attached_daemon_connection(&base, &dir.path().join("none.json")).await,
+        ));
         let connection = state
             .verified_daemon_connection()
             .connection
@@ -3080,6 +3161,132 @@ mod tests {
         assert_eq!(connection.base_url, "https://daemon.lan:19420");
         assert!(connection.server_session_id.is_none());
         assert!(connection.protected_control_credential.is_none());
+    }
+
+    /// Stands in for a daemon run that accepts only `credential`: it answers
+    /// the system route and holds event sockets open.
+    async fn serve_daemon_run(
+        listener: &tokio::net::TcpListener,
+        credential: &hypercolor_types::service::ProtectedControlCredential,
+    ) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let mut sockets = Vec::new();
+        loop {
+            let (mut stream, _) = listener.accept().await.expect("app connects");
+            let mut start = [0_u8; 14];
+            while stream.peek(&mut start).await.expect("request arrives") < start.len() {
+                tokio::task::yield_now().await;
+            }
+            if start.starts_with(b"GET /api/v1/ws") {
+                let socket = tokio_tungstenite::accept_async(stream).await;
+                sockets.push(socket.expect("event socket opens"));
+                continue;
+            }
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.expect("request head"));
+            }
+            let head = String::from_utf8(head).expect("request head is text");
+            assert!(head.starts_with("GET /api/v1/system "), "{head}");
+            let accepted = head.contains(&format!("Bearer {}\r\n", credential.expose_secret()));
+            let status = if accepted {
+                "200 OK"
+            } else {
+                "401 Unauthorized"
+            };
+            stream
+                .write_all(
+                    format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .expect("response sends");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_daemon_the_app_did_not_start_brings_the_credential_it_left() {
+        use hypercolor_core::config::local_session::LocalDaemonSession;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("local-session.json");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("listener has an address");
+        let base = url::Url::parse(&format!("http://{address}/")).expect("URL should parse");
+        let connect = async || {
+            super::attached_daemon_connection(&base, &path)
+                .await
+                .protected_control_credential
+        };
+        assert_eq!(connect().await, None, "no daemon left a credential");
+
+        let session = LocalDaemonSession::mint(vec![address]);
+        session.save(&path).expect("session saves");
+        let accepted = tokio::select! {
+            () = serve_daemon_run(&listener, session.credential()) => unreachable!(),
+            accepted = connect() => accepted,
+        };
+        assert_eq!(accepted.as_ref(), Some(session.credential()));
+
+        let successor = LocalDaemonSession::mint(vec![address]);
+        let refused = tokio::select! {
+            () = serve_daemon_run(&listener, successor.credential()) => unreachable!(),
+            refused = connect() => refused,
+        };
+        assert_eq!(
+            refused, None,
+            "a daemon that left no file refuses the one an earlier run left"
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn a_restarted_daemon_hands_over_its_new_credential() {
+        use hypercolor_core::config::local_session::LocalDaemonSession;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("local-session.json");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("listener has an address");
+        let base = url::Url::parse(&format!("http://{address}/")).expect("URL should parse");
+        let state = super::SupervisorState::default();
+
+        let daemon_runs = async {
+            for _ in 0..2 {
+                let session = LocalDaemonSession::mint(vec![address]);
+                session.save(&path).expect("session saves");
+                let handed_over = async {
+                    while state
+                        .verified_daemon_connection()
+                        .connection
+                        .and_then(|connection| connection.protected_control_credential)
+                        .as_ref()
+                        != Some(session.credential())
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                };
+                tokio::select! {
+                    () = serve_daemon_run(&listener, session.credential()) => unreachable!(),
+                    () = handed_over => {}
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            tokio::select! {
+                () = super::follow_attached_daemon(&base, &path, &state) => {
+                    panic!("the app stopped following its daemon")
+                }
+                () = daemon_runs => {}
+            }
+        })
+        .await
+        .expect("each run's credential should reach the window");
     }
 
     #[test]
