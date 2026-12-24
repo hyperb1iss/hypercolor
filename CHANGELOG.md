@@ -5,6 +5,71 @@ All notable changes to Hypercolor will be documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1] - 2026-12-24
+
+A patch release focused on reliability fixes across the daemon, desktop app, TUI, web UI, and Linux packaging. It also closes a script-execution hole in effect cover serving, stops the CLI from sending API keys to the wrong hosts, and makes the TUI follow the selected theme on every screen.
+
+### Added
+
+- ✨ Let the desktop app window control a daemon started by the systemd user service. The app reads a credential file that the daemon writes at startup, readable only by the same user, and reads it again when the daemon restarts (1afae42, #739)
+- ✨ Warn in the web UI when an effect is applied to paused lights, and show how to resume them with `hypercolor effects resume` (9921626, #734)
+- ✨ Add a `--purge` flag to `scripts/uninstall.sh` for removing user data on purpose (0adb703, #729)
+- 📝 Document how to light Home Assistant lamps together with Hypercolor zones using areas and role labels (681e18f, #724)
+
+### Changed
+
+- 🔄 Make every TUI view and widget use the selected theme instead of hard-coded SilkCircuit Neon colors. The theme background now fills the whole canvas, so light themes are readable. `hypercolor status` also follows the theme (b5e04ce, #725)
+- 🔄 Update `opaline` to 0.5 so theme colors match the upstream palettes. The screen transition sweep now uses the active theme's panel color (0945760, #722)
+- 🔄 Have MCP tools name each refused control value and give the reason, instead of returning a generic rejection (4943c62, #746)
+- 🔄 Turn off Nagle's algorithm on API connections. Median WebSocket reply time over loopback drops from about 41 ms to 0.4 ms (ca2e2ad, #738)
+- 🔄 Wake devices after sleep by disconnecting and reconnecting every USB and SMBus device, so controllers that lost power run their setup commands again (8f3bc76, #728)
+- 👷 Make the release workflow wait out GitHub API 404s and retry signature downloads after transient 504s. These failures stopped the 0.12.0 release (70c622f, #730)
+
+### Fixed
+
+- 🐛 Fix the macOS app taking 10 seconds to quit while the app and daemon waited on each other (1b835b6, #721)
+- 🐛 Fix HTML effects not drawing on deb, AUR, Nix and source installs. Service units now create and allow access to `~/.cache/hypercolor` (0adb703, #729)
+- 🐛 Fix serial and SMBus lights not responding after an upgrade on Linux. The packaging hooks now replay the tty and i2c-dev udev rules too (0adb703, #729)
+- 🐛 Fix Servo effects showing black frames after a page loads or wakes. The renderer now waits up to 100 ms for the page to paint (5e7912e, #744)
+- 🐛 Fix HTML effects that fail to load showing as Active with a blank frame. The layer is now marked failed, the error is published, and the layers underneath stay visible (98c26e0, #736)
+- 🐛 Fix the daemon failing to start when a device appears while saved lighting is being matched to devices, which happened often with ROLI Blocks (242aa6a, #737)
+- 🐛 Fix the daemon and CLI crashing when nothing reads the log any more, for example after the terminal closes (cb8c648, #749)
+- 🐛 Fix LIFX bulbs and Wooting v2+ keyboards applying gamma correction twice, which pushed dim colors toward black (4f078d2, #732)
+- 🐛 Fix the audio **Smoothing** setting having no effect on the analyzer (9921626, #734)
+- 🐛 Fix `hypercolor library presets apply <name>` failing because it sent the preset name to a route that only accepts IDs (36dd2c2, #733)
+- 🐛 Fix OpenRGB setup hints downloading udev rules from a URL that returns 404. Hints now use OpenRGB's own flags, which also cover AppImage and Flatpak (36dd2c2, #733)
+- 🐛 Fix macOS screen capture asking for permission on every frame. The answer is now cached for 1 second, and the capture-failure warning is logged once a minute (36dd2c2, #733)
+- 🐛 Fix missed rescans when turning on USB drivers that share a backend. Also fix the hardware support status for the Lian Li wireless receiver and Dygma keyboards (ca2e2ad, #738)
+- 🐛 Fix the web UI crashing when the Devices page closes during a scan. Toasts now outlive the page that created them (f0989eb, #727)
+- 🐛 Fix backup downloads always failing in Chrome, and stop counting a closed file dialog as an error (aac23a8, #735)
+- 🐛 Fix 8×2 matrices reopening as 4×4 in the attachment editor (aac23a8, #735)
+- 🐛 Fix settings rows showing off switches for container drivers such as "USB devices" and "Motherboard" (aac23a8, #735)
+- 🐛 Fix the daemon, CLI, TUI and app crashing at startup on systems with no CA certificates. The daemon now turns off web album art and logs a warning instead (37985c0, #731; 1afae42, #739)
+
+### Security
+
+- 🔒 Serve effect covers only after checking the file bytes: PNG, JPEG, WebP and GIF are accepted, SVG and documents are refused. Covers and uploads now send `nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. Before this, a cover could run scripts from the daemon's origin (8f0f9e4, #741)
+- 🔒 Send a CLI profile's API key only to the host and port it was saved for. Before this, the key could reach any host the CLI was pointed at, including over plain HTTP. `localhost`, `127.0.0.1` and `[::1]` count as the same host (37985c0, #731)
+
+### Breaking Changes
+
+- **Routes with an optional body now require `Content-Type`** (37985c0, #731)
+  - A request that has a body but no `Content-Type` now gets `415 Unsupported Media Type`. Before, the body was ignored, so clearing one zone cleared all zones and apply/activate ignored their targets
+  - Upgrade: send `Content-Type: application/json` with every request that has a body
+- **CLI API keys are tied to their saved host** (37985c0, #731)
+  - Upgrade: if you use a profile key with another host, save a key for that host and port
+- **`scripts/uninstall.sh` keeps user data by default** (0adb703, #729)
+  - It now removes only installed folders. Scenes, layouts, effects and saved logins in `~/.local/share/hypercolor` stay
+  - Upgrade: pass `--purge` to remove user data as well
+
+### Metrics
+
+- Total Commits: 26
+- Files Changed: 157
+- Insertions: +5,307
+- Deletions: -1,298
+<!-- -------------------------------------------------------------- -->
+
 ## [0.12.0] - 2026-12-23
 
 Video layers now play in release builds through each platform's own decoder, and animated media decodes on worker threads. Agents and scripts can compose and undo multi-zone scenes, and the web UI has been redesigned to adapt to any window size. Many render, capture, and USB paths were also sped up.
