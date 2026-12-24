@@ -36,9 +36,6 @@ pub const UDEV_RULES_PATHS: [&str; 3] = [
 
 const UDEV_RULES_TARGET: &str = "/etc/udev/rules.d/60-openrgb.rules";
 
-/// The rules file as shipped with the current OpenRGB release tag.
-pub const UDEV_RULES_URL: &str =
-    "https://gitlab.com/CalcProgrammer1/OpenRGB/-/raw/release_candidate_1.0rc3.1/60-openrgb.rules";
 const UDEV_RELOAD: &str = "sudo udevadm control --reload-rules && sudo udevadm trigger";
 
 /// Permission checks for the current host.
@@ -214,14 +211,14 @@ fn hidraw_nodes_check(root: &Path, udev_remedy: &str) -> PermissionCheck {
     }
 }
 
-/// The command that installs OpenRGB's udev rules on a released build.
+/// The command that installs OpenRGB's udev rules.
 ///
-/// Released OpenRGB (1.0rc3 and earlier) ships no `--generate-udev-rules`
-/// flag; that exists only on master. The portable remedy is to install the
-/// rules file from the release tag and reload udev.
+/// OpenRGB has written the file itself since 1.0, and upstream no longer
+/// publishes one to download. An AppImage or Flatpak runs the same flag
+/// through its own command, which the install hints spell out.
 #[must_use]
 pub fn udev_rules_remedy() -> String {
-    format!("sudo curl -fsSL -o {UDEV_RULES_TARGET} {UDEV_RULES_URL} && {UDEV_RELOAD}")
+    format!("sudo openrgb --generate-udev-rules {UDEV_RULES_TARGET} && {UDEV_RELOAD}")
 }
 
 fn udev_rules_check(root: &Path, remedy: &str) -> PermissionCheck {

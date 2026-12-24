@@ -139,9 +139,9 @@ version and the input's sha256.
 ## Platform notes
 
 - **Linux:** distro packages install `/usr/lib/udev/rules.d/60-openrgb.rules`;
-  AppImage, Flatpak, and self-built binaries need the rules file installed by
-  hand from the release tag (`UDEV_RULES_URL`). Released OpenRGB has no
-  `--generate-udev-rules`; that flag exists only on master. SMBus needs
+  AppImage, Flatpak, and self-built binaries write their own with
+  `--generate-udev-rules <file>` or `--print-udev-rules` (OpenRGB 1.0 and
+  later). SMBus needs
   `i2c-dev` plus `i2c-i801` (Intel) or `i2c-piix4` (AMD).
 - **Windows:** HID works unelevated. SMBus needs PawnIO (OpenRGB 1.0rc2+
   dropped WinRing0) and Administrator or a service install. Hypercolor's

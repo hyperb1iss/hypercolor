@@ -101,7 +101,7 @@ pub use fixtures::MacosScreenCaptureFixture;
 #[cfg(all(test, feature = "macos-capture-fixtures"))]
 mod tests;
 
-use control::production_stream_request;
+use control::{RecentAnswer, production_stream_request};
 use publication::resolve_macos_publication_branch_with_telemetry;
 use status::{
     color_space_name, dynamic_range_name, executable_architecture, frame_drop_counters,
@@ -211,6 +211,7 @@ struct StreamRequest {
 
 struct NativeCaptureControl {
     session: MacosScreenCaptureSession,
+    screen_authorized: RecentAnswer,
     clock: MacosDisplayClock,
     host_capabilities: NativeCaptureCapabilities,
 }
