@@ -13,6 +13,7 @@ use crate::domain::effect::console::{
     ConsoleRead, DEFAULT_CONSOLE_LIMIT, MAX_CONSOLE_LIMIT, console_cursor, read_console,
 };
 use crate::mcp::results::InstalledEffectResult;
+use crate::resource_summary::effect_network_access;
 use hypercolor_core::effect::console::EffectConsoleJournal;
 use hypercolor_types::api::effects::{EffectConsoleLevel, EffectConsoleResponse};
 
@@ -20,7 +21,7 @@ pub(super) fn build_install_effect() -> ToolDefinition {
     ToolDefinition {
         name: "install_effect".into(),
         title: "Install HTML Effect".into(),
-        description: "Install or update an HTML effect from its complete page source; the fastest way to livecode an effect. The page needs a <title>, a <canvas id=\"exCanvas\"> sized to the window (the engine canvas is 640x480 by default and configurable), and an inline <script>. Controls are <meta property=...> tags; the runtime exposes each as a global it reassigns on every patch, so read it every frame. Validation problems come back as an invalid-parameter error that lists each one. Reusing a file_name replaces that effect in place and keeps its id, so a layer already running it reloads with the new code on its own; apply a new effect once with set_effect. Then read get_effect_console with after=console_after for errors the new page threw, and capture_canvas to see what it draws.".into(),
+        description: "Install or update an HTML effect from its complete page source; the fastest way to livecode an effect. The page needs a <title>, a <canvas id=\"exCanvas\"> sized to the window (the engine canvas is 640x480 by default and configurable), and an inline <script>. Controls are <meta property=...> tags; the runtime exposes each as a global it reassigns on every patch, so read it every frame. Pages have no network access, so keep everything inline. A page that shows live data names its sites with <meta network-access=\"api.weather.gov\">; the result then has network.allowed false until the owner allows it in the app, which you cannot do for them. Validation problems come back as an invalid-parameter error that lists each one. Reusing a file_name replaces that effect in place and keeps its id, so a layer already running it reloads with the new code on its own; apply a new effect once with set_effect. Then read get_effect_console with after=console_after for errors the new page threw, and capture_canvas to see what it draws.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -120,6 +121,7 @@ pub(super) async fn handle_install_effect_with_state(
 
     serialize_result(InstalledEffectResult {
         id: installed.metadata.id.to_string(),
+        network: effect_network_access(&installed.metadata),
         name: installed.metadata.name,
         path: installed.source_path.display().to_string(),
         controls: installed.metadata.controls.len(),

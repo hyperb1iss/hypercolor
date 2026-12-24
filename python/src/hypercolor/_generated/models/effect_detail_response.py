@@ -13,6 +13,7 @@ from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.control_definition import ControlDefinition
+    from ..models.effect_network_access import EffectNetworkAccess
     from ..models.preset_template import PresetTemplate
 
 
@@ -42,6 +43,7 @@ class EffectDetailResponse:
         version (str):
         controls (list[ControlDefinition] | Unset):
         cover_image_url (None | str | Unset):
+        network (EffectNetworkAccess | None | Unset):
         presets (list[PresetTemplate] | Unset):
     """
 
@@ -57,10 +59,13 @@ class EffectDetailResponse:
     version: str
     controls: list[ControlDefinition] | Unset = UNSET
     cover_image_url: None | str | Unset = UNSET
+    network: EffectNetworkAccess | None | Unset = UNSET
     presets: list[PresetTemplate] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.effect_network_access import EffectNetworkAccess
+
         audio_reactive = self.audio_reactive
 
         author = self.author
@@ -94,6 +99,14 @@ class EffectDetailResponse:
         else:
             cover_image_url = self.cover_image_url
 
+        network: dict[str, Any] | None | Unset
+        if isinstance(self.network, Unset):
+            network = UNSET
+        elif isinstance(self.network, EffectNetworkAccess):
+            network = self.network.to_dict()
+        else:
+            network = self.network
+
         presets: list[dict[str, Any]] | Unset = UNSET
         if not isinstance(self.presets, Unset):
             presets = []
@@ -121,6 +134,8 @@ class EffectDetailResponse:
             field_dict["controls"] = controls
         if cover_image_url is not UNSET:
             field_dict["cover_image_url"] = cover_image_url
+        if network is not UNSET:
+            field_dict["network"] = network
         if presets is not UNSET:
             field_dict["presets"] = presets
 
@@ -129,6 +144,7 @@ class EffectDetailResponse:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.control_definition import ControlDefinition
+        from ..models.effect_network_access import EffectNetworkAccess
         from ..models.preset_template import PresetTemplate
 
         d = dict(src_dict)
@@ -170,6 +186,23 @@ class EffectDetailResponse:
 
         cover_image_url = _parse_cover_image_url(d.pop("cover_image_url", UNSET))
 
+        def _parse_network(data: object) -> EffectNetworkAccess | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                network_type_0 = EffectNetworkAccess.from_dict(data)
+
+                return network_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(EffectNetworkAccess | None | Unset, data)
+
+        network = _parse_network(d.pop("network", UNSET))
+
         _presets = d.pop("presets", UNSET)
         presets: list[PresetTemplate] | Unset = UNSET
         if _presets is not UNSET:
@@ -192,6 +225,7 @@ class EffectDetailResponse:
             version=version,
             controls=controls,
             cover_image_url=cover_image_url,
+            network=network,
             presets=presets,
         )
 

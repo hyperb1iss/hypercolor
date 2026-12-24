@@ -626,6 +626,7 @@ async fn scope_rig() -> ScopeRig {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: "builtin/base".into(),
         },

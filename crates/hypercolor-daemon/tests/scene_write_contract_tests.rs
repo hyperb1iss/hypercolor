@@ -886,6 +886,7 @@ async fn register_sweep_effect(state: &Arc<AppState>) -> EffectId {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: "builtin/sweep".into(),
         },

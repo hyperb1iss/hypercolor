@@ -19,6 +19,7 @@ use crate::effect::servo::{
     note_servo_session_error,
 };
 use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
+use crate::internet_address::is_internet;
 use crate::spatial::sample_viewport;
 
 const URL_LOAD_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -443,34 +444,16 @@ fn validate_web_url(url: &str) -> anyhow::Result<()> {
                 bail!("web viewport rejects local hostnames");
             }
         }
-        Some(url::Host::Ipv4(v4)) => {
-            if v4.is_unspecified() || is_private_or_loopback_ip(IpAddr::V4(v4)) {
-                bail!("web viewport rejects loopback/private IP addresses");
-            }
+        Some(url::Host::Ipv4(v4)) if !is_internet(IpAddr::V4(v4)) => {
+            bail!("web viewport rejects loopback/private IP addresses");
         }
-        Some(url::Host::Ipv6(v6)) => {
-            if v6.is_unspecified() || is_private_or_loopback_ip(IpAddr::V6(v6)) {
-                bail!("web viewport rejects loopback/private IP addresses");
-            }
+        Some(url::Host::Ipv6(v6)) if !is_internet(IpAddr::V6(v6)) => {
+            bail!("web viewport rejects loopback/private IP addresses");
         }
+        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => {}
     }
 
     Ok(())
-}
-
-fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            // An IPv4-mapped IPv6 literal (::ffff:127.0.0.1) connects to the
-            // embedded IPv4 address, so it must be classified as IPv4 — the
-            // V6 predicates below would otherwise miss it.
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return mapped.is_private() || mapped.is_loopback() || mapped.is_link_local();
-            }
-            v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
-        }
-    }
 }
 
 fn has_url_scheme(value: &str) -> bool {
@@ -641,6 +624,7 @@ pub(super) fn metadata() -> EffectMetadata {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: PathBuf::from("builtin/web_viewport"),
         },
@@ -651,12 +635,11 @@ pub(super) fn metadata() -> EffectMetadata {
 #[cfg(test)]
 mod tests {
     use super::{
-        WebViewportRenderer, default_scheme_for_host_input, is_private_or_loopback_ip,
-        looks_like_host_input, normalize_web_url_input, validate_web_url,
+        WebViewportRenderer, default_scheme_for_host_input, looks_like_host_input,
+        normalize_web_url_input, validate_web_url,
     };
     use crate::effect::traits::EffectRenderer;
     use hypercolor_types::control::{ControlDeltaBatch, ControlId, ControlValue, SetRevision};
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     fn apply_control(renderer: &mut WebViewportRenderer, name: &str, value: ControlValue) {
         let changes = [(ControlId::from(name), value)];
@@ -817,30 +800,6 @@ mod tests {
     }
 
     #[test]
-    fn private_or_loopback_ip_detection_matches_url_policy() {
-        assert!(is_private_or_loopback_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-        assert!(is_private_or_loopback_ip(IpAddr::V4(Ipv4Addr::new(
-            192, 168, 1, 5
-        ))));
-        assert!(is_private_or_loopback_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
-        assert!(!is_private_or_loopback_ip(IpAddr::V4(Ipv4Addr::new(
-            8, 8, 8, 8
-        ))));
-
-        // IPv4-mapped IPv6 literals must be classified by their embedded
-        // IPv4 address so they cannot slip past the SSRF policy.
-        assert!(is_private_or_loopback_ip(IpAddr::V6(
-            Ipv4Addr::LOCALHOST.to_ipv6_mapped()
-        )));
-        assert!(is_private_or_loopback_ip(IpAddr::V6(
-            Ipv4Addr::new(192, 168, 1, 1).to_ipv6_mapped()
-        )));
-        assert!(!is_private_or_loopback_ip(IpAddr::V6(
-            Ipv4Addr::new(8, 8, 8, 8).to_ipv6_mapped()
-        )));
-    }
-
-    #[test]
     fn validate_web_url_rejects_ssrf_targets() {
         // Bracketed IPv6 literals are the regression that motivated routing
         // through the parsed `Host` enum — `host_str()` would hand these to
@@ -856,6 +815,8 @@ mod tests {
             "http://127.1/dashboard",
             "http://192.168.1.1/",
             "http://169.254.169.254/latest/meta-data/",
+            "http://100.64.0.1/",
+            "http://[64:ff9b::c0a8:101]/",
             "http://2130706433/",
             "http://localhost/",
             "http://localhost./",
@@ -878,6 +839,7 @@ mod tests {
             "https://example.com./path",
             "http://8.8.8.8/",
             "http://[2001:4860:4860::8888]/",
+            "http://[::ffff:8.8.8.8]/",
         ] {
             assert!(
                 validate_web_url(url).is_ok(),

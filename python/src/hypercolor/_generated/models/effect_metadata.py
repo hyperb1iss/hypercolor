@@ -13,6 +13,7 @@ from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.control_definition import ControlDefinition
+    from ..models.effect_network import EffectNetwork
     from ..models.effect_source import EffectSource
     from ..models.preset_template import PresetTemplate
 
@@ -49,6 +50,7 @@ class EffectMetadata:
             controls (list[ControlDefinition] | Unset): User-facing controls declared by this effect.
             input_reactive (bool | Unset): Indicates whether the effect expects host input payload injection.
             license_ (None | str | Unset): SPDX license identifier (e.g. `"MIT"`, `"Apache-2.0"`).
+            network (EffectNetwork | Unset): The sites an effect asks to reach, and whether the owner allowed them.
             presets (list[PresetTemplate] | Unset): Effect-defined preset snapshots. Authored by the effect developer,
                 read-only at runtime. Shown alongside user-created presets in the UI.
             screen_reactive (bool | Unset): Indicates whether the effect expects screen capture payload injection.
@@ -66,6 +68,7 @@ class EffectMetadata:
     controls: list[ControlDefinition] | Unset = UNSET
     input_reactive: bool | Unset = UNSET
     license_: None | str | Unset = UNSET
+    network: EffectNetwork | Unset = UNSET
     presets: list[PresetTemplate] | Unset = UNSET
     screen_reactive: bool | Unset = UNSET
     tags: list[str] | Unset = UNSET
@@ -104,6 +107,10 @@ class EffectMetadata:
         else:
             license_ = self.license_
 
+        network: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.network, Unset):
+            network = self.network.to_dict()
+
         presets: list[dict[str, Any]] | Unset = UNSET
         if not isinstance(self.presets, Unset):
             presets = []
@@ -140,6 +147,8 @@ class EffectMetadata:
             field_dict["input_reactive"] = input_reactive
         if license_ is not UNSET:
             field_dict["license"] = license_
+        if network is not UNSET:
+            field_dict["network"] = network
         if presets is not UNSET:
             field_dict["presets"] = presets
         if screen_reactive is not UNSET:
@@ -154,6 +163,7 @@ class EffectMetadata:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.control_definition import ControlDefinition
+        from ..models.effect_network import EffectNetwork
         from ..models.effect_source import EffectSource
         from ..models.preset_template import PresetTemplate
 
@@ -197,6 +207,13 @@ class EffectMetadata:
 
         license_ = _parse_license_(d.pop("license", UNSET))
 
+        _network = d.pop("network", UNSET)
+        network: EffectNetwork | Unset
+        if isinstance(_network, Unset):
+            network = UNSET
+        else:
+            network = EffectNetwork.from_dict(_network)
+
         _presets = d.pop("presets", UNSET)
         presets: list[PresetTemplate] | Unset = UNSET
         if _presets is not UNSET:
@@ -223,6 +240,7 @@ class EffectMetadata:
             controls=controls,
             input_reactive=input_reactive,
             license_=license_,
+            network=network,
             presets=presets,
             screen_reactive=screen_reactive,
             tags=tags,

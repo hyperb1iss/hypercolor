@@ -1,4 +1,4 @@
-use hypercolor_types::api::effects::EffectSummary;
+use hypercolor_types::api::effects::{EffectNetworkAccess, EffectSummary};
 use hypercolor_types::api::scene::ZoneResource;
 use hypercolor_types::api::scenes::{ActivatedSceneRef, SceneSummary};
 use hypercolor_types::api::system::InputSourceStatus;
@@ -44,6 +44,11 @@ pub(crate) struct InstalledEffectResult {
     /// Console cursor taken just before the install; pass it to
     /// `get_effect_console` as `after` to read only the new page's output.
     pub(crate) console_after: u64,
+    /// The sites the page asks to use, when it asks for any. Until `allowed`
+    /// is true it runs without a connection, and only the owner can allow it,
+    /// in the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) network: Option<EffectNetworkAccess>,
 }
 
 /// Metadata for the images `capture_canvas` returns, in the same order.

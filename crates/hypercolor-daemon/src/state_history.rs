@@ -54,6 +54,10 @@ pub const HISTORY_EXCLUSIONS: &[(&str, &str)] = &[
         "a directory of user-authored files the daemon never rewrites",
     ),
     (
+        "effect-network-access",
+        "permissions; an older generation could bring back one the owner took away",
+    ),
+    (
         "legacy-profiles",
         "read once and renamed aside; never written",
     ),

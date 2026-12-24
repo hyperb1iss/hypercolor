@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::display::DisplayDescriptor;
 use hypercolor_types::effect::{EffectMetadata, EffectSource};
+use hypercolor_types::effect_network::EffectNetwork;
 use tracing::{debug, info, warn};
 
 use super::super::telemetry::{
@@ -172,6 +173,7 @@ impl ServoRenderer {
             self.producer_role,
             self.host_driven_animation,
             display_descriptor,
+            metadata.network.clone(),
         ));
 
         info!(
@@ -260,6 +262,7 @@ fn start_servo_load_task(
     producer_role: ServoProducerRole,
     host_driven_animation: bool,
     display_descriptor: Option<DisplayDescriptor>,
+    network: EffectNetwork,
 ) -> ServoLoadTask {
     let (response_tx, response_rx) = mpsc::sync_channel(1);
     let response_tx_for_thread = response_tx.clone();
@@ -277,6 +280,7 @@ fn start_servo_load_task(
                 producer_role,
                 host_driven_animation,
                 display_descriptor.as_ref(),
+                network,
             );
             match result {
                 Ok(loaded) => {
@@ -346,6 +350,7 @@ fn load_servo_session(
     producer_role: ServoProducerRole,
     host_driven_animation: bool,
     display_descriptor: Option<&DisplayDescriptor>,
+    network: EffectNetwork,
 ) -> Result<LoadedServoSession> {
     let resolved = resolve_html_source_path(&html_source).with_context(|| {
         format!(
@@ -379,6 +384,7 @@ fn load_servo_session(
         controls,
         host_driven_animation,
         display_descriptor,
+        network,
     ) {
         Ok(paths) => paths,
         Err(error) => {

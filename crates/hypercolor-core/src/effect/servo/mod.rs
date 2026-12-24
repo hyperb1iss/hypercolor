@@ -12,6 +12,8 @@
 //!   cooldown so transient faults can't poison the shared worker forever.
 //! - [`delegate`] — `WebViewDelegate` implementation exposing frame
 //!   readiness, console messages, and page-load state to the worker.
+//! - [`page_access`]: what a page may load: its own files, and the sites its
+//!   owner allowed.
 //! - [`renderer`] — `EffectRenderer` facade that drives the worker from
 //!   the daemon's render loop.
 //! - [`worker`] — OS thread spawn/teardown, `ServoWorkerRuntime`, and the
@@ -26,6 +28,7 @@ mod gpu_import;
 #[cfg(feature = "servo-gpu-import")]
 mod gpu_import_backend;
 mod memory;
+mod page_access;
 mod renderer;
 mod session;
 mod telemetry;

@@ -9,6 +9,7 @@ use crate::api::envelope::ListResponse;
 use crate::control::ControlValue;
 pub use crate::effect::EffectCategory;
 use crate::effect::{ControlDefinition, EffectSource, PresetTemplate};
+use crate::effect_network::{PrivateInput, SiteName};
 
 /// Rendering implementation used by an effect.
 ///
@@ -112,12 +113,47 @@ pub struct EffectSummary {
     pub input_reactive: bool,
     #[serde(default)]
     pub capabilities: EffectCapabilitySet,
+    /// The effect's request for network access, absent when it makes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<EffectNetworkAccess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_image_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controls: Option<Vec<ControlDefinition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<PresetTemplate>>,
+}
+
+/// What an effect asks to reach, and what it could send there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct EffectNetworkAccess {
+    /// Sites the effect names, sorted.
+    pub sites: Vec<SiteName>,
+    /// Private things the effect reads, which it could send to those sites.
+    #[serde(default)]
+    pub private_inputs: Vec<PrivateInput>,
+    /// Whether the owner allowed all of this. Until then the effect runs
+    /// with no network access.
+    pub allowed: bool,
+}
+
+/// Body of `PUT /api/v1/effects/{id}/network-access`.
+///
+/// It repeats what the owner was shown. The daemon refuses an answer that
+/// does not match what the effect asks for now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetEffectNetworkAccessRequest {
+    /// Whether the effect may reach the sites it names.
+    pub allowed: bool,
+    /// The sites the owner was shown.
+    #[serde(default)]
+    pub sites: Vec<SiteName>,
+    /// The private inputs the owner was shown.
+    #[serde(default)]
+    pub private_inputs: Vec<PrivateInput>,
 }
 
 /// Typed source requirements declared by an effect.
@@ -150,6 +186,9 @@ pub struct EffectDetailResponse {
     pub controls: Vec<ControlDefinition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presets: Vec<PresetTemplate>,
+    /// The effect's request for network access, absent when it makes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<EffectNetworkAccess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_image_url: Option<String>,
 }
@@ -180,6 +219,10 @@ pub struct InstalledEffectResponse {
     /// page prints.
     #[serde(default)]
     pub console_after: u64,
+    /// The sites the page asks to use, when it asks for any. It runs without
+    /// a connection until the owner allows them in the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<EffectNetworkAccess>,
 }
 
 /// Response for `POST /api/v1/effects/rescan`.

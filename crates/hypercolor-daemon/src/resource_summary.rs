@@ -7,7 +7,9 @@
 use std::path::PathBuf;
 
 use hypercolor_core::scene::SceneManager;
-use hypercolor_types::api::effects::{EffectCapabilitySet, EffectSourceKind, EffectSummary};
+use hypercolor_types::api::effects::{
+    EffectCapabilitySet, EffectNetworkAccess, EffectSourceKind, EffectSummary,
+};
 use hypercolor_types::api::scenes::SceneSummary;
 use hypercolor_types::effect::{EffectMetadata, EffectSource};
 use hypercolor_types::scene::Scene;
@@ -70,10 +72,20 @@ pub(crate) fn effect_summary(meta: &EffectMetadata, includes: EffectListIncludes
             screen_reactive: meta.screen_reactive,
             input_reactive: meta.input_reactive,
         },
+        network: effect_network_access(meta),
         cover_image_url: effect_cover_image_url(meta),
         controls: includes.controls.then(|| meta.controls.clone()),
         presets: includes.presets.then(|| meta.presets.clone()),
     }
+}
+
+/// The effect's request for network access, or `None` when it makes none.
+pub(crate) fn effect_network_access(meta: &EffectMetadata) -> Option<EffectNetworkAccess> {
+    (!meta.network.is_empty()).then(|| EffectNetworkAccess {
+        sites: meta.network.sites.clone(),
+        private_inputs: meta.private_inputs(),
+        allowed: meta.network.allowed,
+    })
 }
 
 pub(crate) fn effect_summary_with_details(meta: &EffectMetadata) -> EffectSummary {

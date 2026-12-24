@@ -485,6 +485,7 @@ fn test_html_effect_metadata(name: &str) -> EffectMetadata {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Html {
             path: format!("/tmp/{name}.html").into(),
         },
@@ -555,6 +556,7 @@ async fn insert_test_effect(state: &Arc<AppState>, name: &str) -> EffectMetadata
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: format!("builtin/{name}").into(),
         },
@@ -3926,6 +3928,29 @@ async fn install_effect_updates_in_place_when_the_file_name_repeats() {
     .expect("reinstall should succeed");
     assert_eq!(second["replaced_existing"], true);
     assert_eq!(second["id"], first["id"], "an in-place update keeps the id");
+    assert!(
+        second.get("network").is_none(),
+        "the page asks for no network"
+    );
+}
+
+#[tokio::test]
+async fn install_effect_says_when_a_page_waits_for_the_owner() {
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let asking = LIVECODE_HTML.replace(
+        "</title>",
+        r#"</title><meta network-access="api.weather.gov">"#,
+    );
+
+    let installed = execute_tool_with_state(
+        "install_effect",
+        &json!({ "html": asking, "file_name": "weather-probe.html" }),
+        &state,
+    )
+    .await
+    .expect("a page may ask for the network");
+    assert_eq!(installed["network"]["sites"], json!(["api.weather.gov"]));
+    assert_eq!(installed["network"]["allowed"], false);
 }
 
 #[tokio::test]

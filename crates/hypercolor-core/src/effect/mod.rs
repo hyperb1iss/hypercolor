@@ -13,6 +13,7 @@ mod lightscript;
 mod loader;
 pub mod media;
 mod meta_parser;
+mod network_approvals;
 mod paths;
 mod pool;
 mod registry;
@@ -40,6 +41,7 @@ pub use loader::{
 pub use meta_parser::{
     HtmlControlKind, HtmlControlMetadata, ParsedHtmlEffectMetadata, parse_html_effect_metadata,
 };
+pub use network_approvals::{NetworkApproval, NetworkApprovals};
 pub use paths::{
     EFFECTS_DIR_ENV, bundled_effects_root, bundled_screenshots_root, resolve_html_source_path,
     set_bundled_effects_root,

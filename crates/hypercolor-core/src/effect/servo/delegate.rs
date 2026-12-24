@@ -5,14 +5,20 @@
 //! - frame readiness notifications
 //! - page load completion
 //! - console messages from effect scripts
+//!
+//! It also decides what the page may load, before Servo fetches anything.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use servo::{ConsoleLogLevel, LoadStatus, WebView, WebViewDelegate};
+use servo::{
+    ConsoleLogLevel, LoadStatus, NavigationRequest, ServoDelegate, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewDelegate,
+};
 use tracing::{debug, error, info, trace, warn};
 
+use super::page_access::{PageAccess, Refusal};
 use super::worker::remap_console_message;
 use crate::effect::console::{EffectConsoleJournal, EffectConsoleRecord, EffectConsoleSource};
 
@@ -27,6 +33,9 @@ pub struct ConsoleMessage {
 
 /// Maximum number of console messages kept in memory.
 const MAX_CONSOLE_MESSAGES: usize = 128;
+/// Distinct refusals one page is told about. A page that retries every frame
+/// would otherwise fill the console with them.
+const MAX_REPORTED_REFUSALS: usize = 16;
 
 /// `WebView` delegate implementation used by Hypercolor's Servo integration.
 ///
@@ -42,6 +51,8 @@ pub struct HypercolorWebViewDelegate {
     /// The effect page currently loaded, whose console output also goes to
     /// the process-wide [`EffectConsoleJournal`].
     console_source: Mutex<Option<Arc<EffectConsoleSource>>>,
+    access: Mutex<PageAccess>,
+    reported_refusals: Mutex<HashSet<String>>,
 }
 
 impl HypercolorWebViewDelegate {
@@ -56,7 +67,52 @@ impl HypercolorWebViewDelegate {
             last_url: Mutex::new(None),
             console_messages: Mutex::new(VecDeque::with_capacity(MAX_CONSOLE_MESSAGES)),
             console_source: Mutex::new(None),
+            access: Mutex::new(PageAccess::Blank),
+            reported_refusals: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Set what the page about to load may reach. Until this is called a
+    /// session loads nothing but a blank document.
+    pub(super) fn set_access(&self, access: PageAccess) {
+        *self
+            .access
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = access;
+        self.reported_refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Decide one load, and tell the page's console about a refusal.
+    fn admit(&self, url: &reqwest::Url) -> bool {
+        let verdict = self
+            .access
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .check(url);
+        match verdict {
+            Ok(()) => true,
+            Err(refusal) => {
+                self.report_refusal(&refusal);
+                false
+            }
+        }
+    }
+
+    fn report_refusal(&self, refusal: &Refusal) {
+        let message = refusal.to_string();
+        {
+            let mut reported = self
+                .reported_refusals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if reported.len() >= MAX_REPORTED_REFUSALS || !reported.insert(message.clone()) {
+                return;
+            }
+        }
+        self.on_console_message(&ConsoleLogLevel::Warn, &message);
     }
 
     /// Name the effect page being loaded, or `None` for a page whose console
@@ -253,6 +309,38 @@ impl WebViewDelegate for HypercolorWebViewDelegate {
     fn show_console_message(&self, _webview: WebView, level: ConsoleLogLevel, message: String) {
         self.on_console_message(&level, &message);
     }
+
+    /// Refusing here keeps the running page, where refusing its load would
+    /// replace it with an error page.
+    fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
+        if self.admit(&request.url) {
+            request.allow();
+        } else {
+            request.deny();
+        }
+    }
+
+    fn load_web_resource(&self, _webview: WebView, load: WebResourceLoad) {
+        if !self.admit(load.request().url.as_url()) {
+            refuse(load);
+        }
+    }
+}
+
+/// Decides loads that Servo ties to no page, such as those of a page that
+/// has already closed. There is no page to ask about, so none is allowed.
+pub(super) struct PagelessLoads;
+
+impl ServoDelegate for PagelessLoads {
+    fn load_web_resource(&self, load: WebResourceLoad) {
+        debug!(url = %load.request().url, "Refused a load that belongs to no page");
+        refuse(load);
+    }
+}
+
+fn refuse(load: WebResourceLoad) {
+    let url = load.request().url.clone().into_url();
+    load.intercept(WebResourceResponse::new(url)).cancel();
 }
 
 impl Default for HypercolorWebViewDelegate {

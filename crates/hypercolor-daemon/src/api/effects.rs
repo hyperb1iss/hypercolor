@@ -27,11 +27,13 @@ use crate::domain;
 // One definition of the source spelling, shared with the `source`
 // catalog filter: a second one here would let a listing narrow on values
 // the payload never reports.
-use crate::api::extract::{ApiJson, ApiMultipart, ApiPath, ApiQuery};
+use crate::api::extract::{ApiJson, ApiMultipart, ApiPath, ApiQuery, ApiRequestExtension};
+use crate::api::security::RequestAuthContext;
 use crate::domain::effect::RequestedTransition;
 use crate::domain::{DomainError, MutationContext, ResourceKind};
 use crate::resource_summary::{
-    EffectListIncludes, effect_cover_image_url, effect_summary, is_runnable_source,
+    EffectListIncludes, effect_cover_image_url, effect_network_access, effect_summary,
+    is_runnable_source,
 };
 
 // ── Request / Response Types ─────────────────────────────────────────────
@@ -46,8 +48,9 @@ const COVER_CACHE_REVALIDATE: &str = "no-cache";
 // web UI and the TUI.
 pub use hypercolor_types::api::effects::{
     EffectCapabilitySet, EffectConsoleEntry, EffectConsoleLevel, EffectConsoleResponse,
-    EffectDetailResponse, EffectListResponse, EffectPresetListResponse, EffectPresetOrigin,
-    EffectPresetSummary, EffectSourceKind, EffectSummary, InstalledEffectResponse, RescanResponse,
+    EffectDetailResponse, EffectListResponse, EffectNetworkAccess, EffectPresetListResponse,
+    EffectPresetOrigin, EffectPresetSummary, EffectSourceKind, EffectSummary,
+    InstalledEffectResponse, RescanResponse, SetEffectNetworkAccessRequest,
 };
 
 struct ResolvedEffectPreset {
@@ -153,7 +156,9 @@ pub async fn get_effect(
         .await
         .unwrap_or(None);
 
+    let network = effect_network_access(&meta);
     envelope::ok(EffectDetailResponse {
+        network,
         id: meta.id.to_string(),
         name: meta.name,
         description: meta.description,
@@ -168,6 +173,30 @@ pub async fn get_effect(
         presets: meta.presets,
         cover_image_url,
     })
+}
+
+/// `PUT /api/v1/effects/{id}/network-access` saves the owner's answer to an
+/// effect that asks for network access.
+///
+/// Letting an effect out is the owner's decision alone, so it takes the
+/// credential screen capture does. An effect, an agent, or a page in a
+/// browser on this network cannot answer for them.
+pub async fn set_effect_network_access(
+    State(state): State<Arc<AppState>>,
+    ApiPath(id): ApiPath<String>,
+    ApiRequestExtension(auth_context): ApiRequestExtension<RequestAuthContext>,
+    ApiJson(answer): ApiJson<SetEffectNetworkAccessRequest>,
+) -> Response {
+    if !auth_context.can_protected_control() {
+        return DomainError::forbidden(
+            "Allowing an effect onto the network requires a control credential",
+        )
+        .into_response();
+    }
+    match state.domains.effects.set_network_access(&id, &answer).await {
+        Ok(metadata) => envelope::ok(effect_network_access(&metadata).unwrap_or_default()),
+        Err(error) => error.into_response(),
+    }
 }
 
 /// `GET /api/v1/effects/{id}/presets` lists bundled and saved presets.
@@ -453,6 +482,7 @@ pub async fn install_effect(
     match install_html_effect(state.as_ref(), file_name.as_deref(), &html).await {
         Ok(installed) => envelope::created(InstalledEffectResponse {
             id: installed.metadata.id.to_string(),
+            network: effect_network_access(&installed.metadata),
             name: installed.metadata.name,
             path: installed.source_path.display().to_string(),
             controls: installed.metadata.controls.len(),
@@ -750,6 +780,7 @@ fn validate_uploaded_html(html: &str) -> Result<ValidatedUploadedHtml, Vec<Strin
     }
 
     validate_preset_json(&sanitized, &parsed, &mut errors);
+    errors.extend(parsed.refused_sites);
 
     if errors.is_empty() {
         Ok(ValidatedUploadedHtml {

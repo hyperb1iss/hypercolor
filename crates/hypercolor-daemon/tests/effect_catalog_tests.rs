@@ -113,6 +113,7 @@ async fn register(state: &Arc<AppState>, shape: &EffectShape) {
         audio_reactive: shape.audio_reactive,
         screen_reactive: shape.screen_reactive,
         input_reactive: shape.input_reactive,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: if shape.html {
             EffectSource::Html { path }
         } else {

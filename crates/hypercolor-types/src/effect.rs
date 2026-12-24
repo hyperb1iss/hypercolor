@@ -11,6 +11,7 @@ use uuid::Uuid;
 use hypercolor_color::LinearRgba;
 
 use crate::control::{ControlValue, ControlValueInvalid, EffectJsonValueError};
+use crate::effect_network::{EffectNetwork, PrivateInput};
 use crate::spatial::NormalizedRect;
 
 // ── EffectId ──────────────────────────────────────────────────────────────────
@@ -683,6 +684,9 @@ pub struct EffectMetadata {
     /// Indicates whether the effect expects host input payload injection.
     #[serde(default)]
     pub input_reactive: bool,
+    /// The sites the effect asks to reach, and whether the owner said yes.
+    #[serde(default, skip_serializing_if = "EffectNetwork::is_empty")]
+    pub network: EffectNetwork,
     /// How this effect is rendered. Determines the renderer path.
     pub source: EffectSource,
     /// SPDX license identifier (e.g. `"MIT"`, `"Apache-2.0"`).
@@ -715,6 +719,26 @@ impl EffectMetadata {
     #[must_use]
     pub fn requires_interaction(&self) -> bool {
         self.input_reactive || self.category == EffectCategory::Interactive
+    }
+
+    /// The private things this effect reads, sorted. An owner who lets the
+    /// effect reach a site lets it send these there.
+    #[must_use]
+    pub fn private_inputs(&self) -> Vec<PrivateInput> {
+        let tagged = |name: &str| self.tags.iter().any(|tag| tag.eq_ignore_ascii_case(name));
+        let hears = self.audio_reactive
+            || self.category == EffectCategory::Audio
+            || tagged("audio")
+            || tagged("audio-reactive");
+        [
+            (PrivateInput::Keyboard, self.requires_interaction()),
+            (PrivateInput::Screen, self.screen_reactive),
+            (PrivateInput::Audio, hears),
+            (PrivateInput::Media, tagged("media")),
+        ]
+        .into_iter()
+        .filter_map(|(input, reads)| reads.then_some(input))
+        .collect()
     }
 
     /// Look up a control definition by id (case-insensitive).

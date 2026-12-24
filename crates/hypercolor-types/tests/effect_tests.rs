@@ -245,6 +245,7 @@ fn effect_metadata_matches_normalized_display_name() {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: PathBuf::from("builtin/solid_color"),
         },
@@ -273,6 +274,7 @@ fn effect_metadata_lookup_does_not_admit_source_stem_aliases() {
         audio_reactive: true,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Html {
             path: PathBuf::from("effects/hypercolor/audio-pulse.html"),
         },
@@ -793,6 +795,7 @@ fn sample_metadata() -> EffectMetadata {
         audio_reactive: true,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: PathBuf::from("native/aurora.wgsl"),
         },

@@ -97,6 +97,7 @@ fn sample_metadata() -> EffectMetadata {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: PathBuf::from("native/test-aurora.wgsl"),
         },
@@ -118,6 +119,7 @@ fn builtin_metadata(name: &str) -> EffectMetadata {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: PathBuf::from(format!("builtin/{name}")),
         },
@@ -140,6 +142,7 @@ fn sample_entry(name: &str, category: EffectCategory, tags: Vec<&str>) -> Effect
             audio_reactive: false,
             screen_reactive: false,
             input_reactive: false,
+            network: hypercolor_types::effect_network::EffectNetwork::default(),
             source: EffectSource::Native {
                 path: PathBuf::from(format!("native/{name}.wgsl")),
             },
@@ -276,6 +279,7 @@ fn renderer_factory_rejects_html_without_servo_feature() {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Html {
             path: PathBuf::from("community/test.html"),
         },
@@ -337,6 +341,7 @@ fn registry_register_replaces_existing() {
             audio_reactive: false,
             screen_reactive: false,
             input_reactive: false,
+            network: hypercolor_types::effect_network::EffectNetwork::default(),
             source: EffectSource::Native {
                 path: PathBuf::from("native/aurora.wgsl"),
             },
@@ -361,6 +366,7 @@ fn registry_register_replaces_existing() {
             audio_reactive: false,
             screen_reactive: false,
             input_reactive: false,
+            network: hypercolor_types::effect_network::EffectNetwork::default(),
             source: EffectSource::Native {
                 path: PathBuf::from("native/aurora.wgsl"),
             },

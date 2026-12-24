@@ -184,6 +184,7 @@ fn effect_metadata(id: EffectId, name: &str) -> EffectMetadata {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: PathBuf::from(format!("native/{name}.rs")),
         },

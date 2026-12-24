@@ -307,6 +307,12 @@
       ]
     },
     {
+      "path": "/api/v1/effects/{id}/network-access",
+      "methods": [
+        "PUT"
+      ]
+    },
+    {
       "path": "/api/v1/effects/{id}/presets",
       "methods": [
         "GET"

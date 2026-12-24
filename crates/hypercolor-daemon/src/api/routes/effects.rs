@@ -72,6 +72,18 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
             .query::<effects::EffectCoverQuery>()],
         ))
         .routes(openapi::documented_route(
+            "/effects/{id}/network-access",
+            axum::routing::put(effects::set_effect_network_access),
+            [
+                OperationDoc::put::<hypercolor_types::api::effects::EffectNetworkAccess>(
+                    "set_effect_network_access",
+                    "effects",
+                    "Answer an effect's request for network access",
+                )
+                .body::<hypercolor_types::api::effects::SetEffectNetworkAccessRequest>(),
+            ],
+        ))
+        .routes(openapi::documented_route(
             "/effects/{id}/apply",
             axum::routing::post(effects::apply_effect),
             [

@@ -7,10 +7,12 @@ use anyhow::{Context, Result, anyhow};
 use hypercolor_types::canvas::Canvas;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::display::DisplayDescriptor;
+use hypercolor_types::effect_network::EffectNetwork;
 
 use crate::effect::console::EffectConsoleSource;
 use crate::effect::traits::EffectRenderOutput;
 
+use super::page_access::PageAccess;
 use super::worker::{
     acquire_servo_worker, cleanup_runtime_html_path, poison_shared_servo_worker_if_fatal,
     prepare_runtime_html_source,
@@ -84,11 +86,13 @@ impl ServoSessionHandle {
     pub(crate) fn load_html_with_console(
         &mut self,
         path: &Path,
+        network: EffectNetwork,
         console: EffectConsoleSource,
     ) -> Result<()> {
         self.worker.load_effect(
             self.session_id,
             path,
+            PageAccess::effect(&console.source_path, path, network),
             Some(console),
             self.render_width,
             self.render_height,
@@ -107,6 +111,7 @@ impl ServoSessionHandle {
         controls: &HashMap<String, ControlValue>,
         host_driven_animation: bool,
         display_descriptor: Option<&DisplayDescriptor>,
+        network: EffectNetwork,
     ) -> Result<(PathBuf, Option<PathBuf>)> {
         let prepared = prepare_runtime_html_source(
             source,
@@ -128,7 +133,7 @@ impl ServoSessionHandle {
             runtime_path: prepared.path.clone(),
             line_shift: prepared.line_shift,
         };
-        match self.load_html_with_console(&prepared.path, console) {
+        match self.load_html_with_console(&prepared.path, network, console) {
             Ok(()) => Ok((prepared.path, prepared.cleanup_path)),
             Err(error) => {
                 if let Some(path) = prepared.cleanup_path.as_ref() {
