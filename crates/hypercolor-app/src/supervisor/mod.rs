@@ -995,7 +995,7 @@ async fn attached_daemon_connection(base: &Url, session: &Path) -> VerifiedDaemo
     let left =
         LocalDaemonSession::load(session).and_then(|session| session.credential_for(base).cloned());
     let protected_control_credential = match left {
-        Some(credential) if daemon_accepts(base, &credential).await => Some(credential),
+        Some(credential) if !daemon_refuses(base, &credential).await => Some(credential),
         _ => None,
     };
     VerifiedDaemonConnection {
@@ -1005,13 +1005,15 @@ async fn attached_daemon_connection(base: &Url, session: &Path) -> VerifiedDaemo
     }
 }
 
-/// Whether the daemon at `base` is the run that left `credential`.
+/// Whether the daemon at `base` turns `credential` away, so an earlier run
+/// left it.
 ///
-/// An earlier daemon's file can outlive it, and the window is worse off with
-/// a refused credential than with none. The request goes straight to the
-/// loopback address: a proxy or a redirect would hand the secret to someone
-/// else.
-async fn daemon_accepts(base: &Url, credential: &ProtectedControlCredential) -> bool {
+/// Such a file can outlive its daemon, and the window is worse off with a
+/// refused credential than with none. Only a refusal counts: a daemon too
+/// busy to answer is most likely the one that left it, and nothing asks again
+/// until its event socket reopens. The request goes straight to the loopback
+/// address: a proxy or a redirect would hand the secret to someone else.
+async fn daemon_refuses(base: &Url, credential: &ProtectedControlCredential) -> bool {
     let answer = async {
         reqwest::Client::builder()
             .no_proxy()
@@ -1025,16 +1027,17 @@ async fn daemon_accepts(base: &Url, credential: &ProtectedControlCredential) -> 
             .await
     };
     match answer.await {
-        Ok(response) if response.status().is_success() => true,
+        Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
+            tracing::info!("ignoring the credential an earlier daemon left");
+            true
+        }
+        Ok(response) if response.status().is_success() => false,
         Ok(response) => {
-            tracing::info!(
-                status = %response.status(),
-                "ignoring the credential an earlier daemon left"
-            );
+            tracing::warn!(status = %response.status(), "could not check the daemon's credential");
             false
         }
         Err(error) => {
-            tracing::warn!(%error, "could not check the credential the daemon left");
+            tracing::warn!(%error, "could not check the daemon's credential");
             false
         }
     }
@@ -3169,6 +3172,16 @@ mod tests {
         listener: &tokio::net::TcpListener,
         credential: &hypercolor_types::service::ProtectedControlCredential,
     ) {
+        serve_daemon(listener, credential, ["200 OK", "401 Unauthorized"]).await;
+    }
+
+    /// Answer event sockets, and system reads with the first status when they
+    /// bring `credential` and the second when they don't.
+    async fn serve_daemon(
+        listener: &tokio::net::TcpListener,
+        credential: &hypercolor_types::service::ProtectedControlCredential,
+        [accepted_status, refused_status]: [&str; 2],
+    ) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let mut sockets = Vec::new();
@@ -3191,9 +3204,9 @@ mod tests {
             assert!(head.starts_with("GET /api/v1/system "), "{head}");
             let accepted = head.contains(&format!("Bearer {}\r\n", credential.expose_secret()));
             let status = if accepted {
-                "200 OK"
+                accepted_status
             } else {
-                "401 Unauthorized"
+                refused_status
             };
             stream
                 .write_all(
@@ -3231,15 +3244,29 @@ mod tests {
         };
         assert_eq!(accepted.as_ref(), Some(session.credential()));
 
-        let successor = LocalDaemonSession::mint(vec![address]);
-        let refused = tokio::select! {
-            () = serve_daemon_run(&listener, successor.credential()) => unreachable!(),
-            refused = connect() => refused,
+        let unavailable = ["503 Service Unavailable"; 2];
+        let unchecked = tokio::select! {
+            () = serve_daemon(&listener, session.credential(), unavailable) => unreachable!(),
+            unchecked = connect() => unchecked,
         };
         assert_eq!(
-            refused, None,
-            "a daemon that left no file refuses the one an earlier run left"
+            unchecked.as_ref(),
+            Some(session.credential()),
+            "a daemon that cannot answer has not refused its credential"
         );
+
+        // A probe that times out on a busy machine keeps the credential too,
+        // so ask until the refusal arrives.
+        let successor = LocalDaemonSession::mint(vec![address]);
+        let refused = async { while connect().await.is_some() {} };
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            tokio::select! {
+                () = serve_daemon_run(&listener, successor.credential()) => unreachable!(),
+                () = refused => {}
+            }
+        })
+        .await
+        .expect("a daemon that left no file refuses the one an earlier run left");
     }
 
     #[cfg(not(target_os = "macos"))]

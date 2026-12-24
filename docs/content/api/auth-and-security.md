@@ -223,9 +223,9 @@ only on writes from the app's own origin. There are two ways to get one:
   user can read the file. An app that finds the daemon already running, such as
   the Linux user service, uses this one.
 
-The app uses the file only for a loopback address it names, and only after the
-running daemon accepts the credential, so a file that an earlier daemon left
-behind is ignored. `localhost` counts when the daemon listens on both the IPv4
+The app uses the file only for a loopback address it names. It asks the running
+daemon first and drops a credential the daemon refuses, so a file that an
+earlier daemon left behind is ignored. `localhost` counts when the daemon listens on both the IPv4
 and the IPv6 loopback address.
 
 The credential ends with the daemon run that wrote it. An app that runs under a
