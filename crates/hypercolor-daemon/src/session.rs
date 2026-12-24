@@ -35,8 +35,9 @@ struct SessionRuntime {
     discovery_runtime: DiscoveryRuntime,
     driver_host: Arc<DaemonDriverHost>,
     driver_registry: Arc<DriverModuleRegistry>,
-    /// Held by the device recovery that is running.
-    device_recovery: Arc<Mutex<()>>,
+    /// Whether session sleep has devices released. Releasing them and bringing
+    /// them back both hold this, so neither undoes half of the other.
+    devices_released: Arc<Mutex<bool>>,
 }
 
 impl SessionController {
@@ -60,7 +61,7 @@ impl SessionController {
             discovery_runtime,
             driver_host,
             driver_registry,
-            device_recovery: Arc::default(),
+            devices_released: Arc::default(),
         };
         let cancel = CancellationToken::new();
         let task = tokio::spawn(run_session_loop(event_rx, runtime, cancel.clone()));
@@ -290,8 +291,8 @@ fn spawn_wake_transition(
             let generation = begin_session_transition(&runtime);
             let host_woke = matches!(event, SessionEvent::Resumed);
             let released = runtime.output_power.snapshot().session_release_active();
-            let recovery = (host_woke || released)
-                .then(|| spawn_device_recovery(&runtime, host_woke, released));
+            let recovery =
+                (host_woke || released).then(|| spawn_device_recovery(&runtime, host_woke));
             Some(tokio::spawn(async move {
                 // Lights that kept working come back without waiting. Released
                 // ones have nothing to show until they reconnect.
@@ -332,7 +333,7 @@ async fn ensure_awake(runtime: &SessionRuntime, generation: u64) -> bool {
     }
 
     if current.session_release_active() {
-        let _ = spawn_device_recovery(runtime, false, true).await;
+        let _ = spawn_device_recovery(runtime, false).await;
     }
     clear_session_sleep(runtime, generation).await
 }
@@ -349,22 +350,20 @@ async fn clear_session_sleep(runtime: &SessionRuntime, generation: u64) -> bool 
 /// this, and a scan stopped halfway abandons the connects it started while
 /// lifecycle keeps waiting on them.
 ///
-/// Recoveries take turns, so a transition that waits for its own is not
-/// overtaken by an earlier one still connecting devices. The receiver
-/// resolves when this one ends.
-fn spawn_device_recovery(
-    runtime: &SessionRuntime,
-    host_woke: bool,
-    released: bool,
-) -> oneshot::Receiver<()> {
+/// Recoveries take turns, and one that finds nothing left to do ends at once.
+/// The receiver resolves when this one ends.
+fn spawn_device_recovery(runtime: &SessionRuntime, host_woke: bool) -> oneshot::Receiver<()> {
     let (done, finished) = oneshot::channel();
     let discovery = &runtime.discovery_runtime;
     let runtime = runtime.clone();
     let accepted = discovery
         .target_lanes
         .spawn_background(&discovery.task_spawner, async move {
-            let _turn = runtime.device_recovery.lock().await;
-            recover_devices(&runtime, host_woke, released).await;
+            let mut released = runtime.devices_released.lock().await;
+            if host_woke || *released {
+                recover_devices(&runtime, host_woke, &mut released).await;
+            }
+            drop(released);
             let _ = done.send(());
         });
     if !accepted {
@@ -374,13 +373,13 @@ fn spawn_device_recovery(
 }
 
 /// Set up USB and SMBus devices again when the host woke, then look for
-/// devices that came or went. The scan covers every driver when the session
-/// had `released` its devices, and the host's own buses otherwise.
+/// devices that came or went. The scan covers every driver when sleep had
+/// devices `released`, and the host's own buses otherwise.
 ///
 /// Sleep can cut power to a controller that never leaves the bus. It wakes in
 /// its firmware default mode and ignores frames until its setup commands run
 /// again. A release that sleep cut short leaves such devices connected too.
-async fn recover_devices(runtime: &SessionRuntime, host_woke: bool, released: bool) {
+async fn recover_devices(runtime: &SessionRuntime, host_woke: bool, released: &mut bool) {
     let config_guard = runtime.config_manager.get();
     let config = Arc::clone(&*config_guard);
     drop(config_guard);
@@ -402,7 +401,7 @@ async fn recover_devices(runtime: &SessionRuntime, host_woke: bool, released: bo
         debug!(reconnecting, "Reconnecting devices after host resume");
     }
 
-    let scan_targets = if released {
+    let scan_targets = if *released {
         match discovery::resolve_targets(None, &config, &runtime.driver_registry) {
             Ok(targets) => targets,
             Err(error) => {
@@ -413,6 +412,7 @@ async fn recover_devices(runtime: &SessionRuntime, host_woke: bool, released: bo
     } else {
         host_targets
     };
+    *released = false;
     if scan_targets.is_empty() {
         return;
     }
@@ -461,6 +461,8 @@ async fn pause_output(
         .await;
 
     if applied && runtime.output_power.snapshot().session_release_active() {
+        let mut devices_released = runtime.devices_released.lock().await;
+        *devices_released = true;
         let released = discovery::release_renderable_devices(&runtime.discovery_runtime).await;
         debug!(
             released,
