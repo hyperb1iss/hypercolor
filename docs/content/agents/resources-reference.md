@@ -6,7 +6,7 @@ weight = 40
 
 Resources are state that an MCP client can read without a tool call. Many clients let you attach one to a message, so the assistant already knows what your lights are doing when it reads your request. In Claude Code, type `@` and choose one, for example `@hypercolor:hypercolor://zones`.
 
-All of them are JSON, and all are read-only.
+The ones below are JSON, and all are read-only.
 
 | Resource | What it holds |
 |---|---|
@@ -16,6 +16,8 @@ All of them are JSON, and all are read-only.
 | [`hypercolor://effects`](#hypercolor-effects) | The catalog, without controls |
 | [`hypercolor://scenes`](#hypercolor-scenes) | Saved scenes, and where each one is on |
 | [`hypercolor://audio`](#hypercolor-audio) | The sound Hypercolor hears |
+
+The list also names the `SKILL.md` of each of [Hypercolor's skills](@/agents/skills.md#over-mcp), under `skill://`. Those are Markdown.
 
 A resource is a snapshot from the moment it is read. Hypercolor does not notify clients when one changes, so an assistant should read it again after a change.
 
