@@ -135,13 +135,14 @@ Reads. Everything about the [OpenRGB fallback](@/hardware/openrgb-fallback.md): 
 
 ### list_effects
 
-Reads. Search the catalog. Each effect comes with its controls and their ranges, and its presets, so this is also how to find out what [`adjust_controls`](#adjust-controls) can change.
+Reads. Search the catalog. Each effect comes with its name, description, category, and tags. Add `include` to find out what [`adjust_controls`](#adjust-controls) can change and which presets there are.
 
 | Argument | Type | Default | |
 |---|---|---|---|
 | `query` | string | | Words to look for in names, descriptions, and tags |
 | `category` | string | | `ambient`, `audio`, `generative`, `particle`, `scenic`, `interactive`, `fun`, `source`, `utility`, or `display` |
 | `audio_reactive` | boolean | | Only effects that react to sound, or only those that don't |
+| `include` | array of strings | none | `controls` adds each effect's controls with their ranges, `presets` the looks its author tuned. Both are long, so narrow the search first |
 | `limit` | integer | `20` | 1 to 100 |
 | `offset` | integer | `0` | Skip this many |
 

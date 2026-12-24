@@ -21,7 +21,7 @@ pub(crate) struct EffectCatalogResult {
 }
 
 /// One catalog row, rendered exactly as `GET /api/v1/effects` renders it
-/// with controls and presets expanded.
+/// with the same `include`.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct EffectCatalogItem {
     #[serde(flatten)]

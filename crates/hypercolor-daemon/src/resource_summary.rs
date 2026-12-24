@@ -24,9 +24,18 @@ pub(crate) struct EffectListIncludes {
 }
 
 impl EffectListIncludes {
+    /// Every name [`Self::from_names`] takes.
+    pub(crate) const NAMES: [&'static str; 2] = ["controls", "presets"];
+
     pub(crate) fn parse(raw: Option<&str>) -> Result<Self, DomainError> {
+        Self::from_names(raw.unwrap_or_default().split(','))
+    }
+
+    pub(crate) fn from_names<'a>(
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, DomainError> {
         let mut includes = Self::default();
-        for token in raw.unwrap_or_default().split(',') {
+        for token in names {
             match token.trim() {
                 "" => {}
                 "controls" => includes.controls = true,

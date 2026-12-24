@@ -148,7 +148,7 @@ Every effect this Hypercolor has, including your own.
 }
 ```
 
-It is long. An assistant with a small context does better with the `list_effects` tool, which searches, returns a page at a time, and adds each effect's controls and presets. Effects in the `display` category are faces for screens and go with `set_display_face`.
+It is long. An assistant with a small context does better with the `list_effects` tool, which searches, returns a page at a time, and adds controls and presets when asked. Effects in the `display` category are faces for screens and go with `set_display_face`.
 
 ## hypercolor://scenes
 
