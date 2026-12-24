@@ -284,11 +284,15 @@ fn spawn_wake_transition(
     match action {
         WakeAction::Restore { fade_ms } => {
             let generation = begin_session_transition(&runtime);
+            let device_recovery = (matches!(event, SessionEvent::Resumed)
+                && !runtime.output_power.snapshot().session_release_active())
+            .then(|| spawn_host_device_reconnect(&runtime));
             Some(tokio::spawn(async move {
                 let current = runtime.output_power.snapshot();
                 if current.session_release_active() {
                     run_full_reconnect_scan(&runtime).await;
-                } else if matches!(event, SessionEvent::Resumed) {
+                } else if let Some(device_recovery) = device_recovery {
+                    let _ = device_recovery.await;
                     run_host_resume_scan(&runtime).await;
                 }
 
@@ -335,6 +339,34 @@ async fn clear_session_sleep(runtime: &SessionRuntime, generation: u64) -> bool 
         .output_power
         .clear_session_sleep(&runtime.event_bus, generation)
         .await
+}
+
+/// Set up every USB and SMBus device again after the host wakes.
+///
+/// Sleep can cut power to a controller that never leaves the bus. It wakes in
+/// its firmware default mode and ignores frames until its setup commands run
+/// again. This is its own task because the next session event, such as the
+/// unlock that follows a wake, aborts the wake transition.
+fn spawn_host_device_reconnect(runtime: &SessionRuntime) -> JoinHandle<()> {
+    let runtime = runtime.clone();
+    let task_spawner = runtime.discovery_runtime.task_spawner.clone();
+    task_spawner.spawn(async move {
+        let config_guard = runtime.config_manager.get();
+        let targets = match DiscoveryTarget::session_resume_targets(
+            config_guard.as_ref(),
+            runtime.driver_registry.as_ref(),
+        ) {
+            Ok(targets) => targets,
+            Err(error) => {
+                warn!(%error, "Failed to resolve devices to reconnect after host resume");
+                return;
+            }
+        };
+        drop(config_guard);
+        let reconnecting =
+            discovery::reconnect_renderable_devices(&runtime.discovery_runtime, &targets).await;
+        debug!(reconnecting, "Reconnecting devices after host resume");
+    })
 }
 
 async fn run_host_resume_scan(runtime: &SessionRuntime) {

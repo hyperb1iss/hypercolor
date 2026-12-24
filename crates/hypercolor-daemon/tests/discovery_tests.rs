@@ -20,6 +20,7 @@ use hypercolor_core::device::{
 };
 use hypercolor_core::scene::screens::screen_zone_id;
 use hypercolor_core::scene::{SceneManager, make_scene};
+use hypercolor_core::session::SessionMonitor;
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_daemon::SceneTransactionQueue;
 use hypercolor_daemon::attachment_profiles::ComponentProfileStore;
@@ -38,6 +39,7 @@ use hypercolor_daemon::layout_auto_exclusions::LayoutAutoExclusionKey;
 use hypercolor_daemon::logical_devices::{LogicalDevice, LogicalDeviceKind};
 use hypercolor_daemon::network::{self, DaemonDriverHost};
 use hypercolor_daemon::output_power::OutputPower;
+use hypercolor_daemon::session::SessionController;
 use hypercolor_driver_api::{
     BackendInfo, CoverageGap, DeviceBackend, DiscoveredDevice, DiscoveryBatch, DiscoveryObservation,
 };
@@ -62,12 +64,14 @@ use hypercolor_types::portable::{
     PortableIdentityClaim, ReviewedSerial, SerialNormalization, SerialNormalizerRegistry,
 };
 use hypercolor_types::scene::{DisplayFaceTarget, Scene, SceneId, Zone, ZoneId, ZoneRole};
+use hypercolor_types::session::SessionEvent;
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
     StripDirection,
 };
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 struct TestDiscoveryRuntime {
     runtime: DiscoveryRuntime,
@@ -1200,6 +1204,143 @@ async fn session_resume_targets_are_available_host_recovery_targets() {
             .is_some_and(|target| !target.preserves_renderable_on_discovery_miss()),
         "USB resume scans should retire vanished devices after a clean scan"
     );
+}
+
+/// Stands in for a controller whose setup commands run on every connect.
+struct UsbSetupBackend {
+    connects: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl DeviceBackend for UsbSetupBackend {
+    fn info(&self) -> BackendInfo {
+        BackendInfo {
+            id: "usb".to_owned(),
+            name: "USB Setup Backend".to_owned(),
+            description: "Counts the connects that run device setup".to_owned(),
+        }
+    }
+
+    fn adopt_device(&self, _discovered: &DiscoveredDevice) -> Result<(), DeviceError> {
+        Ok(())
+    }
+
+    async fn connect(&self, _id: &DeviceId) -> Result<(), DeviceError> {
+        self.connects.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn disconnect(&self, _id: &DeviceId) -> Result<(), DeviceError> {
+        Ok(())
+    }
+
+    async fn retire(&self) -> Result<(), DeviceError> {
+        Ok(())
+    }
+
+    async fn write_colors(&self, _id: &DeviceId, _colors: &[[u8; 3]]) -> Result<(), DeviceError> {
+        Ok(())
+    }
+}
+
+struct ScriptedSessionMonitor(Vec<SessionEvent>);
+
+#[async_trait::async_trait]
+impl SessionMonitor for ScriptedSessionMonitor {
+    fn name(&self) -> &'static str {
+        "scripted"
+    }
+
+    async fn run(
+        self: Box<Self>,
+        tx: tokio::sync::mpsc::Sender<SessionEvent>,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<()> {
+        for event in self.0 {
+            tx.send(event).await?;
+        }
+        cancel.cancelled().await;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn waking_the_host_sets_up_devices_that_stayed_on_the_bus() {
+    let device_registry = DeviceRegistry::new();
+    let lifecycle_manager = Arc::new(Mutex::new(DeviceLifecycleManager::new()));
+    let usb = usb_device_info();
+    let network = mock_device_info();
+    for info in [&usb, &network] {
+        device_registry.add(info.clone()).await;
+        device_registry
+            .set_state(&info.id, DeviceState::Connected)
+            .await;
+        let mut lifecycle = lifecycle_manager.lock().await;
+        let _ = lifecycle.on_discovered(info.id, info, None);
+        lifecycle
+            .on_connected(info.id)
+            .expect("lifecycle should accept connected transition");
+    }
+
+    let temp_dir = tempfile::tempdir().expect("tempdir should be created");
+    let runtime = make_runtime(
+        device_registry,
+        Arc::clone(&lifecycle_manager),
+        temp_dir.path().join("layouts.json"),
+        temp_dir.path().join("runtime-state.json"),
+    );
+    let usb_connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let network_disconnects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let mut manager = runtime.backend_manager.lock().await;
+        manager.register_backend(Arc::new(UsbSetupBackend {
+            connects: Arc::clone(&usb_connects),
+        }));
+        manager.register_backend(Arc::new(CountingBackend {
+            expected_device_id: network.id,
+            connect_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            disconnect_count: Arc::clone(&network_disconnects),
+        }));
+    }
+
+    // The unlock right behind the wake cancels the wake transition, which is
+    // the order a PC that wakes to its lock screen reports.
+    let controller = SessionController::start(
+        Arc::new(
+            ConfigManager::new(temp_dir.path().join("config.toml"))
+                .expect("config manager should be created"),
+        ),
+        Arc::clone(&runtime.event_bus),
+        OutputPower::new(DeviceSettingsStore::new(
+            temp_dir.path().join("device-settings.json"),
+        )),
+        runtime.runtime.clone(),
+        Arc::clone(&runtime.driver_host),
+        Arc::clone(&runtime.driver_registry),
+        vec![Box::new(ScriptedSessionMonitor(vec![
+            SessionEvent::ScreenLocked,
+            SessionEvent::Suspending,
+            SessionEvent::Resumed,
+            SessionEvent::ScreenUnlocked,
+        ]))],
+    );
+
+    timeout(Duration::from_secs(10), async {
+        while usb_connects.load(Ordering::SeqCst) == 0
+            || lifecycle_manager.lock().await.state(usb.id) != Some(DeviceState::Connected)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a device that stayed connected through sleep should be set up again");
+    assert_eq!(usb_connects.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        network_disconnects.load(Ordering::SeqCst),
+        0,
+        "host sleep does not reset devices that are not attached to it"
+    );
+    controller.shutdown().await;
 }
 
 #[tokio::test]
