@@ -329,7 +329,11 @@ class ReleaseTrust(unittest.TestCase):
         bindir = self.root / "bin"
         bindir.mkdir()
         curl = bindir / "curl"
-        curl.write_text('#!/bin/sh\n[ "$6" ] || exit 1\ncp "$FIXTURE_SIGNATURE" "$5"\n')
+        curl.write_text(
+            '#!/bin/sh\n[ "$6" ] || exit 1\n'
+            'case "$*" in *" --retry 5 --retry-all-errors "*) ;; *) exit 22 ;; esac\n'
+            'cp "$FIXTURE_SIGNATURE" "$5"\n'
+        )
         curl.chmod(0o755)
         signature = Path(f"{self.file}.mldsa65")
         self.env.update(

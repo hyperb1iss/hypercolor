@@ -144,6 +144,11 @@ def process(args):
                         "-o",
                         sig,
                         f"{RELEASES}/{args.tag}/{name}.mldsa65",
+                        "--retry",
+                        "5",
+                        "--retry-all-errors",
+                        "--retry-max-time",
+                        "120",
                     ],
                     check=True,
                 )
