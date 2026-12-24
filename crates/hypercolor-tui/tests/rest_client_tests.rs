@@ -1194,3 +1194,23 @@ async fn output_paused_reads_the_power_of_the_whole_rig() {
         assert_eq!(answer.expect("output state"), paused, "{power}");
     }
 }
+
+#[test]
+fn a_client_builds_on_a_machine_without_ca_certificates() {
+    const CHILD_ENV: &str = "HYPERCOLOR_TUI_NO_CA_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let _ = DaemonClient::new("127.0.0.1", 9, None);
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("test path"))
+        .args([
+            "--exact",
+            "a_client_builds_on_a_machine_without_ca_certificates",
+        ])
+        .env(CHILD_ENV, "1")
+        .env("SSL_CERT_FILE", "/nonexistent")
+        .env("SSL_CERT_DIR", "/nonexistent")
+        .output()
+        .expect("test child starts");
+    assert!(output.status.success(), "{output:?}");
+}

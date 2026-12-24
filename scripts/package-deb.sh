@@ -142,6 +142,8 @@ if command -v udevadm >/dev/null 2>&1; then
   udevadm control --reload-rules 2>/dev/null || true
   udevadm trigger --action=add --subsystem-match=hidraw 2>/dev/null || true
   udevadm trigger --action=add --subsystem-match=usb 2>/dev/null || true
+  udevadm trigger --action=add --subsystem-match=tty 2>/dev/null || true
+  udevadm trigger --action=add --subsystem-match=i2c-dev 2>/dev/null || true
 fi
 
 if command -v modprobe >/dev/null 2>&1; then

@@ -10,7 +10,7 @@ use tracing::warn;
 /// reconcile tick, because delaying the retry would hold capture inactive
 /// for the pacing interval after a transient failure (a nerf the render
 /// pipeline's latency tests reject).
-const FAILED_DEMAND_WARN_INTERVAL: Duration = Duration::from_secs(1);
+const FAILED_DEMAND_WARN_INTERVAL: Duration = Duration::from_mins(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct CaptureDemand {

@@ -54,15 +54,7 @@ impl DaemonClient {
     #[must_use]
     pub fn is_loopback(&self) -> bool {
         reqwest::Url::parse(&self.base_url)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .is_some_and(|host| {
-                host == "localhost"
-                    || host
-                        .trim_matches(['[', ']'])
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-            })
+            .is_ok_and(|url| url.host_str().is_some_and(crate::config::is_loopback_host))
     }
 
     /// Create a new client targeting the given host and port.
@@ -72,6 +64,9 @@ impl DaemonClient {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
+            // The daemon speaks plain HTTP. Loading the system's CA
+            // certificates would fail on a machine that has none.
+            .tls_certs_only([])
             .build()
             .expect("CLI HTTP client should build");
         Self {

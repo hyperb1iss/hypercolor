@@ -2177,6 +2177,38 @@ fn passive_cpu_preview_cannot_overwrite_missing_native_renderer_diagnostics() {
     assert_eq!(diagnostics.payload()["fallback_reason"], "missing_target");
 }
 
+#[test]
+fn capture_polls_do_not_ask_the_system_about_permission_each_time() {
+    use super::control::{AUTHORIZATION_RECHECK, RecentAnswer};
+
+    let asked = Cell::new(0_u32);
+    let answer = Cell::new(false);
+    let ask = || {
+        asked.set(asked.get() + 1);
+        answer.get()
+    };
+    let recent = RecentAnswer::default();
+    let start = Instant::now();
+
+    for poll in 0..60 {
+        assert!(!recent.get(start + Duration::from_millis(poll * 16), ask));
+    }
+    assert_eq!(asked.get(), 1);
+
+    answer.set(true);
+    assert!(
+        recent.get(start + AUTHORIZATION_RECHECK, ask),
+        "a permission granted in System Settings is noticed"
+    );
+    answer.set(false);
+    recent.forget();
+    assert!(
+        !recent.get(start + AUTHORIZATION_RECHECK, ask),
+        "pressing Allow asks again at once"
+    );
+    assert_eq!(asked.get(), 3);
+}
+
 fn incompatible_target(id: u64) -> ScreenNativeExecutionTarget {
     ScreenNativeExecutionTarget::new(
         ScreenNativeExecutionTargetId::new(NonZeroU64::new(id).expect("nonzero target")),

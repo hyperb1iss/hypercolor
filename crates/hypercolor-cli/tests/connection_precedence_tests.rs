@@ -223,3 +223,23 @@ fn the_profile_fills_what_nothing_names() {
     );
     assert_dialed(&profile, &[]);
 }
+
+#[test]
+fn a_machine_without_ca_certificates_still_reaches_the_daemon() {
+    let root = tempfile::tempdir().expect("temp root");
+    let profile = Target::bind();
+    let missing = root.path().join("missing").display().to_string();
+
+    let output = run_cli(
+        root.path(),
+        &profile,
+        &[],
+        &[
+            ("SSL_CERT_FILE", missing.clone()),
+            ("SSL_CERT_DIR", missing),
+        ],
+    );
+
+    attempted(&output);
+    assert_dialed(&profile, &[]);
+}

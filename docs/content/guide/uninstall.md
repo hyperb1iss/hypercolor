@@ -101,22 +101,17 @@ If it stops because it found something it did not install, it has changed nothin
 
 ## Linux source install
 
-The uninstall script deletes all of `~/.local/share/hypercolor`, and that folder also holds your scenes, layouts, effects, and the saved logins for your network lights. These commands move it out of the way first and put it back afterwards. Run them from your checkout:
+From your checkout:
 
 ```bash
-hypercolor service stop &&
-  mkdir ~/hypercolor-data &&
-  mv ~/.local/share/hypercolor ~/hypercolor-data/ &&
-  ./scripts/uninstall.sh --system &&
-  mv ~/hypercolor-data/hypercolor ~/.local/share/ &&
-  rmdir ~/hypercolor-data
+./scripts/uninstall.sh --system
 ```
 
-Each step runs only if the one before it worked. If it says that `hypercolor-data` already exists, nothing has been removed yet. Rename that folder, then run the commands again. If it stops later than that, your files are safe in `~/hypercolor-data/hypercolor`. Run `./scripts/uninstall.sh --system` again until it finishes, then run the last two lines.
+It stops the service and removes the program. Your scenes, layouts, effects, and the saved logins for your network lights stay in `~/.local/share/hypercolor`.
 
-Without systemd, the first line fails. Stop the daemon yourself, and start with the `mkdir` line.
+In 0.12.0 and older, this script deleted that folder too. If your checkout is that old, update it first with `git pull`.
 
-`--system` also removes the udev rules and the `i2c-dev` setting, with `sudo`. Leave it out if another program, such as OpenRGB, needs `i2c-dev`.
+`--system` also removes the udev rules and the `i2c-dev` setting, with `sudo`. Leave it out if another program, such as OpenRGB, needs `i2c-dev`. `--purge` does what `--system` does and also deletes your settings, your data, and the cache.
 
 ---
 

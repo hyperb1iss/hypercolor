@@ -173,6 +173,9 @@ pub struct ConnectionRequest {
 /// A named value always wins, including one that happens to equal the
 /// default: `--port 9420` means port 9420 even when a profile says otherwise.
 ///
+/// A profile's API key goes only to the address it was saved with. When the
+/// request names another host or port, it has to name a key too.
+///
 /// # Errors
 ///
 /// Returns an error when cli.toml exists but cannot be read or parsed.
@@ -208,10 +211,12 @@ fn resolve_with_config(request: &ConnectionRequest, config: &CliConfig) -> Resol
         .port
         .or_else(|| profile.map(|p| p.port))
         .unwrap_or(DEFAULT_PORT);
-    let api_key = request
-        .api_key
-        .clone()
-        .or_else(|| profile.and_then(|p| p.api_key.as_ref().filter(|k| !k.is_empty()).cloned()));
+    let api_key = request.api_key.clone().or_else(|| {
+        profile
+            .filter(|p| p.port == port && same_host(&p.host, &host))
+            .and_then(|p| p.api_key.clone())
+            .filter(|key| !key.is_empty())
+    });
 
     ResolvedConnection {
         host,
@@ -219,6 +224,21 @@ fn resolve_with_config(request: &ConnectionRequest, config: &CliConfig) -> Resol
         api_key,
         profile_name,
     }
+}
+
+/// Whether two host names reach the same machine as far as their spelling
+/// can tell. Every loopback spelling is this machine.
+fn same_host(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right) || (is_loopback_host(left) && is_loopback_host(right))
+}
+
+/// Whether a host is a spelling of this machine's own loopback address.
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]
@@ -283,6 +303,37 @@ mod tests {
         assert_eq!(resolved.host, "profile.example");
         assert_eq!(resolved.port, 7777);
         assert_eq!(resolved.api_key.as_deref(), Some("profile-key"));
+    }
+
+    #[test]
+    fn a_saved_key_goes_only_to_the_address_it_was_saved_with() {
+        let key_for = |saved: (&str, u16), host: Option<&str>, port: Option<u16>| {
+            let mut config = config_with_default_profile();
+            let profile = config
+                .profiles
+                .get_mut(&config.defaults.profile)
+                .expect("default profile");
+            profile.host = saved.0.to_owned();
+            profile.port = saved.1;
+            let request = ConnectionRequest {
+                host: host.map(str::to_owned),
+                port,
+                ..ConnectionRequest::default()
+            };
+            resolve_with_config(&request, &config).api_key
+        };
+        let saved = Some("profile-key".to_owned());
+
+        let studio = ("studio.example", 7777);
+        assert_eq!(key_for(studio, Some("other.example"), None), None);
+        assert_eq!(key_for(studio, Some("other.example"), Some(7777)), None);
+        assert_eq!(key_for(studio, None, Some(8888)), None);
+        assert_eq!(key_for(studio, Some("Studio.Example"), Some(7777)), saved);
+
+        let local = ("localhost", 9420);
+        assert_eq!(key_for(local, Some("127.0.0.1"), None), saved);
+        assert_eq!(key_for(local, Some("[::1]"), None), saved);
+        assert_eq!(key_for(local, Some("192.0.2.7"), None), None);
     }
 
     #[test]

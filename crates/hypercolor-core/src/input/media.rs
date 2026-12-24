@@ -1020,7 +1020,9 @@ pub enum ArtworkError {
 /// Bounded artwork fetcher shared by both native providers.
 #[derive(Clone)]
 pub struct ArtworkFetcher {
-    client: reqwest::Client,
+    /// Absent when the system has no usable CA certificates. Artwork from
+    /// files and from the player itself still loads.
+    client: Option<reqwest::Client>,
     policy: ArtworkPolicy,
     blocking: Arc<dyn ArtworkBlockingBackend>,
     blocking_gate: Arc<Semaphore>,
@@ -1114,7 +1116,14 @@ impl ArtworkFetcher {
             .connect_timeout(policy.fetch_timeout)
             .redirect(reqwest::redirect::Policy::limited(policy.max_redirects))
             .build()
-            .map_err(|error| ArtworkError::Io(error.to_string()))?;
+            .inspect_err(|error| {
+                warn!(
+                    %error,
+                    "album art from the web is off: the HTTP client did not start, \
+                     which usually means this system has no CA certificates"
+                );
+            })
+            .ok();
         Ok(Self {
             client,
             policy,
@@ -1241,7 +1250,10 @@ impl ArtworkFetcher {
         url: url::Url,
         cancel: &CancellationToken,
     ) -> std::result::Result<Vec<u8>, ArtworkError> {
-        let response = self.client.get(url).send();
+        let Some(client) = &self.client else {
+            return Err(ArtworkError::Io("no HTTP client is available".to_owned()));
+        };
+        let response = client.get(url).send();
         tokio::pin!(response);
         let mut response = tokio::select! {
             biased;

@@ -59,7 +59,12 @@ impl DaemonClient {
         let base_url = format!("http://{host}:{port}");
         Self {
             base_url,
-            http: reqwest::Client::new(),
+            // The daemon speaks plain HTTP. Loading the system's CA
+            // certificates would fail on a machine that has none.
+            http: reqwest::Client::builder()
+                .tls_certs_only([])
+                .build()
+                .expect("TUI HTTP client should build"),
             api_key: api_key.map(ToOwned::to_owned),
         }
     }
