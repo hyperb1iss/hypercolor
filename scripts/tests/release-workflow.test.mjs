@@ -206,30 +206,40 @@ esac
     writeFileSync(path.join(root, 'gh'), `#!/bin/sh
 case "$*" in
   'api -X POST '*'actions/workflows/release-signing-selftest.yml/dispatches -f ref=verify-release -f inputs[source]=source --jq .workflow_run_id') echo "$RUN_ID" ;;
-  'run watch 42 --exit-status') exit "$WATCH_STATUS" ;;
+  'api repos/owner/repo/actions/runs/42 --silent')
+    echo lookup >> "$LOOKUPS"
+    [ "$(wc -l < "$LOOKUPS")" -gt "$MISSES" ] ;;
+  'run watch 42 --exit-status')
+    [ "$(wc -l < "$LOOKUPS")" -gt "$MISSES" ] || exit 1
+    exit "$WATCH_STATUS" ;;
   'run view 42 --json headSha,jobs') echo "$RUN" ;;
   *) exit 99 ;;
 esac
 `, { mode: 0o755 });
+    writeFileSync(path.join(root, 'sleep'), '#!/bin/sh\n', { mode: 0o755 });
+    const lookups = path.join(root, 'lookups');
     const name = 'Require a working release signing key';
     assert.ok(workflow.indexOf(name) < workflow.indexOf('Stamp release version'));
     assert.doesNotMatch(workflow, /HYPERCOLOR_RELEASE_SIGNING_KEY/);
-    for (const [id, watch, headSha, conclusion, passes] of [
+    for (const [id, watch, headSha, conclusion, passes, misses = 0] of [
       ['42', 0, 'signer', 'success', true],
+      ['42', 0, 'signer', 'success', true, 3],
+      ['42', 0, 'signer', 'success', false, 1000],
       ['', 0, 'signer', 'success', false],
       ['42', 1, 'signer', 'success', false],
       ['42', 0, 'other', 'success', false],
       ['42', 0, 'signer', 'skipped', false],
     ]) {
+      writeFileSync(lookups, '');
       const result = spawnSync('bash', ['-c', stepScript(name)], {
         encoding: 'utf8',
         env: {
           PATH: `${root}:${process.env.PATH}`, GITHUB_REPOSITORY: 'owner/repo', RUN_ID: id,
-          WATCH_STATUS: String(watch),
+          WATCH_STATUS: String(watch), LOOKUPS: lookups, MISSES: String(misses),
           RUN: JSON.stringify({ headSha, jobs: [{ name: 'Verify release signing key', conclusion }] }),
         },
       });
-      assert.equal(result.status === 0, passes, `${id}/${watch}/${headSha}/${conclusion}: ${result.stderr}`);
+      assert.equal(result.status === 0, passes, `${id}/${watch}/${headSha}/${conclusion}/${misses}: ${result.stderr}`);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

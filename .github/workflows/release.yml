@@ -240,6 +240,11 @@ jobs:
             "repos/$GITHUB_REPOSITORY/actions/workflows/release-signing-selftest.yml/dispatches" \
             -f ref=verify-release -f "inputs[source]=$source" --jq '.workflow_run_id')
           [[ "$run_id" =~ ^[1-9][0-9]*$ ]] || { echo "Missing signing selftest run ID" >&2; exit 1; }
+          # GitHub can answer 404 for a run it has only just created.
+          for _ in {1..30}; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --silent && break
+            sleep 2
+          done
           gh run watch "$run_id" --exit-status
           # A run containing only skipped jobs can still report success.
           gh run view "$run_id" --json headSha,jobs | jq -e --arg signer "$signer" '
