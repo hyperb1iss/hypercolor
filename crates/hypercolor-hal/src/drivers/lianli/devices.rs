@@ -25,7 +25,9 @@ use super::wireless::WirelessControllerProtocol;
 use super::wireless::lcd::{
     PID_SL_WIRELESS_LCD, PID_TL_WIRELESS_LCD, WIRELESS_LCD_VENDOR_ID, WirelessLcdProtocol,
 };
-use super::wireless::transport::{PID_WIRELESS_TX, WIRELESS_VENDOR_ID, open_wireless_controller};
+use super::wireless::transport::{
+    PID_WIRELESS_RX, PID_WIRELESS_TX, WIRELESS_VENDOR_ID, open_wireless_controller,
+};
 
 /// ENE-based Lian Li vendor ID.
 pub const LIANLI_ENE_VENDOR_ID: u16 = 0x0CF2;
@@ -96,6 +98,11 @@ fn is_al_hid_firmware(candidate: &str) -> bool {
 fn is_al10_firmware(candidate: &str) -> bool {
     firmware_matches(candidate, "1.0")
 }
+
+/// Products a Lian Li transport opens beside the one its descriptor names,
+/// as `(vendor, companion, described product)`.
+pub static COMPANION_PRODUCTS: &[(u16, u16, u16)] =
+    &[(WIRELESS_VENDOR_ID, PID_WIRELESS_RX, PID_WIRELESS_TX)];
 
 /// Build a UNI FAN SL protocol instance.
 pub fn build_uni_hub_sl_protocol() -> Box<dyn Protocol> {

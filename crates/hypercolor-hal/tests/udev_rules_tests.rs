@@ -12,8 +12,7 @@ use std::path::Path;
 use hypercolor_hal::database::ProtocolDatabase;
 use hypercolor_hal::drivers::corsair::CORSAIR_VID;
 use hypercolor_hal::drivers::corsair::peripheral::devices as corsair_peripherals;
-use hypercolor_hal::drivers::lianli::LIANLI_TL_VENDOR_ID;
-use hypercolor_hal::drivers::lianli::wireless::transport::PID_WIRELESS_RX;
+use hypercolor_hal::drivers::lianli::devices::COMPANION_PRODUCTS;
 use hypercolor_hal::drivers::wooting::{
     WOOTING_FAMILY, WOOTING_LEGACY_VID, WOOTING_VID, descriptors as wooting_descriptors,
 };
@@ -229,9 +228,11 @@ fn every_usb_device_and_serial_descriptor_is_granted() {
             tty_products.insert(product);
         }
     }
-    // The L-Wireless controller's protocol also opens its RX sibling, which
-    // has no descriptor of its own.
-    usb_products.insert((LIANLI_TL_VENDOR_ID, PID_WIRELESS_RX));
+    usb_products.extend(
+        COMPANION_PRODUCTS
+            .iter()
+            .map(|&(vendor, companion, _)| (vendor, companion)),
+    );
 
     for (vendor, product) in usb_products {
         assert!(
