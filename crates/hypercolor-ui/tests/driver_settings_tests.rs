@@ -193,6 +193,74 @@ fn experimental_protocols_add_no_settings_rows() {
     assert!(discovery_driver_settings(&[family]).is_empty());
 }
 
+/// The USB and SMBus drivers run whenever a device family needs them, and
+/// say they are off while they do. Adalight finds and drives its own boards.
+#[test]
+fn a_driver_that_only_carries_others_gets_no_switch() {
+    let over = |kind| vec![DriverTransportDescriptor::available(kind)];
+    let routed = |id: &str, transport: &str, backend: &str| {
+        serde_json::from_value(serde_json::json!({
+            "driver_id": id,
+            "protocol_id": format!("{id}/{backend}"),
+            "display_name": id,
+            "family_id": id,
+            "transport": transport,
+            "route_backend_id": backend,
+        }))
+        .expect("protocol descriptor")
+    };
+    let mut usb = driver(
+        "usb",
+        "USB Transport",
+        true,
+        false,
+        over(DriverTransportKind::Usb),
+    );
+    usb.enabled = false;
+    let mut smbus = driver(
+        "smbus",
+        "SMBus Transport",
+        true,
+        false,
+        over(DriverTransportKind::Smbus),
+    );
+    smbus.enabled = false;
+    let mut asus = driver(
+        "asus",
+        "ASUS Aura",
+        false,
+        false,
+        over(DriverTransportKind::Usb),
+    );
+    asus.protocols = vec![
+        routed("asus", "usb", "usb"),
+        routed("asus", "smbus", "smbus"),
+    ];
+    let mut adalight = driver(
+        "adalight",
+        "Adalight Serial",
+        true,
+        false,
+        over(DriverTransportKind::Serial),
+    );
+    adalight.protocols = vec![routed("adalight", "serial", "adalight")];
+
+    let shown = |drivers: &[DriverSummary]| {
+        discovery_driver_settings(drivers)
+            .into_iter()
+            .map(|setting| setting.id)
+            .collect::<Vec<_>>()
+    };
+    let mut drivers = [usb, smbus, asus, adalight];
+    assert_eq!(shown(&drivers), ["adalight"]);
+
+    // Turned on by hand, or with the family itself turned off, it is still
+    // the family that decides.
+    drivers[0].enabled = true;
+    drivers[2].enabled = false;
+    assert_eq!(shown(&drivers), ["adalight"]);
+}
+
 #[test]
 fn driver_list_response_deserializes_daemon_data() {
     let json = r#"{

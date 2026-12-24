@@ -5,7 +5,11 @@
 //! - **Matrix**: inline definition with editable rows × cols
 //! - **Component**: reference to a known component definition from the library (TOML)
 
-use hypercolor_types::attachment::ComponentSlot;
+use hypercolor_types::attachment::{
+    ComponentCanvasSize, ComponentCategory, ComponentOrigin, ComponentSlot, ComponentSuggestedZone,
+    ComponentTemplate,
+};
+use hypercolor_types::spatial::{Corner, LedTopology, StripDirection};
 
 use crate::api::{ComponentBindingSummary, TemplateSummary};
 
@@ -38,17 +42,37 @@ pub(crate) fn next_row_id() -> u64 {
     COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
+/// The template a strip or matrix row was read back from, and what the row
+/// said then.
+#[derive(Debug, Clone)]
+struct SavedTemplate {
+    id: String,
+    kind: ComponentDraft,
+    named: bool,
+}
+
 /// A row in the channel component editor.
 ///
-/// `row_id` is intentionally excluded from equality: two rows with the same
-/// content compare equal regardless of DOM identity, which is what the dirty
-/// check wants. Only content changes should count as dirty.
+/// `row_id` and `saved_template` are intentionally excluded from equality:
+/// two rows with the same content compare equal regardless of DOM identity
+/// or where they were read from, which is what the dirty check wants. Only
+/// content changes should count as dirty.
 #[derive(Debug, Clone)]
 pub struct DraftRow {
     pub row_id: u64,
     pub kind: ComponentDraft,
     pub name: String,
     pub persisted_target: Option<PersistedAttachmentTarget>,
+    saved_template: Option<SavedTemplate>,
+}
+
+/// What a row binds when its channel is saved.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RowTemplate {
+    /// A template the library already has.
+    Existing(String),
+    /// One it does not have yet.
+    New(Box<ComponentTemplate>),
 }
 
 impl PartialEq for DraftRow {
@@ -68,6 +92,7 @@ impl DraftRow {
             kind: ComponentDraft::Strip { led_count },
             name: String::new(),
             persisted_target: None,
+            saved_template: None,
         }
     }
 
@@ -77,6 +102,7 @@ impl DraftRow {
             kind: ComponentDraft::Matrix { cols, rows },
             name: String::new(),
             persisted_target: None,
+            saved_template: None,
         }
     }
 
@@ -86,6 +112,7 @@ impl DraftRow {
             kind: ComponentDraft::Component { template_id },
             name,
             persisted_target: None,
+            saved_template: None,
         }
     }
 
@@ -101,6 +128,40 @@ impl DraftRow {
         }
     }
 
+    /// The template this row binds: its own when it is a library component
+    /// or still what was saved, else one in the library that is the same but
+    /// for its id, else a new one.
+    #[must_use]
+    pub fn template(&self, library: &[TemplateSummary]) -> RowTemplate {
+        let wanted = match &self.kind {
+            ComponentDraft::Component { template_id } => {
+                return RowTemplate::Existing(template_id.clone());
+            }
+            ComponentDraft::Strip { led_count } => strip_template(*led_count),
+            ComponentDraft::Matrix { cols, rows } => matrix_template(*cols, *rows),
+        };
+        // A row without a name goes by its template's. Once its own name is
+        // cleared, the template must not bring one back.
+        let named = !self.name.trim().is_empty();
+        if let Some(saved) = &self.saved_template
+            && saved.kind == self.kind
+            && (named || !saved.named)
+        {
+            return RowTemplate::Existing(saved.id.clone());
+        }
+        let mut listing = template_listing(&wanted);
+        library
+            .iter()
+            .find(|existing| {
+                listing.id.clone_from(&existing.id);
+                **existing == listing
+            })
+            .map_or_else(
+                || RowTemplate::New(Box::new(wanted)),
+                |existing| RowTemplate::Existing(existing.id.clone()),
+            )
+    }
+
     /// Whether this row is complete (has enough info to save).
     pub(crate) fn is_complete(&self, templates: &[TemplateSummary]) -> bool {
         match &self.kind {
@@ -111,6 +172,102 @@ impl DraftRow {
             }
         }
     }
+}
+
+fn strip_template(led_count: u32) -> ComponentTemplate {
+    custom_template(
+        ComponentCategory::Strip,
+        LedTopology::Strip {
+            count: led_count,
+            direction: StripDirection::LeftToRight,
+        },
+        format!("Custom Strip - {led_count} LEDs"),
+        format!("Custom strip, {led_count} LEDs"),
+    )
+}
+
+fn matrix_template(cols: u32, rows: u32) -> ComponentTemplate {
+    custom_template(
+        ComponentCategory::Matrix,
+        LedTopology::Matrix {
+            width: cols,
+            height: rows,
+            serpentine: true,
+            start_corner: Corner::TopLeft,
+        },
+        format!("Custom Matrix - {cols}\u{d7}{rows}"),
+        format!("Custom {cols}\u{d7}{rows} matrix"),
+    )
+}
+
+/// A template for a strip or matrix described by hand. Every row of its size
+/// shares it, so it is called after the size and never after one row. The
+/// library lists no layouts, and the size in these words is what tells an
+/// 8×2 matrix from a 4×4 one there.
+fn custom_template(
+    category: ComponentCategory,
+    topology: LedTopology,
+    name: String,
+    description: String,
+) -> ComponentTemplate {
+    ComponentTemplate {
+        id: format!("custom-{}-{}", category.as_str(), uuid::Uuid::new_v4()),
+        name,
+        category,
+        origin: ComponentOrigin::User,
+        description,
+        vendor: "Custom".to_owned(),
+        default_size: ComponentCanvasSize {
+            width: 0.24,
+            height: 0.08,
+        },
+        topology,
+        compatible_slots: Vec::new(),
+        tags: vec!["custom".to_owned()],
+        led_names: None,
+        led_mapping: None,
+        image_url: None,
+        physical_size_mm: None,
+    }
+}
+
+/// A template as the library lists it.
+#[must_use]
+pub fn template_listing(template: &ComponentTemplate) -> TemplateSummary {
+    TemplateSummary {
+        id: template.id.clone(),
+        name: template.name.clone(),
+        vendor: template.vendor.clone(),
+        category: template.category.clone(),
+        origin: template.origin,
+        led_count: template.led_count(),
+        description: template.description.clone(),
+        image_url: template.image_url.clone(),
+        tags: template.tags.clone(),
+    }
+}
+
+/// The strip or matrix that says all there is to say about a component, or
+/// `None` for one whose lights this editor would lay out some other way.
+fn described_by_hand(zone: &ComponentSuggestedZone) -> Option<ComponentDraft> {
+    let (kind, template) = match zone.topology {
+        LedTopology::Strip { count, .. } => (
+            ComponentDraft::Strip { led_count: count },
+            strip_template(count),
+        ),
+        LedTopology::Matrix { width, height, .. } => (
+            ComponentDraft::Matrix {
+                cols: width,
+                rows: height,
+            },
+            matrix_template(width, height),
+        ),
+        _ => return None,
+    };
+    (zone.category == template.category
+        && zone.topology == template.topology
+        && zone.led_mapping == template.led_mapping)
+        .then_some(kind)
 }
 
 /// Summary of a channel's draft state.
@@ -136,7 +293,7 @@ pub fn persisted_targets(
     slot_id: &str,
     bindings: &[ComponentBindingSummary],
 ) -> Vec<PersistedAttachmentTarget> {
-    expand_bindings_to_drafts(slot_id, bindings, &[])
+    expand_bindings_to_drafts(slot_id, bindings, &[], &[])
         .into_iter()
         .filter_map(|row| row.persisted_target)
         .collect()
@@ -163,11 +320,17 @@ pub fn readdress_rows(
     }
 }
 
-/// Expand saved bindings into draft rows.
+/// Expand saved bindings into draft rows. `zones` are the device's suggested
+/// zones, which hold the layout of every template bound to it.
+///
+/// A template somebody made opens as an editable strip or matrix only when
+/// that describes it in full. Any other stays the library component it is,
+/// so a save cannot flatten it.
 pub fn expand_bindings_to_drafts(
     slot_id: &str,
     bindings: &[ComponentBindingSummary],
     templates: &[TemplateSummary],
+    zones: &[ComponentSuggestedZone],
 ) -> Vec<DraftRow> {
     let mut relevant: Vec<_> = bindings
         .iter()
@@ -185,8 +348,20 @@ pub fn expand_bindings_to_drafts(
 
     let mut rows = Vec::new();
     for (binding_index, binding) in relevant {
+        let by_hand = templates
+            .iter()
+            .any(|template| {
+                template.id == binding.template_id && template.origin == ComponentOrigin::User
+            })
+            .then(|| {
+                zones
+                    .iter()
+                    .find(|zone| zone.template_id == binding.template_id)
+                    .and_then(described_by_hand)
+            })
+            .flatten();
         for instance in 0..binding.instances.max(1) {
-            let base_name = binding
+            let name = binding
                 .name
                 .as_ref()
                 .map(|n| {
@@ -197,55 +372,20 @@ pub fn expand_bindings_to_drafts(
                     }
                 })
                 .unwrap_or_default();
-
-            // Check if this is a user-created strip/matrix template
-            let tmpl = templates.iter().find(|t| t.id == binding.template_id);
-            let is_user = tmpl
-                .is_some_and(|t| t.origin == hypercolor_types::attachment::ComponentOrigin::User);
-
-            if is_user {
-                // Reconstruct as inline strip/matrix based on category
-                let category = tmpl.map(|t| t.category.as_str()).unwrap_or("strip");
-                match category {
-                    "matrix" => {
-                        // We don't know the exact dims from the summary, approximate
-                        let total = binding.effective_led_count;
-                        let side = (total as f32).sqrt().ceil() as u32;
-                        rows.push(DraftRow {
-                            row_id: next_row_id(),
-                            kind: ComponentDraft::Matrix {
-                                cols: side,
-                                rows: total.div_ceil(side).max(1),
-                            },
-                            name: base_name,
-                            persisted_target: Some(PersistedAttachmentTarget {
-                                binding_index,
-                                instance,
-                            }),
-                        });
-                    }
-                    _ => {
-                        rows.push(DraftRow {
-                            row_id: next_row_id(),
-                            kind: ComponentDraft::Strip {
-                                led_count: binding.effective_led_count,
-                            },
-                            name: base_name,
-                            persisted_target: Some(PersistedAttachmentTarget {
-                                binding_index,
-                                instance,
-                            }),
-                        });
-                    }
-                }
-            } else {
-                let mut row = DraftRow::from_component(binding.template_id.clone(), base_name);
-                row.persisted_target = Some(PersistedAttachmentTarget {
-                    binding_index,
-                    instance,
+            let mut row = DraftRow::from_component(binding.template_id.clone(), name);
+            row.persisted_target = Some(PersistedAttachmentTarget {
+                binding_index,
+                instance,
+            });
+            if let Some(kind) = &by_hand {
+                row.kind = kind.clone();
+                row.saved_template = Some(SavedTemplate {
+                    id: binding.template_id.clone(),
+                    kind: kind.clone(),
+                    named: !row.name.trim().is_empty(),
                 });
-                rows.push(row);
             }
+            rows.push(row);
         }
     }
     rows

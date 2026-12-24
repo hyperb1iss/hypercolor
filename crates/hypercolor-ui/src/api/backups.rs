@@ -9,6 +9,14 @@ pub struct BackupAccess {
     pub download: leptos::prelude::Signal<bool>,
 }
 
+/// How a backup download ended without failing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupDownload {
+    Saved,
+    /// The browser's save dialog was closed without choosing a file.
+    Cancelled,
+}
+
 fn require_local_restore() -> ApiResult<()> {
     if crate::remote_bridge::is_available() {
         return Err(ApiError::Network(
@@ -42,14 +50,15 @@ mod browser {
         num::NonZeroUsize,
         task::{Context, Poll},
     };
-    use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+    use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
     use wasm_bindgen_futures::JsFuture;
 
     #[wasm_bindgen(inline_js = r#"
 export function chooseBackupFile() {
   if (!window.showSaveFilePicker) return Promise.resolve(null);
-  return window.showSaveFilePicker({suggestedName: 'hypercolor.hypercolor-backup',
-    types: [{description: 'Hypercolor backup', accept: {'application/x-tar': ['.hypercolor-backup']}}]});
+  // No `types`: Chromium takes only letters, digits, '+' and '.' in an
+  // extension listed there, 16 characters at most, and refuses to open.
+  return window.showSaveFilePicker({suggestedName: 'hypercolor.hypercolor-backup'});
 }
 export async function saveBackupFile(stream, destination, signal) {
   if (destination) {
@@ -90,11 +99,13 @@ export async function saveBackupFile(stream, destination, signal) {
         }
     }
 
-    pub async fn export() -> ApiResult<()> {
+    pub async fn export() -> ApiResult<BackupDownload> {
         // Invoke the picker while the button's user activation is still live.
-        let destination = JsFuture::from(choose_backup_file())
-            .await
-            .map_err(js_error)?;
+        let destination = match JsFuture::from(choose_backup_file()).await {
+            Ok(destination) => destination,
+            Err(error) if is_abort(&error) => return Ok(BackupDownload::Cancelled),
+            Err(error) => return Err(js_error(error)),
+        };
         let response = client::send_stream(HttpStreamRequest {
             method: HttpMethod::Get,
             path: "/api/v1/backups/export".into(),
@@ -134,7 +145,7 @@ export async function saveBackupFile(stream, destination, signal) {
         .await
         .map_err(js_error)?;
         transfer.cancellation.take();
-        Ok(())
+        Ok(BackupDownload::Saved)
     }
 
     pub async fn preview(file: web_sys::File) -> ApiResult<BackupPreview> {
@@ -185,6 +196,12 @@ export async function saveBackupFile(stream, destination, signal) {
     fn stream_error(error: HttpStreamError) -> ApiError {
         ApiError::Network(error.to_string())
     }
+    /// Closing a file picker rejects it with an `AbortError`.
+    fn is_abort(error: &JsValue) -> bool {
+        error
+            .dyn_ref::<js_sys::Error>()
+            .is_some_and(|error| error.name() == "AbortError")
+    }
     fn js_error(error: JsValue) -> ApiError {
         ApiError::Network(format!("Backup transfer: {error:?}"))
     }
@@ -194,7 +211,7 @@ export async function saveBackupFile(stream, destination, signal) {
 pub use browser::{export, preview};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub async fn export() -> ApiResult<()> {
+pub async fn export() -> ApiResult<BackupDownload> {
     Err(ApiError::Network(
         "Backup downloads require a browser".into(),
     ))

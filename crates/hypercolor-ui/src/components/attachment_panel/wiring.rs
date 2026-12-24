@@ -6,7 +6,8 @@ use hypercolor_types::attachment::ComponentSuggestedZone;
 
 use super::WIRING_DEADLINE;
 use crate::api::client::answered_within;
-use crate::api::{self, ApiError};
+use crate::api::{self, ApiError, ApiResult};
+use crate::components::attachment_editor::{DraftRow, RowTemplate, template_listing};
 
 /// How long to wait for the device's components when a change to them went
 /// unanswered. Short, because the change has used up its own time already.
@@ -38,6 +39,38 @@ pub fn rebind(binding: &api::ComponentBindingSummary) -> api::ComponentBinding {
         instances: binding.instances,
         led_offset: binding.led_offset,
     }
+}
+
+/// One channel's rows as the device takes them, chained from its first
+/// light. A strip or matrix described by hand becomes a template first when
+/// `library` has none like it, and joins the library there.
+pub async fn place_rows(
+    slot_id: &str,
+    rows: &[DraftRow],
+    library: &mut Vec<api::TemplateSummary>,
+) -> ApiResult<Vec<api::ComponentBinding>> {
+    let mut placed = Vec::with_capacity(rows.len());
+    let mut led_offset = 0_u32;
+    for row in rows {
+        let template_id = match row.template(library) {
+            RowTemplate::Existing(id) => id,
+            RowTemplate::New(template) => {
+                api::create_attachment_template(&template).await?;
+                library.push(template_listing(&template));
+                template.id
+            }
+        };
+        placed.push(api::ComponentBinding {
+            slot_id: slot_id.to_owned(),
+            template_id,
+            name: (!row.name.is_empty()).then(|| row.name.clone()),
+            enabled: true,
+            instances: 1,
+            led_offset,
+        });
+        led_offset = led_offset.saturating_add(row.led_count(library).unwrap_or(0));
+    }
+    Ok(placed)
 }
 
 /// Replace a device's components with what `change` makes of them. The

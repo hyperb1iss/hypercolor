@@ -1,15 +1,12 @@
 //! One channel: its name, how to find it, and the components on it.
 
 use hypercolor_leptos_ext::events::Input;
-use hypercolor_types::attachment::{
-    ComponentCanvasSize, ComponentCategory, ComponentOrigin, ComponentTemplate,
-};
-use hypercolor_types::spatial::{Corner, LedTopology, StripDirection};
+use hypercolor_types::attachment::ComponentSuggestedZone;
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use super::channels::{Channel, component_name};
-use super::wiring::{Unwired, Wired, rebind, rewire};
+use super::wiring::{Unwired, Wired, place_rows, rebind, rewire};
 use super::{
     WIRING_DEADLINE, WIRING_WRITES, sync_channel_name_to_active_layout, sync_wiring_to_layout,
 };
@@ -37,88 +34,6 @@ const TEXT_FIELD: &str = "rounded-md border border-edge-subtle bg-surface-base p
      text-fg-primary placeholder:text-fg-tertiary outline-none focus:border-accent-muted pointer-coarse:min-h-11";
 
 type Templates = StoredValue<Vec<api::TemplateSummary>>;
-
-/// A template for a strip or matrix described by hand, or `None` for a row
-/// that already names one from the library.
-fn custom_template(row: &DraftRow) -> Option<ComponentTemplate> {
-    let (name, category, topology, description) = match row.kind {
-        ComponentDraft::Strip { led_count } => (
-            format!("Custom Strip - {led_count} LEDs"),
-            ComponentCategory::Strip,
-            LedTopology::Strip {
-                count: led_count,
-                direction: StripDirection::LeftToRight,
-            },
-            format!("Custom strip, {led_count} LEDs"),
-        ),
-        ComponentDraft::Matrix { cols, rows } => (
-            format!("Custom Matrix - {cols}\u{d7}{rows}"),
-            ComponentCategory::Matrix,
-            LedTopology::Matrix {
-                width: cols,
-                height: rows,
-                serpentine: true,
-                start_corner: Corner::TopLeft,
-            },
-            format!("Custom {cols}\u{d7}{rows} matrix"),
-        ),
-        ComponentDraft::Component { .. } => return None,
-    };
-    Some(ComponentTemplate {
-        id: format!("custom-{}-{}", category.as_str(), uuid::Uuid::new_v4()),
-        name: if row.name.is_empty() {
-            name
-        } else {
-            row.name.clone()
-        },
-        category,
-        origin: ComponentOrigin::User,
-        description,
-        vendor: "Custom".to_owned(),
-        default_size: ComponentCanvasSize {
-            width: 0.24,
-            height: 0.08,
-        },
-        topology,
-        compatible_slots: Vec::new(),
-        tags: vec!["custom".to_owned()],
-        led_names: None,
-        led_mapping: None,
-        image_url: None,
-        physical_size_mm: None,
-    })
-}
-
-/// One channel's rows as the device takes them, chained from its first
-/// light. A strip or matrix described by hand becomes a template first.
-async fn place_rows(
-    slot_id: &str,
-    rows: &[DraftRow],
-    templates: &[api::TemplateSummary],
-) -> ApiResult<Vec<api::ComponentBinding>> {
-    let mut placed = Vec::with_capacity(rows.len());
-    let mut led_offset = 0_u32;
-    for row in rows {
-        let template_id = match (&row.kind, custom_template(row)) {
-            (_, Some(template)) => {
-                api::create_attachment_template(&template).await?;
-                template.id
-            }
-            (ComponentDraft::Component { template_id }, None) => template_id.clone(),
-            (_, None) => continue,
-        };
-        placed.push(api::ComponentBinding {
-            slot_id: slot_id.to_owned(),
-            template_id,
-            name: (!row.name.is_empty()).then(|| row.name.clone()),
-            enabled: true,
-            instances: 1,
-            led_offset,
-        });
-        led_offset = led_offset.saturating_add(row.led_count(templates).unwrap_or(0));
-    }
-    Ok(placed)
-}
 
 /// Write one channel's rows, leaving every other channel as it is.
 async fn save_channel(
@@ -153,6 +68,8 @@ pub(super) fn ChannelRow(
     /// Everything saved on the device, after the last save of any channel.
     bindings: RwSignal<Vec<api::ComponentBindingSummary>>,
     templates: Templates,
+    /// How the lights of each saved component are laid out.
+    zones: StoredValue<Vec<ComponentSuggestedZone>>,
     device: Signal<Option<api::DeviceSummary>>,
     layouts: LocalResource<ApiResult<Vec<api::LayoutSummary>>>,
 ) -> impl IntoView {
@@ -186,6 +103,7 @@ pub(super) fn ChannelRow(
             &slot.with_value(|slot| slot.id.clone()),
             &bindings.get_untracked(),
             templates,
+            &zones.get_value(),
         )
     }));
     let drafts = RwSignal::new(saved.get_untracked());
@@ -402,13 +320,16 @@ fn ComponentList(
         };
         let rows = drafts.get_untracked();
         let slot_id = port.with_value(|slot| slot.id.clone());
-        let templates = templates.get_value();
+        let known = templates.get_value();
         saving.set(true);
         leptos::task::spawn_local(async move {
-            let place = place_rows(&slot_id, &rows, &templates);
-            let placed = answered_within(place, WIRING_DEADLINE).await;
-            // Templates belong to no device, so only what follows takes turns.
+            // A template is made only when the library has none like it, so
+            // each save waits to see what the one before it made.
             let _turn = WIRING_WRITES.lock().await;
+            let mut library = templates.try_get_value().unwrap_or(known);
+            let place = place_rows(&slot_id, &rows, &mut library);
+            let placed = answered_within(place, WIRING_DEADLINE).await;
+            let _ = templates.try_set_value(library);
             let result = match placed {
                 Ok(placed) => save_channel(&device.id, &slot_id, placed).await,
                 Err(error) => Err(Unwired {
@@ -721,18 +642,5 @@ fn ComponentRow(
                 <Icon icon=LuX width="14px" height="14px" />
             </button>
         </li>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{DraftRow, custom_template};
-
-    /// Two channels can be saved at once, and the daemon refuses an id it has.
-    #[test]
-    fn parts_described_in_the_same_moment_get_ids_of_their_own() {
-        let id = || custom_template(&DraftRow::new_strip(8)).map(|template| template.id);
-        assert!(id().is_some());
-        assert_ne!(id(), id());
     }
 }

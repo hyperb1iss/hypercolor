@@ -1,7 +1,11 @@
-use hypercolor_types::attachment::{ComponentCategory, ComponentOrigin, ComponentSlot};
+use hypercolor_types::attachment::{
+    ComponentCategory, ComponentOrigin, ComponentSlot, ComponentSuggestedZone, ComponentTemplate,
+};
+use hypercolor_types::spatial::{Corner, LedTopology, NormalizedPosition, StripDirection};
 use hypercolor_ui::api::{ComponentBindingSummary, TemplateSummary};
 use hypercolor_ui::components::attachment_editor::{
-    DraftRow, expand_bindings_to_drafts, persisted_targets, readdress_rows, summarize_channel,
+    ComponentDraft, DraftRow, RowTemplate, expand_bindings_to_drafts, persisted_targets,
+    readdress_rows, summarize_channel, template_listing,
 };
 
 fn slot() -> ComponentSlot {
@@ -77,6 +81,7 @@ fn expand_slot_bindings_splits_multi_instance_bindings_into_rows() {
             Some("Top Fan"),
         )],
         &[],
+        &[],
     );
 
     assert_eq!(rows.len(), 3);
@@ -92,6 +97,7 @@ fn expand_bindings_to_drafts_tracks_saved_binding_targets_per_instance() {
             binding("channel-1", "rear-fan", "Rear Fan", 1, 16, Some("Rear")),
             binding("channel-1", "front-fan", "Front Fan", 2, 0, Some("Front")),
         ],
+        &[],
         &[],
     );
 
@@ -183,7 +189,7 @@ fn rows_follow_their_components_when_another_channel_is_saved() {
         fan("channel-2", 0),
         fan("channel-2", 16),
     ];
-    let mut saved = expand_bindings_to_drafts("channel-2", &before, &templates);
+    let mut saved = expand_bindings_to_drafts("channel-2", &before, &templates, &[]);
     let mut drafts = saved.clone();
     // One row taken off and one added, neither saved yet.
     drafts.remove(0);
@@ -234,7 +240,7 @@ fn rows_that_no_longer_match_what_is_saved_point_nowhere() {
         binding("channel-1", "fan", "Fan", 1, 0, None),
         binding("channel-1", "fan", "Fan", 1, 16, None),
     ];
-    let mut saved = expand_bindings_to_drafts("channel-1", &stored, &[]);
+    let mut saved = expand_bindings_to_drafts("channel-1", &stored, &[], &[]);
     let mut drafts = saved.clone();
     readdress_rows(
         &mut saved,
@@ -247,4 +253,180 @@ fn rows_that_no_longer_match_what_is_saved_point_nowhere() {
             .chain(&drafts)
             .all(|row| row.persisted_target.is_none())
     );
+}
+
+/// The template a new row of this kind makes when the library has none.
+fn made_for(kind: ComponentDraft) -> ComponentTemplate {
+    let mut row = DraftRow::new_strip(1);
+    row.kind = kind;
+    match row.template(&[]) {
+        RowTemplate::New(template) => *template,
+        RowTemplate::Existing(id) => panic!("an empty library has no {id}"),
+    }
+}
+
+/// The one row a channel opens with when `template` is saved on it.
+fn reopened(template: &ComponentTemplate, name: Option<&str>, instances: u32) -> Vec<DraftRow> {
+    let mut saved = binding(
+        "channel-1",
+        &template.id,
+        &template.name,
+        instances,
+        0,
+        name,
+    );
+    saved.effective_led_count = template.led_count() * instances;
+    let zone = ComponentSuggestedZone {
+        slot_id: "channel-1".to_owned(),
+        template_id: template.id.clone(),
+        template_name: template.name.clone(),
+        name: template.name.clone(),
+        instance: 0,
+        led_start: 0,
+        led_count: template.led_count(),
+        category: template.category.clone(),
+        default_size: template.default_size,
+        topology: template.topology.clone(),
+        led_mapping: template.led_mapping.clone(),
+    };
+    expand_bindings_to_drafts(
+        "channel-1",
+        &[saved],
+        &[template_listing(template)],
+        &[zone],
+    )
+}
+
+const WIDE: ComponentDraft = ComponentDraft::Matrix { cols: 8, rows: 2 };
+const SQUARE: ComponentDraft = ComponentDraft::Matrix { cols: 4, rows: 4 };
+
+#[test]
+fn a_saved_matrix_opens_with_its_own_columns_and_rows() {
+    let rows = reopened(&made_for(WIDE), None, 1);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, WIDE);
+}
+
+/// Three matrices of 16 lights are not three of 48.
+#[test]
+fn chained_copies_of_a_matrix_each_open_at_the_size_of_one() {
+    let rows = reopened(&made_for(WIDE), None, 3);
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.kind == WIDE));
+}
+
+#[test]
+fn a_row_left_alone_keeps_the_template_it_was_saved_with() {
+    let mut shelf = made_for(ComponentDraft::Strip { led_count: 30 });
+    shelf.name = "Shelf".to_owned();
+    let twin = made_for(ComponentDraft::Strip { led_count: 30 });
+    let library = [template_listing(&twin), template_listing(&shelf)];
+    let own = RowTemplate::Existing(shelf.id.clone());
+    for name in [None, Some("Desk")] {
+        let mut row = reopened(&shelf, name, 1).remove(0);
+        assert_eq!(row.kind, ComponentDraft::Strip { led_count: 30 });
+        assert_eq!(row.template(&library), own);
+        // Its name is kept beside the template, not in it.
+        row.name = "Bookcase".to_owned();
+        assert_eq!(row.template(&library), own);
+    }
+}
+
+/// A row without a name goes by its template's, so one that lost its name
+/// cannot stay on a template called after it.
+#[test]
+fn a_row_whose_name_was_cleared_moves_to_a_template_called_after_its_size() {
+    let mut shelf = made_for(ComponentDraft::Strip { led_count: 30 });
+    shelf.name = "Shelf".to_owned();
+    let plain = made_for(ComponentDraft::Strip { led_count: 30 });
+    let library = [template_listing(&shelf), template_listing(&plain)];
+    let mut row = reopened(&shelf, Some("Shelf"), 1).remove(0);
+    row.name.clear();
+    assert_eq!(row.template(&library), RowTemplate::Existing(plain.id));
+}
+
+#[test]
+fn a_resized_row_takes_a_template_of_its_new_size() {
+    let small = made_for(ComponentDraft::Strip { led_count: 30 });
+    let large = made_for(ComponentDraft::Strip { led_count: 40 });
+    let mut row = reopened(&small, None, 1).remove(0);
+    row.kind = ComponentDraft::Strip { led_count: 40 };
+    let library = [template_listing(&small), template_listing(&large)];
+    assert_eq!(row.template(&library), RowTemplate::Existing(large.id));
+    assert!(matches!(row.template(&library[..1]), RowTemplate::New(_)));
+}
+
+/// Both have sixteen lights and neither can stand in for the other.
+#[test]
+fn a_matrix_never_takes_the_template_of_another_shape() {
+    let square = template_listing(&made_for(SQUARE));
+    let mut row = DraftRow::new_strip(1);
+    row.kind = WIDE;
+    let RowTemplate::New(made) = row.template(std::slice::from_ref(&square)) else {
+        panic!("8 by 2 is not 4 by 4");
+    };
+    assert_eq!(
+        made.topology,
+        LedTopology::Matrix {
+            width: 8,
+            height: 2,
+            serpentine: true,
+            start_corner: Corner::TopLeft,
+        }
+    );
+    let library = [square, template_listing(&made)];
+    assert_eq!(row.template(&library), RowTemplate::Existing(made.id));
+}
+
+/// The library says nothing about where the lights sit, so a strip somebody
+/// wrote by hand is never taken for a straight one of the same length.
+#[test]
+fn a_new_strip_never_takes_a_template_with_a_story_of_its_own() {
+    let mut fan = made_for(ComponentDraft::Strip { led_count: 20 });
+    fan.description = "A fan that goes on strip channels".to_owned();
+    let row = DraftRow::new_strip(20);
+    assert!(matches!(
+        row.template(&[template_listing(&fan)]),
+        RowTemplate::New(_)
+    ));
+}
+
+/// Opening these as strips would lose the shape at the next save.
+#[test]
+fn a_template_no_strip_or_matrix_describes_stays_a_library_component() {
+    let strip = || made_for(ComponentDraft::Strip { led_count: 2 });
+    let bent = ComponentTemplate {
+        topology: LedTopology::Custom {
+            positions: vec![
+                NormalizedPosition { x: 0.0, y: 0.0 },
+                NormalizedPosition { x: 1.0, y: 1.0 },
+            ],
+        },
+        ..strip()
+    };
+    let backwards = ComponentTemplate {
+        topology: LedTopology::Strip {
+            count: 2,
+            direction: StripDirection::RightToLeft,
+        },
+        ..strip()
+    };
+    let rewired = ComponentTemplate {
+        led_mapping: Some(vec![1, 0]),
+        ..strip()
+    };
+    let case = ComponentTemplate {
+        category: ComponentCategory::Case,
+        ..strip()
+    };
+    for template in [bent, backwards, rewired, case] {
+        let row = reopened(&template, None, 1).remove(0);
+        assert_eq!(
+            row.kind,
+            ComponentDraft::Component {
+                template_id: template.id.clone()
+            }
+        );
+        assert_eq!(row.template(&[]), RowTemplate::Existing(template.id));
+    }
 }
