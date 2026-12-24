@@ -44,7 +44,7 @@ pub fn build_resource_definitions() -> Vec<ResourceDefinition> {
         ResourceDefinition {
             uri: "hypercolor://effects".into(),
             name: "Effect Catalog".into(),
-            description: "Complete catalog of all available lighting effects with names, descriptions, categories, tags, and available control parameters. Updates when plugins add/remove effects.".into(),
+            description: "Complete catalog of all available lighting effects with names, descriptions, categories, and tags. The list_effects tool adds controls and presets for the effects you ask about. Updates when plugins add/remove effects.".into(),
             mime_type: "application/json".into(),
             priority: 0.8,
         },

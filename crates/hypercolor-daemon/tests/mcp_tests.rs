@@ -236,34 +236,51 @@ async fn effect_and_scene_listings_match_their_rest_summaries() {
 
     let (client, base_url) = spawn_router(api::build_router(Arc::clone(&state), None)).await;
 
-    let rest_effects: Value = client
-        .get(format!(
-            "{base_url}/api/v1/effects?include=controls,presets&limit=200"
-        ))
-        .send()
-        .await
-        .expect("REST effects should complete")
-        .json()
-        .await
-        .expect("REST effects should return JSON");
-    let tool_effects =
-        execute_tool_with_state("list_effects", &json!({ "limit": 100 }), state.as_ref())
+    insert_test_effect(&state, "Tunable").await;
+    for include in [
+        vec![],
+        vec!["controls"],
+        vec!["presets"],
+        vec!["controls", "presets"],
+    ] {
+        let rest_effects: Value = client
+            .get(format!(
+                "{base_url}/api/v1/effects?include={}&limit=200",
+                include.join(",")
+            ))
+            .send()
             .await
-            .expect("list_effects should succeed");
-    assert_eq!(tool_effects["effects"], rest_effects["data"]["items"]);
+            .expect("REST effects should complete")
+            .json()
+            .await
+            .expect("REST effects should return JSON");
+        let tool_effects = execute_tool_with_state(
+            "list_effects",
+            &json!({ "limit": 100, "include": include }),
+            state.as_ref(),
+        )
+        .await
+        .expect("list_effects should succeed");
+        assert_eq!(tool_effects["effects"], rest_effects["data"]["items"]);
+        for effect in tool_effects["effects"].as_array().expect("effect rows") {
+            for detail in ["controls", "presets"] {
+                assert_eq!(
+                    effect.get(detail).is_some(),
+                    include.contains(&detail),
+                    "{detail} with include {include:?}"
+                );
+            }
+        }
+    }
 
     let resource_effects = read_resource_with_state("hypercolor://effects", &state)
         .await
         .expect("effects resource should exist");
-    let rest_catalog: Value = client
-        .get(format!("{base_url}/api/v1/effects?limit=200"))
-        .send()
-        .await
-        .expect("REST catalog should complete")
-        .json()
-        .await
-        .expect("REST catalog should return JSON");
-    assert_eq!(resource_effects["effects"], rest_catalog["data"]["items"]);
+    let tool_effects =
+        execute_tool_with_state("list_effects", &json!({ "limit": 100 }), state.as_ref())
+            .await
+            .expect("list_effects should succeed");
+    assert_eq!(resource_effects["effects"], tool_effects["effects"]);
 
     let rest_scenes: Value = client
         .get(format!("{base_url}/api/v1/scenes"))

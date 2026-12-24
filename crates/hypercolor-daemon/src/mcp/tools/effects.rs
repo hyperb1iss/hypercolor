@@ -27,7 +27,7 @@ use strum::VariantNames;
 use crate::mcp::control_payload::admit_raw_controls;
 use crate::mcp::results::{ApplyEffectResult, EffectCatalogItem, EffectCatalogResult};
 use crate::mcp::selector::{SelectorCandidate, SelectorError};
-use crate::resource_summary::effect_summary_with_details;
+use crate::resource_summary::{EffectListIncludes, effect_summary};
 
 // ── Tool Definitions ──────────────────────────────────────────────────────
 
@@ -155,7 +155,7 @@ pub(super) fn build_list_effects() -> ToolDefinition {
     ToolDefinition {
         name: "list_effects".into(),
         title: "List Available Effects".into(),
-        description: "Browse the lighting effect library. Returns effect names, descriptions, categories, and available control parameters. Use category and audio_reactive filters to narrow results.".into(),
+        description: "Browse the lighting effect library. Returns names, descriptions, categories, and tags. Narrow it with query, category, or audio_reactive, then pass include to read what the effects you picked can adjust: their controls with ranges, or the presets their authors tuned.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -174,6 +174,12 @@ pub(super) fn build_list_effects() -> ToolDefinition {
                 "query": {
                     "type": "string",
                     "description": "Full-text search across effect names, descriptions, and tags"
+                },
+                "include": {
+                    "type": "array",
+                    "description": "Detail to add to each effect. It is long, so narrow the search first",
+                    "items": { "type": "string", "enum": EffectListIncludes::NAMES },
+                    "default": []
                 },
                 "limit": {
                     "type": "integer",
@@ -390,6 +396,14 @@ pub(super) async fn handle_list_effects_with_state(
     let limit_u64 = params.get("limit").and_then(Value::as_u64).unwrap_or(20);
     let offset_u64 = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
 
+    let includes = EffectListIncludes::from_names(
+        params
+            .get("include")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    )?;
     let query = EffectCatalogQuery {
         audio_reactive: params.get("audio_reactive").and_then(Value::as_bool),
         ..EffectCatalogQuery::parse(
@@ -412,7 +426,7 @@ pub(super) async fn handle_list_effects_with_state(
     let effects = tokio::task::spawn_blocking(move || {
         page.iter()
             .map(|metadata| EffectCatalogItem {
-                summary: effect_summary_with_details(metadata),
+                summary: effect_summary(metadata, includes),
             })
             .collect::<Vec<_>>()
     })
