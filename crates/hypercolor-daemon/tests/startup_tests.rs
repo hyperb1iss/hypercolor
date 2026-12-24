@@ -3405,8 +3405,10 @@ async fn devices_still_being_found_do_not_stop_startup() {
     config.audio.enabled = false;
     config.capture.enabled = false;
     config.input.enabled = false;
-    let temp = temp_config_file();
-    let manager = config_manager_for(&config, temp.path());
+    // Restoring replaces the config file, and Windows refuses that while the
+    // fixture still holds it open.
+    let temp = temp_config_file().into_temp_path();
+    let manager = config_manager_for(&config, &temp);
     let mut first =
         DaemonState::initialize(boot_config(&config), Arc::clone(&manager), data.host())
             .expect("first initialization");
