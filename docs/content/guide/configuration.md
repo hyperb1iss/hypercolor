@@ -61,7 +61,7 @@ Some settings decide when a microphone, a keyboard, or your screen is read. A we
 
 In an ordinary browser tab these rows are locked, and `hypercolor config set` is refused with "requires a control credential". There are three ways to change them:
 
-1. **Use the desktop app.** Its window can change them when the app started the daemon itself.
+1. **Use the desktop app** on the computer the daemon runs on, under the same user account.
 2. **Edit the file and restart the daemon.** This always works, and it is the simplest way on a machine where the daemon runs as a service.
 3. **Set an API key on the daemon** and give it to the client: `hypercolor --api-key <your-key> config set audio.device microphone`. The web UI asks for the key when you open it from another machine, and the rows unlock once you enter it. It doesn't ask at `localhost`. [Authentication](#authentication) shows how to set a key.
 

@@ -118,9 +118,7 @@ where
 }
 
 async fn serve_connection<R: Runtime>(app: tauri::AppHandle<R>, base_url: String) -> Result<()> {
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()?;
+    let http = crate::daemon_client::http_client(Some(Duration::from_secs(5)))?;
     let directory = local_directory(&http, &base_url).await?;
     let mut server = ControlServer::bind(&directory.join("control"), APP_CONTROL).await?;
     loop {

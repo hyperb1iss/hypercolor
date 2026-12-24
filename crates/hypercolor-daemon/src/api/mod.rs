@@ -53,6 +53,7 @@ use tracing::warn;
 use utoipa_axum::router::OpenApiRouter;
 
 use self::openapi::OperationDoc;
+use hypercolor_core::config::local_session::LocalDaemonSession;
 use hypercolor_types::config::{McpConfig, WebConfig};
 use hypercolor_types::device::DeviceId;
 
@@ -156,13 +157,15 @@ pub(crate) fn openapi_document() -> utoipa::openapi::OpenApi {
 /// minted: the environment keys, the configured network policy (which
 /// enumerates the host's interfaces), the names a keyless request may
 /// call the daemon by, the downstream credential authority, and the
-/// macOS session credential are each resolved once per process. Every other `AppState` is a
-/// worker projection carrying [`security::SecurityState::unserved`],
-/// so a second projection can neither rescan interfaces nor open a
-/// rate-limit budget the enforced state does not know about.
+/// session credential published for the desktop app are each resolved once
+/// per process. Every other `AppState` is a worker projection carrying
+/// [`security::SecurityState::unserved`], so a second projection can
+/// neither rescan interfaces nor open a rate-limit budget the enforced
+/// state does not know about.
 pub(crate) fn build_state(
     daemon: &crate::startup::DaemonState,
     macos_daemon_session: Option<&crate::macos_owner::MacosDaemonSessionAttestation>,
+    local_session: Option<&LocalDaemonSession>,
     credential_authority: Option<Arc<dyn security::CredentialAuthority>>,
 ) -> AppState {
     let mut state = AppState::from_daemon_state(daemon);
@@ -180,6 +183,9 @@ pub(crate) fn build_state(
     if let Some(attestation) = macos_daemon_session {
         state.server_session_id = Some(attestation.server_session_id.as_str().to_owned());
         security.install_macos_daemon_session(attestation);
+    }
+    if let Some(session) = local_session {
+        security.install_local_session(session);
     }
     state.security_state = security;
     state
