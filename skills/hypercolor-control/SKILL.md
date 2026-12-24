@@ -145,8 +145,8 @@ neither.
 
 **Only MCP, no shell.** The same two recipes work:
 
-- Own scene: `create_scene`, `activate_scene`, check in `hypercolor://zones` that the zone shows
-  it, then `set_effect`. Undo with `deactivate_scene {name:"<scene-id>"}`. MCP cannot delete the
+- Own scene: `create_scene`, `activate_scene`, check with `get_status` that the zone's `scene` is
+  yours, then `set_effect`. Undo with `deactivate_scene {name:"<scene-id>"}`. MCP cannot delete the
   scene, so tell the owner it is still in the list.
 - Snapshot: `snapshot_scene {name, zones:["Desk"]}` returns the ID to activate later.
 

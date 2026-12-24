@@ -19,7 +19,7 @@ You can see what you render and read what it throws, so never declare an effect 
 from the source alone. Every change ends with a console read and a capture.
 
 Step 2 replaces what a zone is showing, on lights someone is using. Note the zone's
-current effect and scene first (`hypercolor zones list -j` or `hypercolor://zones`), and put
+current effect and scene first (`hypercolor zones list -j`, or `get_status` over MCP), and put
 it back when you finish. Better still, work in a scene of your own and delete it afterwards:
 
 ```bash
@@ -30,7 +30,12 @@ hypercolor zones list -j | jq -r '.items[] | select(.name == "Desk") | .scene.id
 
 Go on only if the last command prints your ID. A scene with a higher priority stays on top of
 yours, and then everything you apply is saved into that one. When you are done, run
-`hypercolor scenes delete <scene-id> --yes`. Always name the zone when you apply. Without one, a
+`hypercolor scenes delete <scene-id> --yes`.
+
+With MCP and no shell, use `create_scene` and `activate_scene`, check with `get_status` that the
+zone's `scene` is yours, and finish with `deactivate_scene {name: "<scene-id>"}`.
+
+Always name the zone when you apply. Without one, a
 paused rig resumes and every zone lights up.
 
 ## The loop
