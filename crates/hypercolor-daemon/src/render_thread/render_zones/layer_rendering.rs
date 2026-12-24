@@ -222,9 +222,12 @@ impl ZoneRuntime {
             };
             // A layer at no opacity draws nothing, so nothing waits for it.
             loading |= health == LayerHealth::Loading && layer_runtime.opacity > 0.0;
+            let failed = matches!(health, LayerHealth::Failed { .. });
             self.note_layer_health(zone, &layer_runtime, health, context);
             let Some(frame) = frame else {
-                if layer_runtime.opacity > 0.0 {
+                if failed {
+                    unavailable_source = true;
+                } else if layer_runtime.opacity > 0.0 {
                     pending.push(index);
                 }
                 continue;
@@ -697,8 +700,17 @@ impl ZoneRuntime {
         health: LayerHealth,
         context: ZoneFrameContext<'_>,
     ) {
-        self.layer_runtime
-            .note_health(context.active_scene_id, zone.id, layer.id, health);
+        self.layer_runtime.note_effect_health(
+            context.active_scene_id,
+            zone.id,
+            layer.id,
+            health,
+            || {
+                let reason = self.effect_pool.layer_failure(zone.id, layer.id)?;
+                let error = anyhow::Error::msg(reason.into_owned());
+                Some(render_layer_effect_error(zone, layer, context.registry, error).event())
+            },
+        );
     }
 
     /// The frame a layer rendered, or a transparent one in its place with the
@@ -729,10 +741,14 @@ impl ZoneRuntime {
         let touch = self.layer_touch(zone, index, layer, framing);
         let frame = self.render_effect_layer_frame(zone, layer, touch, context)?;
         let health = self.effect_layer_health(zone, layer, frame.is_some(), context);
+        // A failed page hands over a blank frame. Composed, it would hide the
+        // layers beneath one that replaces them.
+        let frame = frame.filter(|_| !matches!(health, LayerHealth::Failed { .. }));
         Ok((frame, health))
     }
 
-    /// Whether what an effect layer just rendered is its content. A page has
+    /// Whether what an effect layer just rendered is its content. A page that
+    /// failed to load draws nothing and never will. One still loading has
     /// nothing to draw until its first frame, a web viewport draws the page
     /// before until then, and an effect of the screen has none of it to draw
     /// while capture starts.
@@ -743,6 +759,11 @@ impl ZoneRuntime {
         rendered: bool,
         context: ZoneFrameContext<'_>,
     ) -> LayerHealth {
+        if let Some(reason) = self.effect_pool.layer_failure(zone.id, layer.id) {
+            return LayerHealth::Failed {
+                reason: reason.into_owned(),
+            };
+        }
         let awaits_screen = || {
             context.inputs.screen_starting
                 && matches!(

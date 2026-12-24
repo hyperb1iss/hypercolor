@@ -316,6 +316,130 @@ fn unavailable_effect_clears_stale_frames_and_recovers_without_scene_edits() {
     }
 }
 
+/// An HTML effect whose page is not on disk, so its load fails before it
+/// reaches Servo.
+#[cfg(feature = "servo")]
+pub(super) fn register_missing_page(registry: &mut EffectRegistry) -> EffectId {
+    let path = std::path::PathBuf::from("/hypercolor-test/no-such-page.html");
+    let mut entry = builtin_entry(registry, "solid_color");
+    entry.metadata.id = EffectId::from(Uuid::now_v7());
+    entry.metadata.name = "Missing Page".into();
+    entry.metadata.source = hypercolor_types::effect::EffectSource::Html { path: path.clone() };
+    entry.source_path = path;
+    let effect_id = entry.metadata.id;
+    registry.register(entry);
+    effect_id
+}
+
+/// A page that cannot load fails its layer with the reason and reports the
+/// effect error once, however long it stays on. The layers beneath it keep
+/// rendering, and a hot swap to a page that works makes the layer active.
+#[cfg(feature = "servo")]
+#[test]
+fn a_page_that_cannot_load_fails_its_layer_once_and_recovers_on_a_hot_swap() {
+    // An effect alone at full opacity skips the layer compositor.
+    for (opacity, over_solid) in [(1.0, false), (0.5, false), (1.0, true)] {
+        let case = format!("opacity {opacity}, over another layer: {over_solid}");
+        let mut runtime = ZoneRuntime::new(4, 4);
+        let mut registry = builtin_registry();
+        let page_id = register_missing_page(&mut registry);
+        let red = HashMap::from([(
+            "color".into(),
+            ControlValue::linear_color([1.0, 0.0, 0.0, 1.0]),
+        )]);
+        let mut page = effect_layer(page_id, HashMap::new());
+        page.opacity = opacity;
+        let page_layer = page.id;
+        let mut zone = sample_zone(4, 4);
+        zone.layers = vec![page];
+        if over_solid {
+            let solid = effect_layer(builtin_effect_id(&registry, "solid_color"), red);
+            zone.layers.insert(0, solid);
+        }
+        let mut elapsed_ms = 0;
+        let mut render = |runtime: &mut ZoneRuntime, registry: &EffectRegistry| {
+            elapsed_ms += 16;
+            let result = render_scene_for_test(
+                runtime,
+                std::slice::from_ref(&zone),
+                1,
+                elapsed_ms,
+                &HashMap::new(),
+                registry,
+                &mut Vec::new(),
+            )
+            .unwrap_or_else(|error| panic!("{case}: a failed page failed the scene: {error:#}"));
+            // The layer's health, and the effect errors published with it.
+            let mut health = Vec::new();
+            let mut errors = Vec::new();
+            for event in runtime.drain_layer_runtime_events() {
+                match event {
+                    HypercolorEvent::LayerHealthChanged {
+                        layer_id,
+                        health: reported,
+                        ..
+                    } if layer_id == page_layer => health.push(reported),
+                    HypercolorEvent::EffectError {
+                        effect_id, error, ..
+                    } => errors.push((effect_id, error)),
+                    _ => {}
+                }
+            }
+            (result, health, errors)
+        };
+
+        // The load runs on a thread of its own, so the first frames can find
+        // it still going. That is loading, not a failure.
+        let mut settled = None;
+        for _ in 0..500 {
+            let (result, health, errors) = render(&mut runtime, &registry);
+            if matches!(health.as_slice(), [] | [LayerHealth::Loading]) {
+                assert_eq!(errors, [], "{case}: a loading page reported an error");
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            settled = Some((result, health, errors));
+            break;
+        }
+        let (result, health, errors) = settled.expect("the load should settle");
+        assert!(
+            matches!(
+                health.as_slice(),
+                [LayerHealth::Failed { reason }] if reason.contains("no-such-page.html")
+            ),
+            "{case}: the layer should fail and name the page, found {health:?}"
+        );
+        assert!(
+            matches!(
+                errors.as_slice(),
+                [(effect_id, error)]
+                    if *effect_id == page_id.to_string() && error.contains("no-such-page.html")
+            ),
+            "{case}: the effect error should publish once, found {errors:?}"
+        );
+        if over_solid {
+            assert_eq!(
+                canvas_from_scene_frame(&result.scene_frame).get_pixel(0, 0),
+                Rgba::new(255, 0, 0, 255),
+                "{case}: the failed page should not cover the layer beneath it"
+            );
+        }
+
+        for _ in 0..5 {
+            let (_, health, errors) = render(&mut runtime, &registry);
+            assert_eq!(health, [], "{case}: the failure reported again");
+            assert_eq!(errors, [], "{case}: the effect error published again");
+        }
+
+        let mut working = builtin_entry(&registry, "solid_color");
+        working.metadata.id = page_id;
+        registry.register(working);
+        let (_, health, errors) = render(&mut runtime, &registry);
+        assert_eq!(health, [LayerHealth::Active], "{case}: after the hot swap");
+        assert_eq!(errors, [], "{case}: after the hot swap");
+    }
+}
+
 #[test]
 fn unavailable_effect_on_direct_display_stays_transparent_between_cadence_ticks() {
     let mut runtime = ZoneRuntime::new(4, 4);

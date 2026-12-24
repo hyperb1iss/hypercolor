@@ -223,9 +223,11 @@ impl ServoRenderer {
                     record_servo_renderer_load(task.started_at.elapsed(), false);
                 }
                 self.load_task = None;
-                let message = error.to_string();
+                // The outermost context only names the page. What stopped it,
+                // such as a cache folder that cannot be written, is below.
+                let message = format!("{error:#}");
                 if self.load_failed.as_deref() != Some(message.as_str()) {
-                    warn!(%error, "ServoRenderer load failed; its layer draws nothing");
+                    warn!(error = %message, "ServoRenderer load failed; its layer draws nothing");
                 }
                 self.load_failed = Some(message);
             }
