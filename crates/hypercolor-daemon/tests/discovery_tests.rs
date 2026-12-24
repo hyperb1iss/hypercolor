@@ -64,7 +64,7 @@ use hypercolor_types::portable::{
     PortableIdentityClaim, ReviewedSerial, SerialNormalization, SerialNormalizerRegistry,
 };
 use hypercolor_types::scene::{DisplayFaceTarget, Scene, SceneId, Zone, ZoneId, ZoneRole};
-use hypercolor_types::session::SessionEvent;
+use hypercolor_types::session::{OffOutputBehavior, SessionConfig, SessionEvent, SleepBehavior};
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
     StripDirection,
@@ -1209,6 +1209,7 @@ async fn session_resume_targets_are_available_host_recovery_targets() {
 /// Stands in for a controller whose setup commands run on every connect.
 struct UsbSetupBackend {
     connects: Arc<std::sync::atomic::AtomicUsize>,
+    disconnects: Arc<std::sync::atomic::AtomicUsize>,
     setup_started: Arc<tokio::sync::Notify>,
     setup_time: Duration,
 }
@@ -1235,6 +1236,7 @@ impl DeviceBackend for UsbSetupBackend {
     }
 
     async fn disconnect(&self, _id: &DeviceId) -> Result<(), DeviceError> {
+        self.disconnects.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -1308,6 +1310,7 @@ async fn waking_the_host_sets_up_devices_that_stayed_on_the_bus() {
         let mut manager = runtime.backend_manager.lock().await;
         manager.register_backend(Arc::new(UsbSetupBackend {
             connects: Arc::clone(&usb_connects),
+            disconnects: Arc::default(),
             setup_started: Arc::default(),
             setup_time: Duration::ZERO,
         }));
@@ -1369,94 +1372,213 @@ static STATIC_USB_BUS_DRIVER: DriverDescriptor = DriverDescriptor::new(
     false,
 );
 
-#[tokio::test]
-async fn an_unlock_during_device_setup_after_a_wake_does_not_strand_the_device() {
-    let mut device = driver_scoped_usb_device("asus", "Aura Motherboard", "usb:wake-setup", None);
-    device.connect_behavior = DiscoveryConnectBehavior::AutoConnect;
-    // With its lights unknown until it connects, no layout has to place it.
-    device.info.segments.clear();
-    let device_id = device.info.id;
-    let device_registry = DeviceRegistry::new();
-    let lifecycle_manager = Arc::new(Mutex::new(DeviceLifecycleManager::new()));
-    device_registry
-        .add_with_fingerprint_and_metadata(
-            device.info.clone(),
-            device.fingerprint.clone(),
-            HashMap::new(),
-        )
-        .await;
-    device_registry
-        .set_state(&device_id, DeviceState::Connected)
-        .await;
-    {
-        let mut lifecycle = lifecycle_manager.lock().await;
-        let _ = lifecycle.on_discovered(device_id, &device.info, Some(&device.fingerprint));
-        lifecycle
-            .on_connected(device_id)
-            .expect("lifecycle should accept connected transition");
+/// One connected USB controller that a scan finds again, and a session that
+/// sleeps and wakes around it.
+struct WakeRig {
+    temp_dir: tempfile::TempDir,
+    runtime: TestDiscoveryRuntime,
+    output_power: OutputPower,
+    device_id: DeviceId,
+    connects: Arc<std::sync::atomic::AtomicUsize>,
+    disconnects: Arc<std::sync::atomic::AtomicUsize>,
+    setup_started: Arc<tokio::sync::Notify>,
+}
+
+impl WakeRig {
+    async fn new() -> Self {
+        let mut device =
+            driver_scoped_usb_device("asus", "Aura Motherboard", "usb:wake-setup", None);
+        device.connect_behavior = DiscoveryConnectBehavior::AutoConnect;
+        // With its lights unknown until it connects, no layout has to place it.
+        device.info.segments.clear();
+        let device_id = device.info.id;
+        let device_registry = DeviceRegistry::new();
+        let lifecycle_manager = Arc::new(Mutex::new(DeviceLifecycleManager::new()));
+        device_registry
+            .add_with_fingerprint_and_metadata(
+                device.info.clone(),
+                device.fingerprint.clone(),
+                HashMap::new(),
+            )
+            .await;
+        device_registry
+            .set_state(&device_id, DeviceState::Connected)
+            .await;
+        {
+            let mut lifecycle = lifecycle_manager.lock().await;
+            let _ = lifecycle.on_discovered(device_id, &device.info, Some(&device.fingerprint));
+            lifecycle
+                .on_connected(device_id)
+                .expect("lifecycle should accept connected transition");
+        }
+
+        let temp_dir = tempfile::tempdir().expect("tempdir should be created");
+        let mut drivers = DriverModuleRegistry::new();
+        drivers
+            .register(StaticUsbDiscoveryDriver {
+                descriptor: &STATIC_USB_BUS_DRIVER,
+                device,
+            })
+            .expect("USB bus driver should register");
+        let runtime = make_runtime_with_registry(
+            device_registry,
+            lifecycle_manager,
+            temp_dir.path().join("layouts.json"),
+            temp_dir.path().join("runtime-state.json"),
+            Some(drivers),
+            None,
+        );
+        runtime.runtime.in_progress.store(false, Ordering::SeqCst);
+        let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let disconnects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let setup_started = Arc::new(tokio::sync::Notify::new());
+        runtime
+            .backend_manager
+            .lock()
+            .await
+            .register_backend(Arc::new(UsbSetupBackend {
+                connects: Arc::clone(&connects),
+                disconnects: Arc::clone(&disconnects),
+                setup_started: Arc::clone(&setup_started),
+                setup_time: Duration::from_millis(200),
+            }));
+        let output_power = OutputPower::new(DeviceSettingsStore::new(
+            temp_dir.path().join("device-settings.json"),
+        ));
+        Self {
+            temp_dir,
+            runtime,
+            output_power,
+            device_id,
+            connects,
+            disconnects,
+            setup_started,
+        }
     }
 
-    let temp_dir = tempfile::tempdir().expect("tempdir should be created");
-    let mut drivers = DriverModuleRegistry::new();
-    drivers
-        .register(StaticUsbDiscoveryDriver {
-            descriptor: &STATIC_USB_BUS_DRIVER,
-            device,
-        })
-        .expect("USB bus driver should register");
-    let runtime = make_runtime_with_registry(
-        device_registry,
-        Arc::clone(&lifecycle_manager),
-        temp_dir.path().join("layouts.json"),
-        temp_dir.path().join("runtime-state.json"),
-        Some(drivers),
-        None,
-    );
-    runtime.runtime.in_progress.store(false, Ordering::SeqCst);
-    let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let setup_started = Arc::new(tokio::sync::Notify::new());
-    runtime
-        .backend_manager
-        .lock()
-        .await
-        .register_backend(Arc::new(UsbSetupBackend {
-            connects: Arc::clone(&connects),
-            setup_started: Arc::clone(&setup_started),
-            setup_time: Duration::from_millis(200),
-        }));
+    /// Put the session to sleep with its devices released, as far as output
+    /// power records it. No device is disconnected yet.
+    async fn sleep_released(&self) {
+        let generation = self.output_power.begin_session_transition();
+        assert!(
+            self.output_power
+                .pause_for_session(
+                    &self.runtime.event_bus,
+                    generation,
+                    OffOutputBehavior::Release,
+                    [0, 0, 0],
+                )
+                .await
+        );
+    }
 
-    let controller = SessionController::start(
-        Arc::new(
-            ConfigManager::new(temp_dir.path().join("config.toml"))
-                .expect("config manager should be created"),
-        ),
-        Arc::clone(&runtime.event_bus),
-        OutputPower::new(DeviceSettingsStore::new(
-            temp_dir.path().join("device-settings.json"),
-        )),
-        runtime.runtime.clone(),
-        Arc::clone(&runtime.driver_host),
-        Arc::clone(&runtime.driver_registry),
-        vec![Box::new(ScriptedSessionMonitor {
+    fn start(&self, session: SessionConfig, monitor: ScriptedSessionMonitor) -> SessionController {
+        let config = ConfigManager::new(self.temp_dir.path().join("config.toml"))
+            .expect("config manager should be created");
+        config.modify(|config| config.session = session);
+        SessionController::start(
+            Arc::new(config),
+            Arc::clone(&self.runtime.event_bus),
+            self.output_power.clone(),
+            self.runtime.runtime.clone(),
+            Arc::clone(&self.runtime.driver_host),
+            Arc::clone(&self.runtime.driver_registry),
+            vec![Box::new(monitor)],
+        )
+    }
+
+    async fn wait_until(&self, connected: bool, count: &std::sync::atomic::AtomicUsize) -> bool {
+        timeout(Duration::from_secs(10), async {
+            while count.load(Ordering::SeqCst) == 0
+                || (self
+                    .runtime
+                    .runtime
+                    .lifecycle_manager
+                    .lock()
+                    .await
+                    .state(self.device_id)
+                    == Some(DeviceState::Connected))
+                    != connected
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+}
+
+#[tokio::test]
+async fn an_unlock_during_device_setup_after_a_wake_does_not_strand_the_device() {
+    let rig = WakeRig::new().await;
+    let controller = rig.start(
+        SessionConfig::default(),
+        ScriptedSessionMonitor {
             events: vec![
                 SessionEvent::ScreenLocked,
                 SessionEvent::Suspending,
                 SessionEvent::Resumed,
             ],
-            before_last: Some(setup_started),
+            before_last: Some(Arc::clone(&rig.setup_started)),
             last: SessionEvent::ScreenUnlocked,
-        })],
+        },
     );
 
-    timeout(Duration::from_secs(10), async {
-        while connects.load(Ordering::SeqCst) == 0
-            || lifecycle_manager.lock().await.state(device_id) != Some(DeviceState::Connected)
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("setup that an unlock interrupts should still finish");
+    assert!(
+        rig.wait_until(true, &rig.connects).await,
+        "setup that an unlock interrupts should still finish"
+    );
+    controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_wake_sets_up_a_device_that_sleep_never_released() {
+    let rig = WakeRig::new().await;
+    rig.sleep_released().await;
+    let controller = rig.start(
+        SessionConfig {
+            on_suspend: SleepBehavior::Ignore,
+            ..SessionConfig::default()
+        },
+        ScriptedSessionMonitor {
+            events: vec![SessionEvent::Suspending],
+            before_last: None,
+            last: SessionEvent::Resumed,
+        },
+    );
+
+    assert!(
+        rig.wait_until(true, &rig.connects).await,
+        "a device still connected when the host slept should be set up again"
+    );
+    controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_lock_during_device_setup_releases_the_device_for_good() {
+    let rig = WakeRig::new().await;
+    rig.sleep_released().await;
+    hypercolor_daemon::discovery::release_renderable_devices(&rig.runtime.runtime).await;
+    rig.disconnects.store(0, Ordering::SeqCst);
+    let controller = rig.start(
+        SessionConfig {
+            off_output_behavior: OffOutputBehavior::Release,
+            on_screen_lock: SleepBehavior::Off,
+            on_suspend: SleepBehavior::Ignore,
+            screen_lock_fade_ms: 0,
+            ..SessionConfig::default()
+        },
+        ScriptedSessionMonitor {
+            events: vec![SessionEvent::Suspending, SessionEvent::Resumed],
+            before_last: Some(Arc::clone(&rig.setup_started)),
+            last: SessionEvent::ScreenLocked,
+        },
+    );
+
+    assert!(
+        rig.wait_until(false, &rig.disconnects).await,
+        "the lock should release a device whose setup it interrupted"
+    );
     controller.shutdown().await;
 }
 
