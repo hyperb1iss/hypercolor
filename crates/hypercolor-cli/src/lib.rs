@@ -492,5 +492,7 @@ fn init_tracing(verbosity: u8) {
         .with_writer(std::io::stderr)
         .with_env_filter(filter)
         .with_target(false)
+        // A closed stderr would be reported to stderr, which panics.
+        .log_internal_errors(false)
         .init();
 }
