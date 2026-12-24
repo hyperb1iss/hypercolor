@@ -43,7 +43,7 @@ device route is `/api/v1/devices/{id}`, not `:id`.
   `page` block on the routes that genuinely page. See
   [list responses](@/api/rest-envelope-and-errors.md#list-responses).
 - **Request bodies.** Send `Content-Type: application/json` with every JSON body.
-  Where a body is optional, a request without that header counts as having none.
+  A body without that header is refused, even where the body is optional.
   See [always send the content type](@/api/rest-envelope-and-errors.md#always-send-the-content-type).
 - **Authentication.** Loopback clients need no key for ordinary control. Screen
   capture, the audio source, host input, macOS media access, and a full config
@@ -1502,8 +1502,8 @@ applied transition, and the output-wake outcome. A post-commit wake failure is
 reported inside a `200` response. Repair output through `PATCH /output` instead
 of retrying apply, because every apply creates another layer id.
 
-Send `Content-Type: application/json` with the body. Without it the daemon reads
-no body, so the effect goes to the primary zone with its default controls.
+Send `Content-Type: application/json` with the body, or the request is refused with
+`415`. With no body, the effect goes to the primary zone with its default controls.
 
 **Parameters**
 
@@ -2854,10 +2854,9 @@ to take every saved scene off at once, or off the zones in `zones`.
 }
 ```
 
-Send `Content-Type: application/json` with the body. Without it the daemon reads
-no body and ignores `zones`, which puts the scene on in every zone it covers. The
-same happens when `zones` is misspelled, because this route ignores fields it
-does not know.
+Send `Content-Type: application/json` with the body, or the request is refused with
+`415`. Check the spelling of `zones`: this route ignores fields it does not know, so
+a misspelled one puts the scene on in every zone it covers.
 
 Send `{}` to use the scene's authored transition for all of its zones. The
 response reports the post-commit layout and brightness outcomes separately,
@@ -3003,8 +3002,8 @@ Unknown fields are rejected.
 
 {% <api_endpoint method="POST" path="/api/v1/scene/clear" id="clear_scene" summary="Clear live scene layers"> %}
 Clears every lighting layer stack, or pass `{ "zone": "<zone_uuid>" }` with
-`Content-Type: application/json` to clear one zone. Without that header the daemon
-reads no body and clears them all.
+`Content-Type: application/json` to clear one zone. A body without that header is
+refused with `415` and clears nothing.
 
 A screen's view remains owned by the display API, and a targeted clear of one is
 rejected. This is the canonical stop gesture. It

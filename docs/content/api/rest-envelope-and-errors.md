@@ -182,7 +182,7 @@ decoder reports one (`zones[0].brightness`, `limit`).
 | Body is not valid JSON, or a path segment will not parse | `malformed_request` | `400 Bad Request` |
 | JSON body misses a required field, has a wrong type, or has an unknown field on a route that [refuses them](#unknown-fields) | `validation_error` | `422 Unprocessable Entity` |
 | Query parameter has an unknown value or the wrong type | `validation_error` | `422 Unprocessable Entity` |
-| Body sent with a `Content-Type` other than `application/json`, or with none where the body is required | `unsupported_media_type` | `415 Unsupported Media Type` |
+| Body sent with a `Content-Type` other than `application/json`, or with none | `unsupported_media_type` | `415 Unsupported Media Type` |
 | Body larger than the route accepts (2 MiB unless the route documents its own limit; `details.limit_bytes` is omitted here) | `payload_too_large` | `413 Payload Too Large` |
 
 For example, a scene replacement carrying a field the contract does not define
@@ -201,14 +201,14 @@ returns:
 
 ### Always send the content type
 
-Send `Content-Type: application/json` with every JSON body. On a route whose body is
-optional, a request without the header counts as having no body, and the route does
-what it does by default. `POST /scene/clear` meant for one zone then clears every
-zone, `POST /scenes/{id}/activate` puts the scene on everywhere it covers, and an
-effect or preset apply goes to the primary zone with the default controls.
+Send `Content-Type: application/json` with every JSON body. A body with another type,
+or with none, is a `415` on every route, including the ones where the body is optional.
 
-`curl -d` and `fetch` send another type unless you set the header, which is a `415`.
-Python's `requests` sends none for `data=` with a string; pass `json=` instead.
+`curl -d` and `fetch` send another type unless you set the header. Python's `requests`
+sends none for `data=` with a string; pass `json=` instead.
+
+Hypercolor 0.12.0 and earlier read a body with no type as no body on routes where it is
+optional, so a `POST /scene/clear` meant for one zone cleared every zone.
 
 ### Unknown fields
 

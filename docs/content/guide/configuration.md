@@ -482,6 +482,8 @@ hypercolor config profile default studio # Use it from now on
 hypercolor config profile list
 ```
 
+A saved key is only sent to the address in its profile. If you name another host or port on the command line, pass `--api-key` too.
+
 ---
 
 ## REST config API

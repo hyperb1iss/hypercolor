@@ -1463,6 +1463,25 @@ async fn clear_empties_one_zone_or_the_whole_tree() {
 }
 
 #[tokio::test]
+async fn a_clear_whose_body_names_no_content_type_clears_nothing() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    seed_tree(&state).await;
+    let before = read_document(&app).await;
+
+    let mut request = json_request(
+        "POST",
+        "/api/v1/scene/clear".into(),
+        json!({ "zone": primary_zone(&before)["id"] }),
+    );
+    request.headers_mut().remove(http::header::CONTENT_TYPE);
+    let refused = send(&app, request).await;
+
+    assert_eq!(refused.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(read_document(&app).await["zones"], before["zones"]);
+}
+
+#[tokio::test]
 async fn whole_tree_clear_publishes_the_destructive_stop_lifecycle() {
     let (state, _tmp) = isolated_state();
     let app = api::build_router(Arc::clone(&state), None);
