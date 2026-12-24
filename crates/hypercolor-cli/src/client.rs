@@ -64,6 +64,9 @@ impl DaemonClient {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
+            // The daemon speaks plain HTTP. Loading the system's CA
+            // certificates would fail on a machine that has none.
+            .tls_certs_only([])
             .build()
             .expect("CLI HTTP client should build");
         Self {

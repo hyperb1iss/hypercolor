@@ -1998,3 +1998,36 @@ fn media_source_lifecycle_against_native_provider() {
     source.stop();
     assert!(!source.is_running());
 }
+
+#[tokio::test]
+async fn a_machine_without_ca_certificates_keeps_artwork_that_needs_no_web() {
+    const CHILD_ENV: &str = "HYPERCOLOR_MEDIA_NO_CA_CHILD";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test path"))
+            .args([
+                "--exact",
+                "a_machine_without_ca_certificates_keeps_artwork_that_needs_no_web",
+            ])
+            .env(CHILD_ENV, "1")
+            .env("SSL_CERT_FILE", "/nonexistent")
+            .env("SSL_CERT_DIR", "/nonexistent")
+            .output()
+            .expect("test child starts");
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+
+    let fetcher = ArtworkFetcher::default();
+
+    let embedded = ArtworkSource::Bytes {
+        identity: "embedded".to_owned(),
+        data: one_pixel_png().into(),
+    };
+    assert!(fetcher.fetch_data_url(&embedded).await.is_ok());
+    assert!(matches!(
+        fetcher
+            .fetch_data_url(&ArtworkSource::Url("http://127.0.0.1:9/art.png".into()))
+            .await,
+        Err(ArtworkError::Io(_))
+    ));
+}
