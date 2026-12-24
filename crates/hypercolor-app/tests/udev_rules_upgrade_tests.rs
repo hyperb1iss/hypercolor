@@ -14,6 +14,8 @@ const INSTALL_SH: &str = include_str!("../../../scripts/install.sh");
 const INSTALL_RELEASE_SH: &str = include_str!("../../../scripts/install-release.sh");
 const UNINSTALL_SH: &str = include_str!("../../../scripts/uninstall.sh");
 const JUSTFILE: &str = include_str!("../../../justfile");
+const PACKAGE_DEB_SH: &str = include_str!("../../../scripts/package-deb.sh");
+const AUR_INSTALL: &str = include_str!("../../../packaging/aur/hypercolor.install");
 
 const RULES: &str = "70-hypercolor.rules";
 const INPUT_RULES: &str = "70-hypercolor-input.rules";
@@ -164,6 +166,78 @@ fn udev_install_recipe_replaces_the_old_rules_file_last() {
         .find("sudo udevadm control --reload-rules")
         .expect("recipe reloads udev");
     assert!(copy < remove && remove < reload);
+}
+
+/// Rules apply to a node when it appears, so an upgrade has to replay the
+/// event for every subsystem they cover or a serial or `SMBus` light keeps its
+/// old permissions until it is replugged.
+#[test]
+fn every_installer_applies_new_rules_to_devices_already_present() {
+    for (name, script) in [
+        ("install.sh", INSTALL_SH),
+        ("package-deb.sh", PACKAGE_DEB_SH),
+        ("hypercolor.install", AUR_INSTALL),
+    ] {
+        for subsystem in ["hidraw", "usb", "tty", "i2c-dev"] {
+            assert!(
+                script.contains(&format!(
+                    "udevadm trigger --action=add --subsystem-match={subsystem}"
+                )),
+                "{name} does not reapply the {subsystem} rules"
+            );
+        }
+    }
+}
+
+#[test]
+fn source_uninstall_keeps_what_the_user_made() {
+    let user_files = [
+        ".local/share/hypercolor/scenes.json",
+        ".local/share/hypercolor/layouts.json",
+        ".local/share/hypercolor/credentials/store.json",
+        ".local/share/hypercolor/effects/user/mine.html",
+        ".config/hypercolor/hypercolor.toml",
+    ];
+    let installed = [
+        ".local/bin/hypercolor-daemon",
+        ".local/share/hypercolor/ui/index.html",
+        ".local/share/hypercolor/effects/bundled/aurora.html",
+    ];
+    for (args, keeps_user_files) in [
+        (&[][..], true),
+        (&["--system"], true),
+        (&["--purge"], false),
+    ] {
+        let host = Host::new(&[]);
+        for file in user_files.iter().chain(&installed) {
+            let path = host.path("home").join(file);
+            fs::create_dir_all(path.parent().expect("file parent")).expect("create parent");
+            fs::write(&path, file).expect("write file");
+        }
+        assert_success(&host.run(UNINSTALL_SH, args));
+        for file in installed {
+            assert!(
+                !host.path("home").join(file).exists(),
+                "{args:?} left {file}"
+            );
+        }
+        for file in user_files {
+            assert_eq!(
+                host.path("home").join(file).exists(),
+                keeps_user_files,
+                "{args:?} and {file}"
+            );
+        }
+    }
+
+    let host = Host::new(&[]);
+    let ui = host.path("home/.local/share/hypercolor/ui");
+    fs::create_dir_all(&ui).expect("create installed UI");
+    assert_success(&host.run(UNINSTALL_SH, &[]));
+    assert!(
+        !host.path("home/.local/share/hypercolor").exists(),
+        "an install with no user files leaves nothing behind"
+    );
 }
 
 #[test]
