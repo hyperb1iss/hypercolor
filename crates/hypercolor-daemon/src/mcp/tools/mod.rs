@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use hypercolor_types::controls::RejectedControlChange;
 use jsonschema::error::ValidationErrorKind;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -694,6 +695,29 @@ impl ToolError {
     }
 }
 
+/// What a caller has to change, for the details that list it. Agents read
+/// the message, where the REST API has a field for these.
+fn validation_reasons(details: &crate::domain::DomainErrorDetails) -> Option<String> {
+    use crate::domain::DomainErrorDetails::{Errors, RejectedControls, Segments};
+
+    let reasons = match details {
+        RejectedControls { rejected } => describe_rejections(rejected),
+        Errors { errors } => errors.join(", "),
+        Segments { segments } => segments.join(", "),
+        _ => return None,
+    };
+    (!reasons.is_empty()).then_some(reasons)
+}
+
+/// Each refused control with its reason.
+fn describe_rejections(rejected: &[RejectedControlChange]) -> String {
+    rejected
+        .iter()
+        .map(|change| format!("{} ({})", change.field_id, change.error))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl From<DomainError> for ToolError {
     fn from(error: DomainError) -> Self {
         match error {
@@ -701,9 +725,16 @@ impl From<DomainError> for ToolError {
                 param: kind.to_string(),
                 reason: format!("not found: {id}"),
             },
-            DomainError::Validation { message, field, .. } => Self::InvalidParam {
+            DomainError::Validation {
+                message,
+                field,
+                details,
+            } => Self::InvalidParam {
                 param: field.unwrap_or_else(|| "request".to_owned()),
-                reason: message,
+                reason: match details.as_ref().and_then(validation_reasons) {
+                    Some(reasons) => format!("{message}: {reasons}"),
+                    None => message,
+                },
             },
             DomainError::Malformed { message } => Self::InvalidParam {
                 param: "request".to_owned(),
@@ -808,7 +839,27 @@ pub(crate) fn render_capacity_fps(stats: &hypercolor_core::engine::RenderLoopSta
 #[cfg(test)]
 mod tests {
     use super::ToolError;
-    use crate::domain::{DomainError, ResourceKind};
+    use crate::domain::{DomainError, DomainErrorDetails, ResourceKind};
+
+    #[test]
+    fn a_refusal_lists_what_has_to_change() {
+        let refusal = |details| -> String {
+            ToolError::from(DomainError::validation_details("refused", details)).to_string()
+        };
+        let errors = refusal(DomainErrorDetails::Errors {
+            errors: vec!["opacity is above 1".to_owned(), "no source".to_owned()],
+        });
+        assert!(
+            errors.ends_with("refused: opacity is above 1, no source"),
+            "{errors}"
+        );
+        let segments = refusal(DomainErrorDetails::Segments {
+            segments: vec!["ARGB 1".to_owned(), "ARGB 2".to_owned()],
+        });
+        assert!(segments.ends_with("refused: ARGB 1, ARGB 2"), "{segments}");
+        let nothing = refusal(DomainErrorDetails::Errors { errors: Vec::new() });
+        assert!(nothing.ends_with("refused"), "{nothing}");
+    }
 
     #[test]
     fn domain_error_projection_keeps_mcp_codes_sane() {
