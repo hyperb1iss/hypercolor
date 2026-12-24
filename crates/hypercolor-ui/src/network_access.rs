@@ -38,9 +38,19 @@ pub fn describe_exposure(private_inputs: &[PrivateInput]) -> Option<String> {
     (!things.is_empty()).then(|| format!("It could also send them {}.", listed(things)))
 }
 
+/// Where this session can answer an effect's question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerFrom {
+    Here,
+    /// The page has no credential to present.
+    App,
+    /// A Remote session: only the installation itself opens the network.
+    Installation,
+}
+
 /// The question, or the state of an answer already given.
 #[must_use]
-pub fn network_access_message(access: &EffectNetworkAccess, locked: bool) -> String {
+pub fn network_access_message(access: &EffectNetworkAccess, answer: AnswerFrom) -> String {
     let sites = describe_sites(&access.sites);
     if access.allowed {
         return format!("This effect can use {sites}.");
@@ -50,9 +60,11 @@ pub fn network_access_message(access: &EffectNetworkAccess, locked: bool) -> Str
         message.push(' ');
         message.push_str(&exposure);
     }
-    if locked {
-        message.push_str(" Allow it from the Hypercolor app.");
-    }
+    message.push_str(match answer {
+        AnswerFrom::Here => "",
+        AnswerFrom::App => " Allow it from the Hypercolor app.",
+        AnswerFrom::Installation => " Allow it on the installation itself.",
+    });
     message
 }
 

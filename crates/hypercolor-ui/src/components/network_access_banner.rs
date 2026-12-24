@@ -13,7 +13,7 @@ use crate::api;
 use crate::app::{EffectsContext, WsContext};
 use crate::async_helpers::{spawn_mutation, with_rollback};
 use crate::icons::{LuGlobe, LuX};
-use crate::network_access::network_access_message;
+use crate::network_access::{AnswerFrom, network_access_message};
 
 #[component]
 pub fn NetworkAccessBanner(#[prop(into)] effect_id: Signal<Option<String>>) -> impl IntoView {
@@ -30,9 +30,15 @@ pub fn NetworkAccessBanner(#[prop(into)] effect_id: Signal<Option<String>>) -> i
                 .map(|access| (id, access))
         })
     });
-    let locked = Signal::derive(move || {
+    let answer_from = Signal::derive(move || {
         ws.connection_generation.track();
-        !api::client::may_hold_protected_control()
+        if crate::remote_bridge::is_available() {
+            AnswerFrom::Installation
+        } else if api::client::may_hold_protected_control() {
+            AnswerFrom::Here
+        } else {
+            AnswerFrom::App
+        }
     });
 
     // Waving off one question leaves the next one, and the same effect
@@ -81,7 +87,7 @@ pub fn NetworkAccessBanner(#[prop(into)] effect_id: Signal<Option<String>>) -> i
     view! {
         {move || shown.get().map(|(_, access)| {
             let allowed = access.allowed;
-            let message = network_access_message(&access, locked.get());
+            let message = network_access_message(&access, answer_from.get());
             view! {
                 <div
                     class="glass-subtle rounded-xl border border-edge-subtle px-4 py-3 mb-3"
@@ -94,7 +100,7 @@ pub fn NetworkAccessBanner(#[prop(into)] effect_id: Signal<Option<String>>) -> i
                         <div class="min-w-0 flex-1 break-words text-sm leading-5 text-fg-secondary">
                             {message}
                         </div>
-                        <Show when=move || !locked.get()>
+                        <Show when=move || answer_from.get() == AnswerFrom::Here>
                             <button
                                 type="button"
                                 class=if allowed {
