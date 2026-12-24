@@ -1179,3 +1179,18 @@ async fn get_devices_stops_when_the_daemon_reports_a_complete_listing() {
     assert!(devices.is_empty());
     assert_eq!(*calls.lock().await, 1);
 }
+
+#[tokio::test]
+async fn output_paused_reads_the_power_of_the_whole_rig() {
+    for (power, paused) in [("running", false), ("paused", true)] {
+        let addr = spawn_server(Router::new().route(
+            "/api/v1/output",
+            get(move || async move {
+                canonical_json(json!({ "data": { "power": power, "brightness": 0.5 } }))
+            }),
+        ))
+        .await;
+        let answer = client_for(addr).output_paused().await;
+        assert_eq!(answer.expect("output state"), paused, "{power}");
+    }
+}
