@@ -175,6 +175,8 @@ jobs:
               - '.gitattributes'
               # Embedded with include_str! and asserted on by the HAL tests.
               - 'data/drivers/**'
+              # Embedded with include_str! by the daemon's MCP server.
+              - 'skills/**'
               # Embedded with include_str! by hypercolor-color's vector tests.
               # Without this the Rust half of the cross-language color fence
               # skips a pull request that only edits the shared table.

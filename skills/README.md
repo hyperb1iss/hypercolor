@@ -11,6 +11,15 @@ also links to these.
 | [`effect-livecoding`](effect-livecoding/SKILL.md) | Writing and fixing HTML effects on the live rig: install, read script errors, look at the rendered picture, tune, repeat. |
 | [`rig-setup`](rig-setup/SKILL.md) | Turning a PC build into a layout and a scene: the case, what is plugged in where, and a dial-in on the lit hardware. |
 
+## Over MCP
+
+Hypercolor serves these skills itself. An agent that is connected over MCP and supports MCP skills
+loads the ones that match the running version, with nothing to install. `resources/list` also
+names each `SKILL.md`, for clients that only read resources.
+
+The files are compiled into the daemon from the table in
+`crates/hypercolor-daemon/src/mcp/skills.rs`. A test fails when a file here is missing from it.
+
 ## Install
 
 The [skills CLI](https://github.com/vercel-labs/skills) puts them where your agent looks. Name

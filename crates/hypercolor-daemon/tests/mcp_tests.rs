@@ -977,7 +977,19 @@ async fn mcp_http_resources_and_prompts_roundtrip() {
     let resources = resources_payload["result"]["resources"]
         .as_array()
         .expect("resource list array");
-    assert_eq!(resources.len(), 6);
+    assert_eq!(
+        resources
+            .iter()
+            .filter_map(|resource| resource["uri"].as_str())
+            .filter(|uri| uri.starts_with("skill://"))
+            .collect::<Vec<_>>(),
+        [
+            "skill://effect-livecoding/SKILL.md",
+            "skill://hypercolor-control/SKILL.md",
+            "skill://rig-setup/SKILL.md",
+        ]
+    );
+    assert_eq!(resources.len(), 9);
     assert!(
         resources
             .iter()
@@ -1054,6 +1066,117 @@ async fn mcp_http_resources_and_prompts_roundtrip() {
         prompt_result["description"],
         "Configure Hypercolor RGB lighting to match a mood"
     );
+}
+
+/// Everything the daemon should compile in: each skill's own files, without
+/// its unit tests or what running them leaves behind.
+fn skill_files_on_disk(directory: &std::path::Path, root: &std::path::Path) -> Vec<String> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(directory).expect("read skill directory") {
+        let entry_path = entry.expect("read skill entry").path();
+        let name = entry_path.file_name().expect("entry name");
+        if entry_path.is_dir() {
+            if name != "tests" && name != "__pycache__" {
+                files.extend(skill_files_on_disk(&entry_path, root));
+            }
+        } else if directory != root {
+            files.push(
+                entry_path
+                    .strip_prefix(root)
+                    .expect("entry below the skills directory")
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            );
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn every_skill_file_is_compiled_in() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let mut compiled = mcp::skills::SKILL_FILES
+        .iter()
+        .map(|file| file.path.to_owned())
+        .collect::<Vec<_>>();
+    compiled.sort();
+    assert_eq!(compiled, skill_files_on_disk(&root, &root));
+}
+
+#[tokio::test]
+async fn mcp_http_serves_the_skills_and_their_files() {
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let router = mcp::build_router(Arc::clone(&state), &stateless_mcp_config()).with_state(state);
+    let (client, base_url) = spawn_router(router).await;
+    let mcp_url = format!("{base_url}/mcp");
+    let call = async |method: &str, params: Value| {
+        let response = post_json(
+            &client,
+            &mcp_url,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }),
+            None,
+        )
+        .await;
+        parse_jsonrpc_response(response).await.1
+    };
+
+    let init: Value = serde_json::from_str(INIT_BODY).expect("parse initialize body");
+    let server = call("initialize", init["params"].clone()).await;
+    assert!(
+        server["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]
+            .is_object()
+    );
+    // Claude Code cuts longer instructions off.
+    let instructions = server["result"]["instructions"]
+        .as_str()
+        .expect("server instructions");
+    assert!(instructions.len() < 4096, "{}", instructions.len());
+
+    let listed = call("skills/list", json!({})).await;
+    let skills = listed["result"]["skills"].as_array().expect("skill list");
+    assert_eq!(
+        skills
+            .iter()
+            .map(|skill| skill["frontmatter"]["name"].as_str().expect("skill name"))
+            .collect::<Vec<_>>(),
+        ["effect-livecoding", "hypercolor-control", "rig-setup"]
+    );
+
+    for skill in skills {
+        let uri = skill["uri"].as_str().expect("skill uri");
+        // A folded YAML description reads as one line.
+        let description = skill["frontmatter"]["description"]
+            .as_str()
+            .expect("skill description");
+        assert!(!description.contains('\n') && description.len() > 100);
+
+        let fetched = call("skills/get", json!({ "uri": uri })).await;
+        assert_eq!(&fetched["result"]["skill"], skill);
+
+        let files = skill["resources"].as_array().expect("skill files");
+        assert!(files.iter().any(|file| file["uri"] == uri));
+        for file in files {
+            let read = call("resources/read", json!({ "uri": file["uri"] })).await;
+            let content = &read["result"]["contents"][0];
+            assert_eq!(content["uri"], file["uri"]);
+            let text = content["text"].as_str().expect("skill file text");
+            let received = rmcp::model::SkillResource::from_bytes(
+                file["uri"].as_str().expect("file uri"),
+                text.as_bytes(),
+            );
+            assert_eq!(
+                &serde_json::to_value(received).expect("serialize received file"),
+                file
+            );
+        }
+    }
+
+    let unknown = call("skills/get", json!({ "uri": "skill://nope/SKILL.md" })).await;
+    assert_eq!(unknown["error"]["code"], -32602);
 }
 
 #[tokio::test]

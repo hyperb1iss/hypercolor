@@ -167,7 +167,7 @@ Client settings move often. When a snippet here does not match what you see, tru
 
 > What are my lights doing right now?
 
-The assistant should answer with your own zones and effects. Now read [Agent workflows](@/agents/workflows.md) for what to ask next, and install the [skills](@/agents/skills.md): the tools say what is possible, and the skills say how to do it well.
+The assistant should answer with your own zones and effects. Now read [Agent workflows](@/agents/workflows.md) for what to ask next, and see whether your client loads Hypercolor's [skills](@/agents/skills.md#over-mcp) by itself or needs them installed: the tools say what is possible, and the skills say how to do it well.
 
 ## Agent on another computer
 

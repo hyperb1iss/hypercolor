@@ -87,6 +87,7 @@ serde_path_to_error = "0.1"
 # That feature changes f32 REST decoding before domain validation.
 jsonschema = { version = "=0.61.2", default-features = false }
 toml = "1.1"
+yaml_serde = "0.10.7"
 base64 = "0.23"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "serde", "clock"] }
 
@@ -230,7 +231,7 @@ pipewire = "0.10.1"
 axum = { version = "0.8", features = ["multipart", "ws"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["cors", "fs", "trace"] }
-rmcp = { version = "3.5.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "3.17.0", default-features = false, features = ["server", "skill-digest", "transport-streamable-http-server"] }
 utoipa = { version = "6.0.0", features = ["axum_extras", "preserve_path_order", "uuid"] }
 utoipa-axum = "0.3.0"
 utoipa-swagger-ui = { version = "10.0.2", features = ["axum", "vendored"] }

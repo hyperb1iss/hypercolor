@@ -15,6 +15,12 @@ A skill is a folder with a `SKILL.md` file that an agent reads when your request
 
 They work over [MCP](@/agents/mcp-setup.md) or the [command line](@/agents/cli-scripting.md). `rig-setup` runs scripts, so it needs an agent with a terminal, and Python 3.11 or newer.
 
+## Over MCP
+
+An agent connected to [Hypercolor's MCP server](@/agents/mcp-setup.md) gets the skills from it, if the agent supports MCP skills. There is nothing to install, and they always match your version of Hypercolor. Claude Code does from version 2.1.353.
+
+If yours does not, ask it to read the resource `skill://hypercolor-control/SKILL.md`, or install the skills as below.
+
 ## Install
 
 The [skills CLI](https://github.com/vercel-labs/skills) copies them to where your agent looks. You need Node.js. Run it in the folder you work in:
