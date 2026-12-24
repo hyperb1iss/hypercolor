@@ -47,6 +47,8 @@ updates:
       # on that). Move servo and servo-script by hand, re-vendoring or
       # dropping the patch as vendor/servo-script/HYPERCOLOR.md says.
       - dependency-name: "servo-script"
+      # vendor/servo-net replaces servo-net the same way.
+      - dependency-name: "servo-net"
       - dependency-name: "servo"
 
   - package-ecosystem: "cargo"

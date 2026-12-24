@@ -12,5 +12,6 @@
 *.woff2 binary
 
 # Preserve packaged upstream sources exactly, including their whitespace.
+vendor/servo-net/** whitespace=-blank-at-eol,-blank-at-eof
 vendor/servo-script/** whitespace=-blank-at-eol,-blank-at-eof
 vendor/tachys/** whitespace=-blank-at-eol

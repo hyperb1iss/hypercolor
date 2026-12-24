@@ -11497,8 +11497,6 @@ dependencies = [
 [[package]]
 name = "servo-net"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e4a81cdfd98a2462d0aa61223048c4a33cced3839b14f63034b988c8173456f"
 dependencies = [
  "async-compression",
  "async-recursion",

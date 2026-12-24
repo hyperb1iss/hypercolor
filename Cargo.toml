@@ -3,6 +3,7 @@ members = ["crates/*"]
 exclude = [
     "crates/hypercolor-ui",
     "vendor/libsqlite3-sys",
+    "vendor/servo-net",
     "vendor/servo-script",
     "vendor/tachys",
 ]
@@ -146,6 +147,8 @@ servo = { version = "0.9.0", default-features = false, features = ["harfrust"] }
 # resolves to a second, unused copy and leaves the daemon on the system
 # malloc. Bump it only together with servo.
 servo-allocator = "=0.9.0"
+# Named so the embedder can set the address filter its vendored copy adds.
+servo-net = { version = "=0.9.0", default-features = false }
 surfman = "0.14"
 
 # Crypto / auth
@@ -287,6 +290,10 @@ stats_alloc = "0.1.10"
 # scripts/check-vendored-patches.sh turns into a CI failure, so re-vendor or
 # drop it in the same change.
 #
+# Servo's networking crate, vendored so a page can never connect to the home
+# network. vendor/servo-net/HYPERCOLOR.md lists the patches, and the same
+# version rule applies.
+#
 # libsqlite3-sys 0.36.0, vendored to bundle SQLite 3.51.3 in place of 3.51.1.
 # servo-net pins rusqlite ^0.38, which pins this crate, so no dependency bump
 # can reach the SQLite fixes; vendor/libsqlite3-sys/HYPERCOLOR.md lists them
@@ -294,6 +301,7 @@ stats_alloc = "0.1.10"
 # CI as soon as a bump moves the crate off 0.36.0.
 [patch.crates-io]
 libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
+servo-net = { path = "vendor/servo-net" }
 servo-script = { path = "vendor/servo-script" }
 
 [profile.release]
