@@ -170,7 +170,7 @@ fn config_default_values() {
     let cfg = AudioPipelineConfig::default();
     assert_eq!(cfg.source, AudioSourceType::SystemMonitor);
     assert_eq!(cfg.fft_size, 1024);
-    assert!((cfg.smoothing - 0.15).abs() < f32::EPSILON);
+    assert!((cfg.smoothing - 0.8).abs() < f32::EPSILON);
     assert!((cfg.gain - 1.0).abs() < f32::EPSILON);
     assert!((cfg.noise_floor - (-60.0)).abs() < f32::EPSILON);
     assert!((cfg.beat_sensitivity - 1.2).abs() < f32::EPSILON);

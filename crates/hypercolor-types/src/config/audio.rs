@@ -14,6 +14,10 @@ use super::defaults;
 /// sustain triggers mostly stop while most kicks still land.
 pub const DEFAULT_BEAT_SENSITIVITY: f32 = 1.2;
 
+/// Default for [`AudioConfig::smoothing`]. The analyzer's fall rates are tuned
+/// at this value, and the setting scales them from there.
+pub const DEFAULT_AUDIO_SMOOTHING: f32 = 0.8;
+
 /// Audio capture and FFT analysis settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioConfig {

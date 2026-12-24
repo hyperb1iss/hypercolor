@@ -112,7 +112,7 @@ mod defaults {
         1024
     }
     pub fn smoothing() -> f32 {
-        0.8
+        super::DEFAULT_AUDIO_SMOOTHING
     }
     pub fn noise_gate() -> f32 {
         0.02

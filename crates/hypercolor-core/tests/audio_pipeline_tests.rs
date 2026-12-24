@@ -17,7 +17,7 @@ use hypercolor_core::input::audio::features::{
 use hypercolor_core::input::audio::fft::{FftPipeline, RingBuffer, precompute_hann, spectral_flux};
 use hypercolor_core::input::audio::realtime::{AudioFrameRing, PushStats, push_frames};
 use hypercolor_core::input::audio::{
-    AudioCaptureBackend, AudioInput, classify_audio_capture_backend,
+    AudioAnalyzer, AudioCaptureBackend, AudioInput, classify_audio_capture_backend,
 };
 use hypercolor_core::input::{InputData, InputManager, ManagedSource, ManagedSourceRole};
 use hypercolor_types::audio::{
@@ -1141,4 +1141,37 @@ fn audio_data_silence_default_values() {
     assert!(!silence_data.beat_detected);
     assert!((silence_data.bpm - 0.0).abs() < f32::EPSILON);
     assert!((silence_data.rms_level - 0.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn smoothing_sets_how_slowly_levels_fall() {
+    let loud = sine_wave(440.0, 48_000, 24_000);
+    let quiet: Vec<f32> = loud.iter().map(|sample| sample * 0.02).collect();
+    let fall = |smoothing: f32| {
+        let mut analyzer = AudioAnalyzer::new(&AudioPipelineConfig {
+            smoothing,
+            ..AudioPipelineConfig::default()
+        });
+        let mut level = 0.0;
+        for track in [&loud[..], &quiet[..4_800]] {
+            analyzer
+                .process_samples(track, |_, audio| level = audio.rms_level)
+                .expect("analyze");
+        }
+        let after_100_ms = level;
+        analyzer
+            .process_samples(&quiet.repeat(10), |_, audio| level = audio.rms_level)
+            .expect("analyze");
+        (after_100_ms, level)
+    };
+
+    let (quick, _) = fall(0.0);
+    let (default, _) = fall(0.8);
+    let (slowest, slowest_settled) = fall(1.0);
+    assert!(quick < default * 0.5, "{quick} against {default}");
+    assert!(slowest > default * 1.5, "{slowest} against {default}");
+    assert!(
+        slowest_settled < 0.05,
+        "the slowest setting still lets go: {slowest_settled}"
+    );
 }
