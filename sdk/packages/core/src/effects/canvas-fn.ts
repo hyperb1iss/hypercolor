@@ -60,6 +60,12 @@ export interface CanvasFnOptions {
     audio?: boolean
     screen?: boolean
     input?: boolean
+    /**
+     * Sites this effect fetches from, such as `api.weather.gov`, or
+     * `*.example.org` for every host under a domain. Effects have no network
+     * access until the owner allows the sites named here.
+     */
+    network?: string[]
     category?: string
     builtinId?: string
     /**
@@ -220,6 +226,7 @@ interface CanvasDef {
     audio?: boolean
     screen?: boolean
     input?: boolean
+    network?: string[]
     category?: string
     builtinId?: string
     description?: string
@@ -265,6 +272,7 @@ export function canvas(
             designBasis: opts.designBasis,
             input: opts.input,
             name,
+            network: opts.network,
             presets: opts.presets,
             resolvedControls: resolved,
             screen: opts.screen,
@@ -298,6 +306,7 @@ canvas.stateful = function stateful(
             designBasis: opts.designBasis,
             input: opts.input,
             name,
+            network: opts.network,
             presets: opts.presets,
             resolvedControls: resolved,
             screen: opts.screen,

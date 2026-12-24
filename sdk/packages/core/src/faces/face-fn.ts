@@ -53,6 +53,12 @@ export interface FaceOptions {
     media?: boolean
     /** Opt into network throughput data (`engine.net`), refreshed at 1 Hz. */
     net?: boolean
+    /**
+     * Sites this face fetches from, such as `api.weather.gov`, or
+     * `*.example.org` for every host under a domain. Effects have no network
+     * access until the owner allows the sites named here.
+     */
+    network?: string[]
     /** Opt into rig lighting state (`engine.lighting`): scene, effects,
      *  dominant colors. */
     lighting?: boolean
@@ -156,6 +162,7 @@ interface FaceDef {
     audio?: boolean
     media?: boolean
     net?: boolean
+    network?: string[]
     lighting?: boolean
     presets?: FacePresetDef[]
 }
@@ -359,6 +366,7 @@ export function face(name: string, controls: ControlMap, options: FaceOptions, s
             media: options.media ?? false,
             name,
             net: options.net ?? false,
+            network: options.network,
             presets: options.presets,
             resolvedControls: resolved,
             type: 'face',

@@ -96,6 +96,10 @@ function presetToMeta(preset: PresetDef): string {
     return `  <meta ${attrs.join(' ')} />`
 }
 
+function networkTag(sites: string[]): string {
+    return sites.length > 0 ? `\n    <meta network-access="${escapeAttr(sites.join(', '))}" />` : ''
+}
+
 function effectHtml(args: {
     author: string
     builtinId?: string
@@ -110,6 +114,7 @@ function effectHtml(args: {
     audioReactive: boolean
     inputReactive: boolean
     screenReactive: boolean
+    network: string[]
 }): string {
     const presetBlock = args.presets.length > 0 ? `\n${args.presets.join('\n')}` : ''
     const categoryTag = args.category ? `\n    <meta category="${escapeAttr(args.category)}" />` : ''
@@ -128,7 +133,7 @@ function effectHtml(args: {
     <meta publisher="${escapeAttr(args.author)}" />
     <meta audio-reactive="${args.audioReactive}" />
     <meta input-reactive="${args.inputReactive}" />
-    <meta screen-reactive="${args.screenReactive}" />${categoryTag}${builtinTag}${rendererTag}${coverTag}
+    <meta screen-reactive="${args.screenReactive}" />${networkTag(args.network)}${categoryTag}${builtinTag}${rendererTag}${coverTag}
 ${args.controlMetas.join('\n')}${presetBlock}
   </head>
   <body style="margin:0;overflow:hidden;background:#000;">
@@ -154,6 +159,7 @@ function faceHtml(args: {
     presets: string[]
     audioReactive: boolean
     dataSources: string[]
+    network: string[]
 }): string {
     const presetBlock = args.presets.length > 0 ? `\n${args.presets.join('\n')}` : ''
     const dataSourcesTag =
@@ -170,7 +176,7 @@ function faceHtml(args: {
     <title>${escapeAttr(args.name)}</title>
     <meta description="${escapeAttr(args.description)}" />
     <meta publisher="${escapeAttr(args.author)}" />
-    <meta audio-reactive="${args.audioReactive}" />${dataSourcesTag}
+    <meta audio-reactive="${args.audioReactive}" />${dataSourcesTag}${networkTag(args.network)}
     <meta category="display" />${coverTag}
 ${args.controlMetas.join('\n')}${presetBlock}${fontBlock}
   </head>
@@ -254,6 +260,7 @@ export async function buildArtifactDocument(options: {
                   fontFaceCss: faceFontFaceCss(metadata.controls, options.fontAssetsDir),
                   jsBundle,
                   name: metadata.name,
+                  network: metadata.network,
                   presets: presetMetas,
               })
             : effectHtml({
@@ -267,6 +274,7 @@ export async function buildArtifactDocument(options: {
                   inputReactive: metadata.inputReactive,
                   jsBundle,
                   name: metadata.name,
+                  network: metadata.network,
                   presets: presetMetas,
                   renderer: metadata.renderer,
                   screenReactive: metadata.screenReactive,

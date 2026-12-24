@@ -31,6 +31,7 @@ export interface RegisteredArtifactDef {
     audio?: boolean
     media?: boolean
     net?: boolean
+    network?: string[]
     lighting?: boolean
     screen?: boolean
     input?: boolean
@@ -69,6 +70,8 @@ export interface ExtractedArtifactMetadata {
     inputReactive: boolean
     /** Typed data sources the artifact opted into (`media`, `net`, `lighting`). */
     dataSources: string[]
+    /** Sites the artifact asks to reach, for the owner to allow. */
+    network: string[]
     category?: string
     builtinId?: string
     renderer?: string
