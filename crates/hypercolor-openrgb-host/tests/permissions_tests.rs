@@ -1,6 +1,5 @@
 use hypercolor_openrgb_host::{
-    PermissionCheck, UDEV_RULES_URL, parse_hid_id, parse_rules_device_ids, permission_checks,
-    udev_rules_remedy,
+    PermissionCheck, parse_hid_id, parse_rules_device_ids, permission_checks, udev_rules_remedy,
 };
 
 const RULES_FIXTURE: &str = r#"#---------------------------------------------------------------#
@@ -37,16 +36,11 @@ fn hid_id_parser_reads_the_kernel_uevent_shape() {
 }
 
 #[test]
-fn udev_remedy_installs_the_release_rules_file_and_reloads() {
+fn udev_remedy_has_openrgb_write_its_rules_and_reloads() {
     let remedy = udev_rules_remedy();
     assert_eq!(
         remedy,
-        "sudo curl -fsSL -o /etc/udev/rules.d/60-openrgb.rules https://gitlab.com/CalcProgrammer1/OpenRGB/-/raw/release_candidate_1.0rc3.1/60-openrgb.rules && sudo udevadm control --reload-rules && sudo udevadm trigger"
-    );
-    assert!(remedy.contains(UDEV_RULES_URL));
-    assert!(
-        !remedy.contains("--generate-udev-rules") && !remedy.contains("--print-udev-rules"),
-        "released OpenRGB has neither flag"
+        "sudo openrgb --generate-udev-rules /etc/udev/rules.d/60-openrgb.rules && sudo udevadm control --reload-rules && sudo udevadm trigger"
     );
 }
 
@@ -134,7 +128,7 @@ mod linux_tree {
         assert_eq!(
             udev.remedy.as_deref(),
             Some(
-                "sudo curl -fsSL -o /etc/udev/rules.d/60-openrgb.rules https://gitlab.com/CalcProgrammer1/OpenRGB/-/raw/release_candidate_1.0rc3.1/60-openrgb.rules && sudo udevadm control --reload-rules && sudo udevadm trigger"
+                "sudo openrgb --generate-udev-rules /etc/udev/rules.d/60-openrgb.rules && sudo udevadm control --reload-rules && sudo udevadm trigger"
             )
         );
 
