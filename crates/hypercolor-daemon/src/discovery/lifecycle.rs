@@ -13,7 +13,6 @@ use hypercolor_types::device::{
 use hypercolor_types::event::{DisconnectReason, HypercolorEvent};
 use tracing::{debug, warn};
 
-use super::DiscoveryRuntime;
 use super::device_helpers::{
     FencedConnect, connect_backend_device_fenced,
     connect_backend_device_with_timeout as connect_backend_device_with_backend_timeout,
@@ -23,6 +22,7 @@ use super::device_helpers::{
     sync_registry_state,
 };
 use super::lanes::ConnectFence;
+use super::{DiscoveryRuntime, DiscoveryTarget};
 
 /// Transient write failures in a row before the daemon rebuilds the device
 /// session.
@@ -348,6 +348,63 @@ pub async fn release_renderable_network_devices(runtime: &DiscoveryRuntime) -> u
             .await;
     }
     released
+}
+
+/// Rebuild the session of every renderable device on `targets`.
+///
+/// A connected device keeps its session across a discovery scan, so a scan
+/// alone never sends its setup commands again. Each device here disconnects
+/// and reconnects through the normal retry schedule instead.
+pub async fn reconnect_renderable_devices(
+    runtime: &DiscoveryRuntime,
+    targets: &[DiscoveryTarget],
+) -> usize {
+    let mut reconnecting = 0_usize;
+
+    for tracked in runtime.device_registry.list().await {
+        let device_id = tracked.info.id;
+        let backend_id = tracked.info.output_backend_id();
+        if !targets.iter().any(|target| target.as_str() == backend_id) {
+            continue;
+        }
+
+        let actions = {
+            let mut lifecycle = runtime.lifecycle_manager.lock().await;
+            if !lifecycle
+                .state(device_id)
+                .is_some_and(|state| state.is_renderable())
+            {
+                continue;
+            }
+            lifecycle.on_reconnect_requested(device_id)
+        };
+        let actions = match actions {
+            Ok(actions) => actions,
+            Err(error) => {
+                warn!(%device_id, backend_id, %error, "failed to schedule a device reconnect");
+                continue;
+            }
+        };
+
+        execute_lifecycle_actions(runtime.clone(), actions).await;
+        sync_registry_state(runtime, device_id).await;
+        runtime
+            .event_bus
+            .publish(HypercolorEvent::DeviceDisconnected {
+                device_id: device_id.to_string(),
+                reason: DisconnectReason::Error,
+                will_retry: true,
+            });
+        reconnecting = reconnecting.saturating_add(1);
+    }
+
+    if reconnecting > 0 {
+        runtime
+            .layout
+            .sync_active_layout_for_renderable_devices(runtime.clone(), None)
+            .await;
+    }
+    reconnecting
 }
 
 /// Clear and disconnect every renderable device during daemon shutdown.
