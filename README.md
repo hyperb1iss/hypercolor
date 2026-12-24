@@ -219,7 +219,7 @@ Hypercolor opens input devices only while an interactive effect is running. The
 ### 🌊 And More
 
 - **Display faces** for LCD-equipped devices: clocks, sensor dashboards, now-playing panels
-- **Media layers:** play images, GIFs, video, and Lottie files on your lights
+- **Media layers:** play images, GIFs, and video on your lights
 - **Screen capture** input for ambient backlighting
 - **Portable device identity**: devices keep their identity across cable moves, IP churn,
   and BIOS renumbering, and layouts can be rebound after hardware swaps

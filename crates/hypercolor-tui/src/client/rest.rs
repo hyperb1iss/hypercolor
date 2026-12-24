@@ -14,6 +14,7 @@ use hypercolor_types::api::effects::{
 };
 use hypercolor_types::api::envelope::ApiErrorBody;
 use hypercolor_types::api::library::{AddFavoriteRequest, FavoriteListResponse};
+use hypercolor_types::api::output::{OutputPowerMode, OutputResource};
 use hypercolor_types::api::scene::{
     ApplyEffectRequest, PatchControlsRequest, PatchZoneRequest, ReplaceLayerRequest, SceneDocument,
     SceneFence,
@@ -96,6 +97,12 @@ impl DaemonClient {
             device_count,
             total_leds: 0,
         })
+    }
+
+    /// Whether every light is paused.
+    pub async fn output_paused(&self) -> Result<bool> {
+        let output = self.get_data::<OutputResource>("/output").await?;
+        Ok(output.power == OutputPowerMode::Paused)
     }
 
     /// Fetch all available effects, controls and presets included.

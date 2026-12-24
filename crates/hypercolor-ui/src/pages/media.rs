@@ -562,7 +562,7 @@ fn MediaEmptyHero(
                 {label}
             </button>
             <p class="mt-4 text-xs leading-relaxed text-fg-secondary">
-                "PNG, JPEG, WebP, GIF, MP4, WebM, and Lottie."
+                "PNG, JPEG, WebP, GIF, MP4, and WebM."
                 <span class="pointer-coarse:hidden">
                     " You can also drop files anywhere on this page."
                 </span>

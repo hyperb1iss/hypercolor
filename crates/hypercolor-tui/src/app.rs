@@ -865,15 +865,13 @@ impl App {
                     async move {
                         let target_zone_id = target.as_ref().map(|(zone_id, _)| zone_id.as_str());
                         client.apply_effect(&id, None, target_zone_id).await?;
+                        let paused = client.output_paused().await.unwrap_or(false);
                         let mut actions = refresh_status_and_scene(client).await?;
                         let message = match &target {
                             Some((_, zone_name)) => format!("Applied {id} \u{2192} {zone_name}"),
                             None => format!("Applied effect: {id}"),
                         };
-                        actions.push(Action::Notify(Notification {
-                            message,
-                            level: NotificationLevel::Success,
-                        }));
+                        actions.push(Action::Notify(applied_notification(message, paused)));
                         Ok(actions)
                     }
                 });
@@ -889,6 +887,7 @@ impl App {
                         client
                             .apply_effect(&id, Some(&ctrl), target_zone_id)
                             .await?;
+                        let paused = client.output_paused().await.unwrap_or(false);
                         let mut actions = refresh_status_and_scene(client).await?;
                         let message = match &target {
                             Some((_, zone_name)) => {
@@ -896,10 +895,7 @@ impl App {
                             }
                             None => format!("Applied preset for: {id}"),
                         };
-                        actions.push(Action::Notify(Notification {
-                            message,
-                            level: NotificationLevel::Success,
-                        }));
+                        actions.push(Action::Notify(applied_notification(message, paused)));
                         Ok(actions)
                     }
                 });
@@ -1947,6 +1943,24 @@ async fn refresh_favorites(client: DaemonClient) -> anyhow::Result<Vec<Action>> 
 /// mutation. Deliberately does NOT refetch the effect list — that is a
 /// per-effect N+1 (`get_effects` pulls `/effects/{id}` for every effect)
 /// and nothing about the library changes on apply/reset.
+/// Report an applied effect. Aimed at a zone, it leaves paused lights paused,
+/// so a plain "Applied" would promise a change nobody can see.
+fn applied_notification(message: String, paused: bool) -> Notification {
+    if paused {
+        Notification {
+            message: format!(
+                "{message}. All lights are paused: run `hypercolor effects resume` to see it"
+            ),
+            level: NotificationLevel::Warning,
+        }
+    } else {
+        Notification {
+            message,
+            level: NotificationLevel::Success,
+        }
+    }
+}
+
 async fn refresh_status_and_scene(client: DaemonClient) -> anyhow::Result<Vec<Action>> {
     let (status, scene) = tokio::join!(client.get_status(), client.get_active_scene());
     let mut actions = vec![Action::DaemonStateUpdated(Box::new(status?))];
@@ -1954,4 +1968,20 @@ async fn refresh_status_and_scene(client: DaemonClient) -> anyhow::Result<Vec<Ac
         actions.push(Action::ActiveSceneUpdated(std::sync::Arc::new(scene)));
     }
     Ok(actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NotificationLevel, applied_notification};
+
+    #[test]
+    fn an_effect_applied_to_paused_lights_says_so() {
+        let running = applied_notification("Applied effect: rain".to_owned(), false);
+        assert_eq!(running.message, "Applied effect: rain");
+        assert_eq!(running.level, NotificationLevel::Success);
+
+        let paused = applied_notification("Applied effect: rain".to_owned(), true);
+        assert!(paused.message.contains("All lights are paused"));
+        assert_eq!(paused.level, NotificationLevel::Warning);
+    }
 }
