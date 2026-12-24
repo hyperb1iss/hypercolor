@@ -1,6 +1,11 @@
 use hypercolor_types::api::devices::*;
+use hypercolor_types::api::drivers::DriverSummary;
+use hypercolor_types::device::{
+    DRIVER_MODULE_API_SCHEMA_VERSION, DriverCapabilitySet, DriverModuleDescriptor,
+    DriverModuleKind, DriverPresentation, DriverStability,
+};
 use hypercolor_ui::components::unclaimed_hardware::{
-    matching_bridge, support_issue_url, vendor_and_model,
+    disabled_driver_hint, matching_bridge, support_issue_url, vendor_and_model,
 };
 
 fn hardware() -> UnclaimedDevice {
@@ -266,4 +271,51 @@ fn a_title_does_not_repeat_a_vendor_the_product_string_leads_with() {
         vendor_and_model("VID 1CBE", "8.8\" Screen"),
         "VID 1CBE 8.8\" Screen"
     );
+}
+
+fn driver(id: &str, display_name: &str, default_enabled: bool) -> DriverSummary {
+    DriverSummary {
+        descriptor: DriverModuleDescriptor {
+            id: id.to_owned(),
+            display_name: display_name.to_owned(),
+            vendor_name: None,
+            module_kind: DriverModuleKind::Hal,
+            transports: Vec::new(),
+            capabilities: DriverCapabilitySet::empty(),
+            api_schema_version: DRIVER_MODULE_API_SCHEMA_VERSION,
+            config_version: 1,
+            default_enabled,
+            stability: DriverStability::Stable,
+        },
+        presentation: DriverPresentation {
+            label: display_name.to_owned(),
+            short_label: None,
+            accent_rgb: None,
+            secondary_rgb: None,
+            icon: None,
+            default_device_class: None,
+        },
+        enabled: false,
+        config_key: format!("drivers.{id}"),
+        protocols: Vec::new(),
+        control_surface_id: None,
+        control_surface_path: None,
+    }
+}
+
+#[test]
+fn a_driver_that_cannot_light_its_devices_is_not_offered_as_a_fix() {
+    let drivers = [
+        driver("dygma", "Dygma", false),
+        driver("razer", "Razer", true),
+    ];
+
+    let blocked = disabled_driver_hint("dygma", &drivers);
+    assert!(blocked.contains("can't light this yet"), "{blocked}");
+    assert!(!blocked.contains("Turn on"), "{blocked}");
+
+    let ready = disabled_driver_hint("razer", &drivers);
+    assert!(ready.contains("Turn on Razer in Settings"), "{ready}");
+    let unlisted = disabled_driver_hint("razer", &[]);
+    assert!(unlisted.contains("Turn on razer in Settings"), "{unlisted}");
 }
