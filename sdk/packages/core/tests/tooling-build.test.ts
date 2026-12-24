@@ -257,6 +257,43 @@ export default face('${slug}', {}, { ${options} }, (ctx) => {
         }
     })
 
+    test('every artifact kind asks for the sites it names, and none asks by default', async () => {
+        const tempRoot = mkdtempSync(join(tmpdir(), 'hypercolor-sites-'))
+        const outDir = join(tempRoot, 'dist')
+        const shader = 'void main() { fragColor = vec4(1.0); }'
+        const define: Record<string, (options: string) => string> = {
+            canvas: (options) => `canvas('Probe', {}, () => {}, ${options})`,
+            effect: (options) => `effect('Probe', ${JSON.stringify(shader)}, {}, ${options})`,
+            face: (options) => `face('Probe', {}, ${options}, () => () => {})`,
+        }
+        try {
+            const build = async (kind: string, slug: string, options: string) => {
+                const entryDir = join(tempRoot, `${kind}-${slug}`)
+                mkdirSync(entryDir, { recursive: true })
+                const entryPath = join(entryDir, 'main.ts')
+                writeFileSync(
+                    entryPath,
+                    `import { ${kind} } from ${JSON.stringify(SDK_ALIAS)}\n\nexport default ${define[kind](options)}\n`,
+                )
+                const [built] = await buildArtifacts({ entryPaths: [entryPath], outDir, sdkAliasPath: SDK_ALIAS })
+                return readFileSync(built.outputPath, 'utf8')
+            }
+
+            for (const kind of Object.keys(define)) {
+                const asks = "{ network: ['tiles.example.org', 'API.weather.gov', 'api.weather.gov'] }"
+                expect(await build(kind, 'asks', asks)).toContain(
+                    '<meta network-access="api.weather.gov, tiles.example.org" />',
+                )
+                expect(await build(kind, 'quiet', '{}')).not.toContain('<meta network-access')
+                for (const site of ['https://api.weather.gov', '192.168.1.1', 'localhost', 'a.example/path', '*']) {
+                    await expect(build(kind, 'bad', `{ network: ['${site}'] }`)).rejects.toThrow('is not a site')
+                }
+            }
+        } finally {
+            rmSync(tempRoot, { force: true, recursive: true })
+        }
+    })
+
     test('emits asset control media kind metadata', async () => {
         const tempRoot = mkdtempSync(join(tmpdir(), 'hypercolor-asset-control-'))
         const entryDir = join(tempRoot, 'media-mask')

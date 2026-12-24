@@ -77,6 +77,7 @@ async fn register_face_effect(state: &Arc<AppState>, name: &str) -> EffectId {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Html {
             path: format!("/tmp/{name}.html").into(),
         },

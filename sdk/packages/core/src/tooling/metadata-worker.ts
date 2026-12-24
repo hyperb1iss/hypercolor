@@ -111,6 +111,28 @@ function dataSourcesFromDef(def: RegisteredArtifactDef): string[] {
     return sources
 }
 
+/** Most sites the daemon lets one effect ask for. */
+const MAX_SITES = 16
+
+/** A host name, or `*.` and a domain: the form the daemon accepts. */
+const SITE_PATTERN = /^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z]([a-z0-9_-]{0,61}[a-z0-9_])?$/
+
+function sitesFromDef(entryPath: string, def: RegisteredArtifactDef): string[] {
+    const sites = [...new Set((def.network ?? []).map((site) => site.trim().toLowerCase()))].sort()
+    const invalid = sites.find((site) => !SITE_PATTERN.test(site))
+    if (invalid !== undefined) {
+        throw new Error(
+            `Network access validation failed for ${entryPath}: '${invalid}' is not a site; name a host such as api.example.com, or *.example.com for every host under a domain, without a scheme, port, or path`,
+        )
+    }
+    if (sites.length > MAX_SITES) {
+        throw new Error(
+            `Network access validation failed for ${entryPath}: ${sites.length} sites named, and one effect can ask for ${MAX_SITES}`,
+        )
+    }
+    return sites
+}
+
 async function loadMetadata(entryPath: string): Promise<ExtractedArtifactMetadata> {
     const entryUrl = Bun.pathToFileURL(resolve(entryPath)).href
     const g = runtimeGlobals()
@@ -158,6 +180,7 @@ async function loadMetadata(entryPath: string): Promise<ExtractedArtifactMetadat
             inputReactive: def.input ?? false,
             kind: kindFromType(def.type),
             name: def.name,
+            network: sitesFromDef(entryPath, def),
             presets: def.presets ?? [],
             renderer: def.type === 'canvas' ? 'canvas2d' : def.type === 'webgl' ? 'webgl' : undefined,
             screenReactive: def.screen ?? false,

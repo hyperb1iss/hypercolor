@@ -17,6 +17,7 @@ fn effect(name: &str) -> EffectSummary {
         audio_reactive: false,
         input_reactive: false,
         capabilities: EffectCapabilitySet::default(),
+        network: None,
         cover_image_url: None,
         controls: None,
         presets: None,

@@ -14,6 +14,7 @@ use hypercolor_types::api::effects::{
     EffectConsoleLevel, EffectConsoleResponse, InstalledEffectResponse,
 };
 use hypercolor_types::api::scene::{ApplyEffectRequest, ApplyEffectResponse};
+use hypercolor_types::effect_network::SiteName;
 
 use crate::client::{BinaryResponse, DaemonClient};
 use crate::output::{OutputContext, OutputFormat, urlencoded};
@@ -354,6 +355,13 @@ pub async fn execute_install(
             ));
             if activated.is_some() {
                 ctx.success("Applied to the primary zone");
+            }
+            if let Some(network) = installed.network.as_ref().filter(|it| !it.allowed) {
+                let sites: Vec<&str> = network.sites.iter().map(SiteName::as_str).collect();
+                ctx.info(&format!(
+                    "Asks to use {}. It has no connection until you allow it in the app",
+                    sites.join(", ")
+                ));
             }
             ctx.info(&format!(
                 "Errors from this version: hypercolor effects console --after {} --level warn",

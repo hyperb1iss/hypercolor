@@ -33,6 +33,14 @@
       "migration_mode": "backward_compatible"
     },
     {
+      "name": "effect-network-access",
+      "storage_format": "json",
+      "readable_schema_min": 0,
+      "readable_schema_max": 0,
+      "written_schema": 0,
+      "migration_mode": "backward_compatible"
+    },
+    {
       "name": "layouts",
       "storage_format": "json",
       "readable_schema_min": 1,

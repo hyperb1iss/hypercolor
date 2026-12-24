@@ -56,6 +56,7 @@ interface CanvasFnOptions {
   audio?: boolean; // required if you read sound
   input?: boolean; // required if you read keys, mouse, touches, or device buttons
   screen?: boolean; // required if you read screen colors
+  network?: string[]; // sites the effect fetches from, such as "api.weather.gov"
   designBasis?: DesignBasis;
   builtinId?: string; // used by effects that ship with Hypercolor
 }
@@ -70,6 +71,8 @@ interface PresetDef {
 ```
 
 `canvas()` calls a function without parameters once and expects it to return the draw function. Any other function is the draw function itself. Prefer `canvas.stateful()` for the first form. TypeScript can then work out the types of the inner function's parameters, which it cannot do with plain `canvas()`.
+
+Effects have no network access. `network` asks for the sites it names, and the effect stays offline until the person running it allows them. [Using the network](@/effects/raw-html.md#using-the-network) has the rules.
 
 `designBasis` does not scale your drawing. To draw in fixed coordinates, call [`scaleContext`](#scaling) in every frame.
 
@@ -93,6 +96,7 @@ interface EffectFnOptions {
   audio?: boolean;
   input?: boolean;
   screen?: boolean;
+  network?: string[];
   setup?: (ctx: ShaderContext) => void | Promise<void>; // once, after compiling
   frame?: (ctx: ShaderContext, time: number) => void; // before every frame
   vertexShader?: string;
@@ -135,6 +139,7 @@ interface FaceOptions {
   audio?: boolean;
   media?: boolean;
   net?: boolean;
+  network?: string[]; // sites to fetch from; `net` is the throughput data
   lighting?: boolean;
   variants?: FaceVariants;
 }

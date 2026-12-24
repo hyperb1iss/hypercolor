@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use hypercolor_core::effect::console::{
     EffectConsoleEntry, EffectConsoleJournal, EffectConsoleRecord, EffectConsoleSource,
-    MAX_CONSOLE_MESSAGE_CHARS, RuntimeLineShift,
+    MAX_CONSOLE_MESSAGE_CHARS, RuntimeLineShift, without_folder,
 };
 
 fn record(journal: &EffectConsoleJournal, effect: &str, message: &str) -> u64 {
@@ -161,4 +161,18 @@ fn verbatim_sources_keep_their_lines() {
     assert_eq!(source.runtime_path, source.source_path);
     assert_eq!(source.original_line(7), Some(7));
     assert_eq!(source.original_line(0), None);
+}
+
+#[test]
+fn a_message_keeps_its_file_and_line_without_the_folder() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let folder = folder.path().join("effects of mine");
+    let page = folder.join("ember.html");
+    let url = url::Url::from_file_path(&page).expect("the page has an absolute path");
+    let message = format!("Error at {url}:19:5 in {}: ctx is null", page.display());
+    assert_eq!(
+        without_folder(&message, &folder),
+        "Error at ember.html:19:5 in ember.html: ctx is null"
+    );
+    assert_eq!(without_folder("frame 1/2", &folder), "frame 1/2");
 }

@@ -3745,6 +3745,7 @@ async fn insert_test_effect_with_controls(
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: format!("builtin/{name}").into(),
         },
@@ -3774,6 +3775,7 @@ fn test_html_effect_metadata(name: &str) -> EffectMetadata {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Html {
             path: format!("/tmp/{name}.html").into(),
         },
@@ -3857,6 +3859,67 @@ async fn install_effect_upload_writes_file_and_registers_effect() {
         effects.iter().any(|metadata| metadata.name == "Aurora"),
         "installed effect should enter the domain catalog"
     );
+}
+
+#[tokio::test]
+async fn an_installed_effect_reports_the_sites_it_asks_for() {
+    let app = test_app_with_state(Arc::new(isolated_state()));
+    let html = r#"<!DOCTYPE html>
+<html>
+  <head>
+    <meta name="hypercolor-version" content="1" />
+    <title>Forecast</title>
+    <meta input-reactive="true" />
+    <meta network-access="API.weather.gov, *.tile.example.org" />
+  </head>
+  <body><canvas id="exCanvas"></canvas><script>console.log("ok")</script></body>
+</html>"#;
+    let response = app
+        .clone()
+        .oneshot(multipart_upload_request("forecast.html", html))
+        .await
+        .expect("upload should complete");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = body_json(response).await["data"]["id"].clone();
+
+    let uri = format!("/api/v1/effects/{}", id.as_str().expect("effect id"));
+    let request = Request::builder().uri(uri).body(Body::empty());
+    let response = app
+        .oneshot(request.expect("request should build"))
+        .await
+        .expect("read should complete");
+    assert_eq!(
+        body_json(response).await["data"]["network"],
+        serde_json::json!({
+            "sites": ["*.tile.example.org", "api.weather.gov"],
+            "private_inputs": ["keyboard"],
+            "allowed": false,
+        })
+    );
+}
+
+#[tokio::test]
+async fn install_effect_upload_explains_what_is_not_a_site() {
+    let app = test_app_with_state(Arc::new(isolated_state()));
+    let html = r#"<!DOCTYPE html>
+<html>
+  <head>
+    <meta name="hypercolor-version" content="1" />
+    <title>Nosy</title>
+    <meta network-access="http://192.168.1.1" />
+    <meta property="location" label="Where" type="text" default="home" />
+  </head>
+  <body><canvas id="exCanvas"></canvas><script>console.log("ok")</script></body>
+</html>"#;
+    let response = app
+        .oneshot(multipart_upload_request("nosy.html", html))
+        .await
+        .expect("upload should complete");
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = body_json(response).await.to_string();
+    assert!(body.contains("192.168.1.1"), "{body}");
+    assert!(body.contains("api.example.com"), "{body}");
+    assert!(body.contains(r#"Control \"location\""#), "{body}");
 }
 
 #[tokio::test]

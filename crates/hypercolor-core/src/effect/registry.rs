@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use tracing::{debug, info, warn};
 
+use super::network_approvals::NetworkApprovals;
 use hypercolor_types::effect::{
     EffectCategory, EffectId, EffectMetadata, EffectSource, EffectState,
 };
@@ -80,6 +81,9 @@ pub struct EffectRegistry {
 
     /// Monotonic revision for invalidation-sensitive registry changes.
     generation: u64,
+
+    /// Which effects the owner allowed onto the network.
+    network_approvals: NetworkApprovals,
 }
 
 impl EffectRegistry {
@@ -91,6 +95,23 @@ impl EffectRegistry {
             effects: HashMap::new(),
             search_paths,
             generation: 0,
+            network_approvals: NetworkApprovals::default(),
+        }
+    }
+
+    /// The owner's answers to effects that asked for network access.
+    #[must_use]
+    pub const fn network_approvals(&self) -> &NetworkApprovals {
+        &self.network_approvals
+    }
+
+    /// Replace the owner's answers and apply them to every effect. An effect
+    /// whose access changes reloads, since its metadata did.
+    pub fn set_network_approvals(&mut self, approvals: NetworkApprovals) {
+        self.network_approvals = approvals;
+        let ids: Vec<EffectId> = self.effects.keys().copied().collect();
+        for id in ids {
+            self.update(&id, |_| {});
         }
     }
 
@@ -122,7 +143,11 @@ impl EffectRegistry {
     ///
     /// If an effect with the same id already exists, it is replaced and
     /// the old entry is returned.
-    pub fn register(&mut self, entry: EffectEntry) -> Option<EffectEntry> {
+    ///
+    /// Whether the effect may use the network comes from the owner's saved
+    /// answer, whatever the entry claims.
+    pub fn register(&mut self, mut entry: EffectEntry) -> Option<EffectEntry> {
+        entry.metadata.network.allowed = self.network_approvals.allow(&entry.metadata);
         let id = entry.metadata.id;
         let existing = self.effects.get(&id);
         if let Some(existing) = existing {
@@ -168,6 +193,7 @@ impl EffectRegistry {
             let entry = self.effects.get_mut(id)?;
             let before = entry.clone();
             update(entry);
+            entry.metadata.network.allowed = self.network_approvals.allow(&entry.metadata);
             !before.matches_active_scene_semantics(entry)
         };
         if invalidates {

@@ -108,7 +108,7 @@ Warnings do not block anything unless you add `--strict`:
 | `DEFAULT_OUT_OF_RANGE` | A control starts outside its own range |
 | `UNKNOWN_PRESET_CONTROL` | A preset sets a control that does not exist. Often a leftover from a rename |
 | `INVALID_PRESET_COMBOBOX_VALUE` | A preset picks an option the dropdown does not have |
-| `EXTERNAL_ASSET_REFERENCE` | The page loads a script or stylesheet from elsewhere, and fails without a network |
+| `EXTERNAL_ASSET_REFERENCE` | The page loads a script or stylesheet from elsewhere. Effects have [no network access](@/effects/raw-html.md#using-the-network) unless they ask for it |
 | `INVALID_AUDIO_META` | `audio-reactive` must be `true` or `false` |
 | `MISSING_VERSION`, `MISSING_DESCRIPTION`, `MISSING_PUBLISHER` | The page lacks that `<meta>` tag |
 

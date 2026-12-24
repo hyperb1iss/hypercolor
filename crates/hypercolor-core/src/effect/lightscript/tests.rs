@@ -168,6 +168,27 @@ fn frame_payload_preserves_hex_color_contract_for_js_effects() {
 }
 
 #[test]
+fn a_control_never_writes_to_a_global_the_page_owns() {
+    let mut runtime = LightscriptRuntime::new(320, 200);
+    let audio = AudioData::silence();
+    let interaction = InteractionData::default();
+    let sensors = SystemSnapshot::empty();
+    let input = quiet_frame(&audio, &interaction, &sensors);
+    let controls = HashMap::from([
+        ("speed".to_owned(), ControlValue::Float(0.5)),
+        (
+            "location".to_owned(),
+            ControlValue::Text("https://example.com/".to_owned()),
+        ),
+    ]);
+
+    let payload = runtime
+        .frame_payload(&input, &controls, default_options())
+        .expect("the speed control changed");
+    assert_eq!(payload.controls.keys().collect::<Vec<_>>(), ["speed"]);
+}
+
+#[test]
 #[should_panic(expected = "effect pool admits only renderer-compatible controls")]
 fn frame_payload_treats_non_projectable_controls_as_a_broken_pool_invariant() {
     let mut runtime = LightscriptRuntime::new(320, 200);

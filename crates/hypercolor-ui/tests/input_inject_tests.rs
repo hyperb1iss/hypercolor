@@ -39,6 +39,7 @@ fn summary(input_reactive: bool, category: EffectCategory, tags: &[&str]) -> Eff
             input_reactive,
             ..EffectCapabilitySet::default()
         },
+        network: None,
         cover_image_url: None,
         controls: None,
         presets: None,

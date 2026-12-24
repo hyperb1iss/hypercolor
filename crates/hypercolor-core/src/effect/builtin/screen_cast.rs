@@ -153,6 +153,7 @@ pub(super) fn metadata() -> EffectMetadata {
         audio_reactive: false,
         screen_reactive: true,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Native {
             path: PathBuf::from("builtin/screen_cast"),
         },

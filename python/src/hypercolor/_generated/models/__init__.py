@@ -356,6 +356,8 @@ from .effect_detail_response import EffectDetailResponse
 from .effect_health_status import EffectHealthStatus
 from .effect_install_form import EffectInstallForm
 from .effect_metadata import EffectMetadata
+from .effect_network import EffectNetwork
+from .effect_network_access import EffectNetworkAccess
 from .effect_playlist import EffectPlaylist
 from .effect_playlist_list_response import EffectPlaylistListResponse
 from .effect_preset import EffectPreset
@@ -548,6 +550,7 @@ from .preview_layout_response import PreviewLayoutResponse
 from .preview_layout_response_200 import PreviewLayoutResponse200
 from .preview_runtime_status import PreviewRuntimeStatus
 from .preview_source import PreviewSource
+from .private_input import PrivateInput
 from .protected_source_grant_owner import ProtectedSourceGrantOwner
 from .protection import Protection
 from .put_config_key_response_200 import PutConfigKeyResponse200
@@ -626,6 +629,8 @@ from .set_capture_source_response_200 import SetCaptureSourceResponse200
 from .set_display_face_request import SetDisplayFaceRequest
 from .set_display_face_request_controls import SetDisplayFaceRequestControls
 from .set_display_face_response_200 import SetDisplayFaceResponse200
+from .set_effect_network_access_request import SetEffectNetworkAccessRequest
+from .set_effect_network_access_response_200 import SetEffectNetworkAccessResponse200
 from .show_config_response_200 import ShowConfigResponse200
 from .side_effect_outcome import SideEffectOutcome
 from .simulated_display import SimulatedDisplay
@@ -992,6 +997,8 @@ __all__ = (
     "EffectHealthStatus",
     "EffectInstallForm",
     "EffectMetadata",
+    "EffectNetwork",
+    "EffectNetworkAccess",
     "EffectPlaylist",
     "EffectPlaylistListResponse",
     "EffectPreset",
@@ -1176,6 +1183,7 @@ __all__ = (
     "PreviewLayoutResponse200",
     "PreviewRuntimeStatus",
     "PreviewSource",
+    "PrivateInput",
     "ProtectedSourceGrantOwner",
     "Protection",
     "PutConfigKeyResponse200",
@@ -1252,6 +1260,8 @@ __all__ = (
     "SetDisplayFaceRequest",
     "SetDisplayFaceRequestControls",
     "SetDisplayFaceResponse200",
+    "SetEffectNetworkAccessRequest",
+    "SetEffectNetworkAccessResponse200",
     "ShowConfigResponse200",
     "SideEffectOutcome",
     "SimulatedDisplay",

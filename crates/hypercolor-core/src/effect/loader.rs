@@ -15,6 +15,7 @@ use hypercolor_types::effect::{
     ControlDefinition, ControlKind, ControlType, EffectId, EffectMetadata, EffectSource,
     EffectState, PresetTemplate,
 };
+use hypercolor_types::effect_network::EffectNetwork;
 use hypercolor_types::viewport::ViewportRect;
 
 use super::meta_parser::{
@@ -250,6 +251,15 @@ pub fn load_html_effect_file(file: &Path) -> Result<Option<EffectEntry>, HtmlDis
     inspect_html_effect_file(file).map(|loaded| loaded.entry)
 }
 
+/// What installing this page at `file` would register, without writing it.
+pub fn describe_html_effect(
+    file: &Path,
+    raw_html: &str,
+) -> Result<Option<EffectMetadata>, HtmlDiscoveryError> {
+    inspect_html_effect_source(file, raw_html, SystemTime::now())
+        .map(|loaded| loaded.entry.map(|entry| entry.metadata))
+}
+
 pub(super) fn inspect_html_effect_file(file: &Path) -> Result<HtmlEffectFile, HtmlDiscoveryError> {
     if super::bundle::is_pending(file) {
         return Ok(HtmlEffectFile {
@@ -354,6 +364,10 @@ pub(super) fn inspect_html_effect_source(
     }
     presets.sort_by(|a, b| a.name.cmp(&b.name));
 
+    for problem in &parsed.refused_sites {
+        warn!(path = %file.display(), "Ignored a network request: {problem}");
+    }
+
     let metadata = EffectMetadata {
         id: canonical_id,
         name: effect_name,
@@ -367,6 +381,10 @@ pub(super) fn inspect_html_effect_source(
         audio_reactive: parsed.audio_reactive,
         screen_reactive: parsed.screen_reactive,
         input_reactive: parsed.input_reactive,
+        network: EffectNetwork {
+            sites: parsed.sites,
+            allowed: false,
+        },
         source: EffectSource::Html {
             path: source_path.clone(),
         },

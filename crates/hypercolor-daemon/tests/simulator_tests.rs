@@ -117,6 +117,7 @@ fn simulated_display_face_effect(name: &str) -> EffectMetadata {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Html {
             path: format!("/tmp/{name}.html").into(),
         },

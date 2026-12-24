@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 
 use hypercolor_types::effect::{EffectCategory, PreviewSource};
+use hypercolor_types::effect_network::{MAX_EFFECT_SITES, SiteName};
 use hypercolor_types::library::PresetId;
 
 /// Upper bound on an inline cover data URI.
@@ -94,6 +95,10 @@ pub struct ParsedHtmlEffectMetadata {
     pub audio_reactive: bool,
     pub screen_reactive: bool,
     pub input_reactive: bool,
+    /// Sites the page asks to reach, sorted and without repeats.
+    pub sites: Vec<SiteName>,
+    /// What the page named that cannot be a site, for its author.
+    pub refused_sites: Vec<String>,
     pub uses_canvas2d: bool,
     pub uses_webgl: bool,
     pub uses_three_js: bool,
@@ -196,6 +201,7 @@ pub fn parse_html_effect_metadata(html: &str) -> ParsedHtmlEffectMetadata {
     let audio_reactive = detect_audio_meta_tag(&sanitized).unwrap_or(false);
     let screen_reactive = detect_screen_meta_tag(&sanitized).unwrap_or(false);
     let input_reactive = detect_input_meta_tag(&sanitized).unwrap_or(false);
+    let (sites, refused_sites) = detect_network_access_meta_tags(&sanitized);
     let data_sources = detect_data_sources_meta_tag(&sanitized);
     let renderer_hint = detect_renderer_meta_tag(&sanitized);
     let builtin_id = detect_builtin_id_meta_tag(&sanitized);
@@ -240,6 +246,8 @@ pub fn parse_html_effect_metadata(html: &str) -> ParsedHtmlEffectMetadata {
         audio_reactive,
         screen_reactive,
         input_reactive,
+        sites,
+        refused_sites,
         uses_canvas2d,
         uses_webgl,
         uses_three_js,
@@ -564,6 +572,34 @@ fn detect_data_sources_meta_tag(html: &str) -> Vec<String> {
             .collect();
     }
     Vec::new()
+}
+
+/// Parse every `<meta network-access="api.example.com, *.example.org"/>` tag
+/// into the sites the page asks for, and what it named that is not one.
+fn detect_network_access_meta_tags(html: &str) -> (Vec<SiteName>, Vec<String>) {
+    let mut sites = BTreeSet::new();
+    let mut refused = Vec::new();
+    for meta_tag in extract_start_tags(html, "meta") {
+        let attrs = parse_tag_attributes(&meta_tag);
+        let Some(value) = attr_value(&attrs, "network-access") else {
+            continue;
+        };
+        for name in value
+            .split([',', ' '])
+            .filter(|name| !name.trim().is_empty())
+        {
+            match name.parse::<SiteName>() {
+                Ok(site) if sites.len() < MAX_EFFECT_SITES || sites.contains(&site) => {
+                    sites.insert(site);
+                }
+                Ok(site) => refused.push(format!(
+                    "'{site}' is past the {MAX_EFFECT_SITES} sites one effect can ask for"
+                )),
+                Err(error) => refused.push(error.to_string()),
+            }
+        }
+    }
+    (sites.into_iter().collect(), refused)
 }
 
 fn detect_boolean_meta_tag(html: &str, attribute: &str) -> Option<bool> {
@@ -1105,5 +1141,45 @@ mod tests {
         let parsed = parse_html_effect_metadata(html_clean);
         assert!(!parsed.input_reactive);
         assert!(!parsed.tags.contains(&"input-reactive".to_owned()));
+    }
+
+    #[test]
+    fn network_access_names_sites_once_and_in_order() {
+        let parsed = parse_html_effect_metadata(
+            r#"<html><head>
+  <meta network-access="wss.example.com, api.example.com API.example.com"/>
+  <meta network-access="*.tile.test"/>
+  <!-- <meta network-access="hidden.example.com"/> -->
+</head></html>"#,
+        );
+        let sites: Vec<_> = parsed.sites.iter().map(SiteName::as_str).collect();
+        assert_eq!(sites, ["*.tile.test", "api.example.com", "wss.example.com"]);
+        assert!(parsed.refused_sites.is_empty());
+    }
+
+    #[test]
+    fn network_access_reports_what_is_not_a_site() {
+        let parsed = parse_html_effect_metadata(
+            r#"<meta network-access="true, http://192.168.1.1, api.example.com"/>"#,
+        );
+        assert_eq!(parsed.sites.len(), 1);
+        assert_eq!(parsed.refused_sites.len(), 2, "{:?}", parsed.refused_sites);
+    }
+
+    #[test]
+    fn an_effect_asks_for_no_sites_by_default() {
+        let parsed = parse_html_effect_metadata("<title>Quiet</title><script>1</script>");
+        assert!(parsed.sites.is_empty() && parsed.refused_sites.is_empty());
+    }
+
+    #[test]
+    fn network_access_is_capped() {
+        let names: Vec<_> = (0..MAX_EFFECT_SITES + 3)
+            .map(|n| format!("s{n}.example.com"))
+            .collect();
+        let parsed =
+            parse_html_effect_metadata(&format!(r#"<meta network-access="{}"/>"#, names.join(",")));
+        assert_eq!(parsed.sites.len(), MAX_EFFECT_SITES);
+        assert_eq!(parsed.refused_sites.len(), 3);
     }
 }

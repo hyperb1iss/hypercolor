@@ -13,6 +13,7 @@ use crate::app::{EffectsContext, WsContext};
 use crate::components::calibration_guide::CalibrationGuide;
 use crate::components::control_panel::capture_group::CaptureSharedControls;
 use crate::components::input_access_banner::InputAccessBanner;
+use crate::components::network_access_banner::NetworkAccessBanner;
 use crate::components::preview_cabinet::PreviewCabinet;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::zone_now_playing::set_zone_enabled;
@@ -73,6 +74,7 @@ pub fn TunePane(
             <div class="shrink-0">
                 <OffNotice />
                 <InputAccessBanner />
+                <NetworkAccessBanner effect_id=tuning.effect_id />
             </div>
             <div
                 node_ref=preview_ref

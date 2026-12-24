@@ -14,6 +14,7 @@ from ..types import UNSET, Unset
 if TYPE_CHECKING:
     from ..models.control_definition import ControlDefinition
     from ..models.effect_capability_set import EffectCapabilitySet
+    from ..models.effect_network_access import EffectNetworkAccess
     from ..models.preset_template import PresetTemplate
 
 
@@ -50,6 +51,7 @@ class EffectSummary:
             controls (list[ControlDefinition] | None | Unset):
             cover_image_url (None | str | Unset):
             input_reactive (bool | Unset):
+            network (EffectNetworkAccess | None | Unset):
             presets (list[PresetTemplate] | None | Unset):
     """
 
@@ -67,10 +69,13 @@ class EffectSummary:
     controls: list[ControlDefinition] | None | Unset = UNSET
     cover_image_url: None | str | Unset = UNSET
     input_reactive: bool | Unset = UNSET
+    network: EffectNetworkAccess | None | Unset = UNSET
     presets: list[PresetTemplate] | None | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.effect_network_access import EffectNetworkAccess
+
         author = self.author
 
         category = self.category.value
@@ -115,6 +120,14 @@ class EffectSummary:
 
         input_reactive = self.input_reactive
 
+        network: dict[str, Any] | None | Unset
+        if isinstance(self.network, Unset):
+            network = UNSET
+        elif isinstance(self.network, EffectNetworkAccess):
+            network = self.network.to_dict()
+        else:
+            network = self.network
+
         presets: list[dict[str, Any]] | None | Unset
         if isinstance(self.presets, Unset):
             presets = UNSET
@@ -152,6 +165,8 @@ class EffectSummary:
             field_dict["cover_image_url"] = cover_image_url
         if input_reactive is not UNSET:
             field_dict["input_reactive"] = input_reactive
+        if network is not UNSET:
+            field_dict["network"] = network
         if presets is not UNSET:
             field_dict["presets"] = presets
 
@@ -161,6 +176,7 @@ class EffectSummary:
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.control_definition import ControlDefinition
         from ..models.effect_capability_set import EffectCapabilitySet
+        from ..models.effect_network_access import EffectNetworkAccess
         from ..models.preset_template import PresetTemplate
 
         d = dict(src_dict)
@@ -226,6 +242,23 @@ class EffectSummary:
 
         input_reactive = d.pop("input_reactive", UNSET)
 
+        def _parse_network(data: object) -> EffectNetworkAccess | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                network_type_0 = EffectNetworkAccess.from_dict(data)
+
+                return network_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(EffectNetworkAccess | None | Unset, data)
+
+        network = _parse_network(d.pop("network", UNSET))
+
         def _parse_presets(data: object) -> list[PresetTemplate] | None | Unset:
             if data is None:
                 return data
@@ -265,6 +298,7 @@ class EffectSummary:
             controls=controls,
             cover_image_url=cover_image_url,
             input_reactive=input_reactive,
+            network=network,
             presets=presets,
         )
 

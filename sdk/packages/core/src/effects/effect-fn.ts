@@ -57,6 +57,12 @@ export interface EffectFnOptions {
     audio?: boolean
     screen?: boolean
     input?: boolean
+    /**
+     * Sites this effect fetches from, such as `api.weather.gov`, or
+     * `*.example.org` for every host under a domain. Effects have no network
+     * access until the owner allows the sites named here.
+     */
+    network?: string[]
     category?: string
     builtinId?: string
     /** Effect-defined presets — named control snapshots bundled with the effect. */
@@ -283,6 +289,7 @@ interface EffectDef {
     audio?: boolean
     screen?: boolean
     input?: boolean
+    network?: string[]
     category?: string
     builtinId?: string
     presets?: PresetDef[]
@@ -325,6 +332,7 @@ export function effect(name: string, shader: string, controls: ControlMap, optio
             description: opts.description,
             input: opts.input,
             name,
+            network: opts.network,
             presets: opts.presets,
             resolvedControls: resolved,
             screen: opts.screen,

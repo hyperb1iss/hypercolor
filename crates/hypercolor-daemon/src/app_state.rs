@@ -37,7 +37,7 @@ use crate::discovery::BridgeOutputLocks;
 use crate::display_frames::DisplayFrameRuntime;
 use crate::display_preferences::DisplayPreferencesStore;
 use crate::domain::context::DomainContexts;
-use crate::domain::effect::EffectIdentityResources;
+use crate::domain::effect::{EffectIdentityResources, NetworkApprovalFile};
 use crate::domain::layout::LayoutContextResources;
 use crate::domain::scene::SceneService;
 use crate::domain::spatial::SpatialService;
@@ -477,9 +477,10 @@ impl AppState {
                 .expect("default app state should open credential store"),
         );
         let device_registry = DeviceRegistry::new();
-        let effect_registry = Arc::new(RwLock::new(EffectRegistry::new(vec![
-            data_dir.join("effects"),
-        ])));
+        let network_approvals = NetworkApprovalFile::in_dir(&data_dir);
+        let mut effect_registry = EffectRegistry::new(vec![data_dir.join("effects")]);
+        effect_registry.set_network_approvals(network_approvals.load());
+        let effect_registry = Arc::new(RwLock::new(effect_registry));
         let runtime_state_path =
             runtime_state_path.unwrap_or_else(|| state_dir.join("runtime-state.json"));
         let rig = crate::stored_rig::open(
@@ -639,6 +640,7 @@ impl AppState {
                     Arc::clone(&display_preferences),
                     Arc::clone(&library_identity),
                     Arc::clone(&playlist_runtime),
+                    network_approvals,
                 ),
                 display_preferences: Arc::clone(&display_preferences),
                 display_frames: Arc::clone(&display_frames),

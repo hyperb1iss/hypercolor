@@ -31,7 +31,7 @@ use crate::library::JsonLibraryStore;
 use crate::playlist_runtime::ActivePlaylistRuntime;
 
 struct LateMigrationFixture {
-    state: AppState,
+    state: Arc<AppState>,
     effect_path: PathBuf,
     legacy_id: EffectId,
     canonical_id: EffectId,
@@ -91,9 +91,11 @@ async fn late_migration_fixture(temp: &TempDir) -> LateMigrationFixture {
     let library = Arc::new(
         JsonLibraryStore::open(data_dir.join("library.json")).expect("library should open"),
     );
-    let state = AppStateBuilder::new(data_dir.clone())
-        .with_library(library)
-        .build();
+    let state = Arc::new(
+        AppStateBuilder::new(data_dir.clone())
+            .with_library(library)
+            .build(),
+    );
     let effect_path = data_dir.join("effects/bundled/late-arrival.html");
     write_effect(&effect_path, "Late Arrival");
     let source_path = std::fs::canonicalize(&effect_path).expect("effect should canonicalize");
@@ -645,7 +647,7 @@ async fn identity_publication_blocks_every_observer_until_registry_assignment() 
     let legacy_id = fixture.legacy_id;
     let canonical_id = fixture.canonical_id;
     let device_id = fixture.device_id;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let barrier = state
         .domains
         .effects
@@ -909,7 +911,7 @@ async fn skipped_screen_cast_port_never_migrates_scene_persistence() {
 async fn publication_conflict_reprepares_inside_the_same_rescan() {
     let temp = TempDir::new().expect("tempdir");
     let fixture = late_migration_fixture(&temp).await;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let barrier = state
         .domains
         .effects
@@ -961,7 +963,7 @@ async fn rest_apply_resolved_before_migration_is_rejected_after_publication() {
     let fixture = late_migration_fixture(&temp).await;
     let legacy_id = fixture.legacy_id;
     let canonical_id = fixture.canonical_id;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let barrier = state.domains.effects.pause_next_resolution_for_test();
     let apply_state = Arc::clone(&state);
     let apply = tokio::spawn(async move {
@@ -1035,7 +1037,7 @@ async fn cloned_playlist_item_resolved_before_migration_cannot_commit() {
     let temp = TempDir::new().expect("tempdir");
     let fixture = late_migration_fixture(&temp).await;
     let canonical_id = fixture.canonical_id;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let item = {
         let runtime = state.playlist_runtime.lock().await;
         let playlist = Arc::clone(
@@ -1082,7 +1084,7 @@ async fn layer_create_holds_effect_admission_through_scene_commit() {
     let fixture = late_migration_fixture(&temp).await;
     let legacy_id = fixture.legacy_id;
     let canonical_id = fixture.canonical_id;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let zone_id = state
         .scene_manager
         .snapshot()
@@ -1127,7 +1129,7 @@ async fn layer_replace_holds_effect_admission_through_scene_commit() {
     let fixture = late_migration_fixture(&temp).await;
     let legacy_id = fixture.legacy_id;
     let canonical_id = fixture.canonical_id;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let (zone_id, layer_id) = state
         .scene_manager
         .snapshot()
@@ -1172,7 +1174,7 @@ async fn whole_scene_put_holds_effect_admission_through_scene_commit() {
     let fixture = late_migration_fixture(&temp).await;
     let scene_id = fixture.named_scene_id;
     let canonical_id = fixture.canonical_id;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let document = {
         let manager = state.scene_manager.snapshot().await;
         crate::domain::scene_tree::scene_document(
@@ -1219,7 +1221,7 @@ async fn default_overlay_reconciliation_holds_admission_through_scene_commit() {
     let canonical_id = fixture.canonical_id;
     register_display_device(&fixture.state, device_id).await;
     promote_effect_to_display(&fixture.state, fixture.legacy_id).await;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let barrier = state.domains.effects.pause_next_resolution_for_test();
     let overlay_state = Arc::clone(&state);
     let overlay = tokio::spawn(async move {
@@ -1260,7 +1262,7 @@ async fn rejected_default_overlay_holds_admission_through_retraction() {
     let fixture = late_migration_fixture(&temp).await;
     let device_id = fixture.device_id;
     register_display_device(&fixture.state, device_id).await;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let barrier = state.domains.effects.pause_next_resolution_for_test();
     let overlay_state = Arc::clone(&state);
     let overlay = tokio::spawn(async move {
@@ -1302,7 +1304,7 @@ async fn default_overlay_reconciliation_retries_a_replaced_preference() {
     let device_id = fixture.device_id;
     register_display_device(&fixture.state, device_id).await;
     promote_effect_to_display(&fixture.state, fixture.legacy_id).await;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let barrier = state.domains.effects.pause_next_resolution_for_test();
     let overlay_state = Arc::clone(&state);
     let overlay = tokio::spawn(async move {
@@ -1358,7 +1360,7 @@ async fn scene_effect_writes_reject_unknown_and_retired_ids() {
         .rescan_registry()
         .await
         .expect("migration should retire the legacy ID");
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let (zone_id, layer_id) = state
         .scene_manager
         .snapshot()
@@ -1417,7 +1419,7 @@ async fn scene_effect_writes_reject_unknown_and_retired_ids() {
 async fn revision_neutral_snapshot_save_cannot_overtake_identity_publication() {
     let temp = TempDir::new().expect("tempdir");
     let fixture = late_migration_fixture(&temp).await;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let publication_barrier = state
         .domains
         .effects
@@ -1471,7 +1473,7 @@ async fn revision_neutral_snapshot_save_cannot_overtake_identity_publication() {
 async fn shutdown_snapshot_cannot_overtake_identity_publication() {
     let temp = TempDir::new().expect("tempdir");
     let fixture = late_migration_fixture(&temp).await;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let publication_barrier = state
         .domains
         .effects
@@ -1527,7 +1529,7 @@ async fn shutdown_snapshot_cannot_overtake_identity_publication() {
 async fn runtime_save_cannot_overtake_identity_publication() {
     let temp = TempDir::new().expect("tempdir");
     let fixture = late_migration_fixture(&temp).await;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let publication_barrier = state
         .domains
         .effects
@@ -1595,7 +1597,7 @@ async fn runtime_save_cannot_overtake_identity_publication() {
 async fn migration_generation_preserves_an_admitted_newer_named_scene() {
     let temp = TempDir::new().expect("tempdir");
     let fixture = late_migration_fixture(&temp).await;
-    let state = Arc::new(fixture.state);
+    let state = fixture.state;
     let barrier = state.scene_manager.pause_next_persistence_for_test();
     let mut mutation = state.scene_manager.begin_mutation().await;
     let mut named_scene = mutation

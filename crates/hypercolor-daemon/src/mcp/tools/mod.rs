@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 
 use crate::app_state::AppState;
 use crate::domain::DomainError;
+use crate::domain::effect::guest::EffectAuthor;
 use crate::mcp::selector::SelectorError;
 
 mod authoring;
@@ -519,6 +520,18 @@ pub async fn execute_tool_response_with_state(
     params: &Value,
     state: &AppState,
 ) -> Result<ToolResponse, ToolError> {
+    execute_tool_response_as(EffectAuthor::Owner, name, params, state).await
+}
+
+/// Execute a tool for the owner, or for an agent let in from outside. The
+/// caller has to know which, and to decide what else a guest may run: only
+/// the effect authoring tools behave differently here.
+pub async fn execute_tool_response_as(
+    author: EffectAuthor,
+    name: &str,
+    params: &Value,
+    state: &AppState,
+) -> Result<ToolResponse, ToolError> {
     state
         .domains
         .requests
@@ -528,7 +541,9 @@ pub async fn execute_tool_response_with_state(
                 "capture_canvas" => {
                     canvas::handle_capture_canvas_with_state(&params, state).await?
                 }
-                _ => ToolResponse::structured(execute_structured_tool(name, &params, state).await?),
+                _ => ToolResponse::structured(
+                    execute_structured_tool(author, name, &params, state).await?,
+                ),
             };
             validate_result(name, &response.payload)?;
             Ok(response)
@@ -538,6 +553,7 @@ pub async fn execute_tool_response_with_state(
 }
 
 async fn execute_structured_tool(
+    author: EffectAuthor,
     name: &str,
     params: &Value,
     state: &AppState,
@@ -566,9 +582,11 @@ async fn execute_structured_tool(
         "set_display_face" => displays::handle_set_display_face_with_state(params, state).await,
         "get_layout" => system::handle_get_layout_with_state(state).await,
         "diagnose" => system::handle_diagnose_with_state(params, state).await,
-        "install_effect" => authoring::handle_install_effect_with_state(params, state).await,
+        "install_effect" => {
+            authoring::handle_install_effect_with_state(author, params, state).await
+        }
         "get_effect_console" => {
-            authoring::handle_get_effect_console_with_state(params, state).await
+            authoring::handle_get_effect_console_with_state(author, params, state).await
         }
         "openrgb_status" => serialize_result(
             crate::domain::openrgb_setup::openrgb_status(&state.domains.devices).await,

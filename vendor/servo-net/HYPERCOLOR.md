@@ -1,0 +1,78 @@
+# Hypercolor patches to servo-net
+
+This directory vendors `servo-net` 0.9.0, Servo's `components/net` crate,
+from crates.io. The files are the published package exactly as
+`servo-net-0.9.0.crate` unpacks (checksum
+`4e4a81cdfd98a2462d0aa61223048c4a33cced3839b14f63034b988c8173456f`, upstream
+commit `d3c09dcb1e33f1106af961a2bb2e9db953b1edf8` per
+`.cargo_vcs_info.json`), without its `Cargo.lock` and plus this file. The
+root `Cargo.toml` swaps it in through `[patch.crates-io]`. The crate is
+excluded from the workspace and keeps upstream's formatting and MPL-2.0
+license headers.
+
+The commit that added this directory carries the published crate with no
+source edits. Each patch below lands in its own later commit, so
+`git log -p -- vendor/servo-net` from that commit on shows every change
+against the published crate.
+
+One build setting differs from the published manifest: `Cargo.toml` ends
+with a `[lints.rust]` table that allows warnings, because Cargo caps lints
+for crates.io dependencies but not for path dependencies.
+
+## Why it is vendored
+
+Effects and web pages come from strangers and run inside the home network.
+Servo asks its embedder about every load by URL, and a URL does not say
+where a connection goes: a public host name can resolve to a router, and
+can resolve differently a moment later. Only the code that opens the
+connection knows the address, and Servo gives embedders no say there.
+
+## Patches
+
+### 1. Ask the embedder about every address before connecting to it
+
+Files: `guarded_connect.rs` (new), `lib.rs`, `connector.rs`
+(`ServoHttpConnector`), and `websocket_loader.rs`.
+
+`servo-net` opens TCP connections in two places, the HTTP connector and the
+WebSocket loader, and no other Servo 0.9.0 crate this build enables opens
+one. Both now call `guarded_connect::connect`, which resolves the name, asks
+the filter set through `set_address_filter` about each address, and dials
+the address it asked about. There is no second lookup to answer
+differently. Until a filter is set, every connection is refused.
+
+The connect timeout still follows `network_connection_timeout`. Addresses
+are still tried one after another: upstream turned Happy Eyeballs off.
+
+A proxy would hide the real address from the filter, so Hypercolor starts
+Servo without one.
+
+### 2. Report the URL a redirect leads to
+
+File: `request_interceptor.rs`.
+
+Servo asks the embedder again at each redirect hop, and passed the URL the
+request started with every time. The embedder now sees the URL about to be
+fetched, so an effect cannot use a site it may reach as a bridge to one it
+may not.
+
+## Checking a new version
+
+After re-vendoring, look for new callers of `TcpStream::connect`,
+`UdpSocket`, `lookup_host`, and `HttpConnector` in every `servo-*` crate in
+the lockfile. A connection that does not go through `guarded_connect`
+escapes the policy. `servo_sandbox_tests` in `hypercolor-core` runs a page
+that tries every way out and counts the connections that arrive.
+
+## Removal rule
+
+Drop this directory and the `[patch.crates-io]` entry once a Servo release
+lets an embedder approve each address and reports redirect hops. Until then,
+bumping Servo means re-vendoring `servo-net` at the new version and
+reapplying each patch above in the same change. A patch entry for 0.9.0 does
+nothing for any other version, and `scripts/check-vendored-patches.sh` fails
+CI when a bump leaves it unused.
+
+`[patch]` only applies to builds of this workspace. A `hypercolor-core`
+built against the registry crate would not compile, since it calls
+`guarded_connect`; it cannot lose the policy silently.

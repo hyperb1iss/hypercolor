@@ -274,6 +274,7 @@ fn preview_effect_entry(effect_id: EffectId) -> EffectEntry {
             audio_reactive: false,
             screen_reactive: false,
             input_reactive: false,
+            network: hypercolor_types::effect_network::EffectNetwork::default(),
             source: EffectSource::Native {
                 path: "native/preview-sensors.wgsl".into(),
             },

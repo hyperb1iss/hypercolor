@@ -8,7 +8,10 @@ use hypercolor_types::layer::{LayerSource, SceneLayer};
 use hypercolor_types::library::{EffectPlaylist, PlaylistItemTarget};
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
 
-use super::{EffectContext, EffectRegistryPublication, EffectRegistryUpdate, InstalledEffect};
+use super::{
+    EffectContext, EffectRegistryPublication, EffectRegistryUpdate, InstalledEffect,
+    NetworkApprovalFile,
+};
 use crate::display_preferences::{
     AdmittedDisplayPreferencesEffectIdMigration, DisplayPreferencesEffectIdMigrationPublication,
     DisplayPreferencesStore, PersistedDisplayPreferencesEffectIdMigration,
@@ -29,6 +32,7 @@ pub(crate) struct EffectIdentityResources {
     display_preferences: Arc<RwLock<DisplayPreferencesStore>>,
     library_identity: Arc<dyn LibraryIdentityMigration>,
     playlist_runtime: Arc<tokio::sync::Mutex<PlaylistRuntimeState>>,
+    pub(super) network_approvals: NetworkApprovalFile,
 }
 
 impl EffectIdentityResources {
@@ -36,11 +40,13 @@ impl EffectIdentityResources {
         display_preferences: Arc<RwLock<DisplayPreferencesStore>>,
         library_identity: Arc<dyn LibraryIdentityMigration>,
         playlist_runtime: Arc<tokio::sync::Mutex<PlaylistRuntimeState>>,
+        network_approvals: NetworkApprovalFile,
     ) -> Self {
         Self {
             display_preferences,
             library_identity,
             playlist_runtime,
+            network_approvals,
         }
     }
 }

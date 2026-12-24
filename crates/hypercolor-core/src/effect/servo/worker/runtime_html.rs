@@ -509,6 +509,7 @@ mod tests {
             audio_reactive: true,
             screen_reactive: false,
             input_reactive: false,
+            network: hypercolor_types::effect_network::EffectNetwork::default(),
             source: EffectSource::Html {
                 path: PathBuf::from("effects/audio.html"),
             },
@@ -533,6 +534,7 @@ mod tests {
             audio_reactive: false,
             screen_reactive: false,
             input_reactive: false,
+            network: hypercolor_types::effect_network::EffectNetwork::default(),
             source: EffectSource::Html {
                 path: PathBuf::from("effects/ambient-audio.html"),
             },
@@ -557,6 +559,7 @@ mod tests {
             audio_reactive: false,
             screen_reactive: false,
             input_reactive: false,
+            network: hypercolor_types::effect_network::EffectNetwork::default(),
             source: EffectSource::Html {
                 path: PathBuf::from("effects/electric-colors.html"),
             },

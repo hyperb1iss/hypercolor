@@ -17,6 +17,7 @@ pub mod device;
 pub mod device_input;
 pub mod display;
 pub mod effect;
+pub mod effect_network;
 pub mod event;
 pub mod host_input;
 pub mod host_software;

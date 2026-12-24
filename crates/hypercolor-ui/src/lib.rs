@@ -41,6 +41,7 @@ pub mod layout_utils;
 pub mod live_uptime;
 pub mod media;
 pub mod nav;
+pub mod network_access;
 pub mod optimistic_controls;
 pub mod pages;
 pub mod pointer_gesture;

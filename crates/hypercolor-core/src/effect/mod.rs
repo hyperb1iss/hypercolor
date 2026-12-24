@@ -13,6 +13,7 @@ mod lightscript;
 mod loader;
 pub mod media;
 mod meta_parser;
+mod network_approvals;
 mod paths;
 mod pool;
 mod registry;
@@ -32,14 +33,18 @@ pub use factory::{
     create_renderer_for_metadata_with_effect_acceleration,
     resolve_effect_renderer_acceleration_mode,
 };
-pub use lightscript::{LightScriptFrameUpdateOptions, LightscriptRuntime, normalized_level_to_db};
+pub use lightscript::{
+    LightScriptFrameUpdateOptions, LightscriptRuntime, is_page_control_name, normalized_level_to_db,
+};
 pub use loader::{
     HtmlDiscoveryError, HtmlDiscoveryReport, bundled_html_effect_id, default_effect_search_paths,
-    load_html_effect_file, register_html_effects, register_html_effects_stepped,
+    describe_html_effect, load_html_effect_file, register_html_effects,
+    register_html_effects_stepped,
 };
 pub use meta_parser::{
     HtmlControlKind, HtmlControlMetadata, ParsedHtmlEffectMetadata, parse_html_effect_metadata,
 };
+pub use network_approvals::{NetworkApproval, NetworkApprovals};
 pub use paths::{
     EFFECTS_DIR_ENV, bundled_effects_root, bundled_screenshots_root, resolve_html_source_path,
     set_bundled_effects_root,

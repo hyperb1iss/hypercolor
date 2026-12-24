@@ -183,6 +183,7 @@ jobs:
               - 'sdk/shared/color-vectors.json'
               # Patched sources the daemon builds through [patch.crates-io].
               - 'vendor/libsqlite3-sys/**'
+              - 'vendor/servo-net/**'
               - 'vendor/servo-script/**'
             python:
               - 'python/**'
@@ -943,6 +944,14 @@ jobs:
           cargo test --locked -p hypercolor-core --features servo
           --test servo_integration_tests
           ${{ needs.changes.outputs.full == 'true' && '-- --include-ignored' || '' }}
+
+      # Pages that try every way out, judged by the connections that arrive.
+      - name: Run Servo sandbox tests
+        timeout-minutes: 10
+        run: >-
+          ./scripts/cargo-cache-build.sh
+          cargo test --locked -p hypercolor-core --features servo
+          --test servo_sandbox_tests
 
       - name: Run core Servo doc tests
         if: needs.changes.outputs.full == 'true'

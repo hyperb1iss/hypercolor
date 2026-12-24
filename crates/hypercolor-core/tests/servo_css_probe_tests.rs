@@ -331,6 +331,7 @@ fn probe_metadata(probe: &str, path: PathBuf) -> EffectMetadata {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Html { path },
         license: None,
     }

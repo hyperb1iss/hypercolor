@@ -32,7 +32,7 @@ use servo::{
 use tracing::warn;
 use tracing::{debug, trace};
 
-use super::delegate::HypercolorWebViewDelegate;
+use super::delegate::{HypercolorWebViewDelegate, PagelessLoads};
 #[cfg(feature = "servo-gpu-import")]
 use super::gpu_import_backend::{
     ServoFrameUnavailable, ServoGpuImportBackend, ServoGpuImportSessionContext,
@@ -43,6 +43,7 @@ use super::gpu_import_backend::{
     record_imported_frame,
 };
 use super::memory::ServoMemoryReportSnapshot;
+use super::page_access::PageAccess;
 #[cfg(feature = "servo-gpu-import")]
 use super::telemetry::record_servo_gpu_import_failure;
 use super::telemetry::{
@@ -175,11 +176,17 @@ fn trimmed_servo_preferences() -> Preferences {
         js_mem_gc_high_frequency_low_limit_mb: 64,
         js_mem_gc_low_frequency_heap_growth: 120,
         network_http_cache_disabled: true,
+        // Servo takes these from the environment by default. Through a proxy
+        // the only address left to check is the proxy's, so pages connect
+        // directly.
+        network_http_proxy_uri: String::new(),
+        network_https_proxy_uri: String::new(),
         // Disable subsystems Hypercolor does not use.
         devtools_server_enabled: false,
         dom_gamepad_enabled: false,
         dom_indexeddb_enabled: false,
         dom_serviceworker_enabled: false,
+        dom_sharedworker_enabled: false,
         dom_webgpu_enabled: false,
         dom_webrtc_enabled: false,
         dom_webrtc_transceiver_enabled: false,
@@ -401,11 +408,15 @@ impl ServoWorkerRuntime {
     fn new() -> Result<Self> {
         install_rustls_provider();
 
+        // Servo refuses every connection until this is set.
+        net::guarded_connect::set_address_filter(crate::internet_address::is_outside_home);
+
         let wake_signal = Arc::new(ServoWakeSignal::default());
         let servo = ServoBuilder::default()
             .preferences(trimmed_servo_preferences())
             .event_loop_waker(Box::new(ServoEventLoopWaker::new(Arc::clone(&wake_signal))))
             .build();
+        servo.set_delegate(Rc::new(PagelessLoads));
         Ok(Self {
             sessions: HashMap::new(),
             servo,
@@ -474,12 +485,14 @@ impl ServoWorkerRuntime {
                 ScheduledServoWork::Command(WorkerCommand::Load {
                     session_id,
                     html_path,
+                    access,
                     console,
                     width,
                     height,
                     response_tx,
                 }) => {
-                    let result = self.load_effect(session_id, &html_path, console, width, height);
+                    let result =
+                        self.load_effect(session_id, &html_path, access, console, width, height);
                     let _ = response_tx.send(result);
                 }
                 ScheduledServoWork::Command(WorkerCommand::LoadUrl {
@@ -747,6 +760,7 @@ impl ServoWorkerRuntime {
         &mut self,
         session_id: ServoSessionId,
         html_path: &Path,
+        access: PageAccess,
         console: Option<EffectConsoleSource>,
         width: u32,
         height: u32,
@@ -756,6 +770,7 @@ impl ServoWorkerRuntime {
         let session = self.session_mut(session_id)?;
         session.loaded_html_path = Some(html_path.to_path_buf());
         session.delegate.set_console_source(console);
+        session.delegate.set_access(access);
         debug!(
             ?session_id,
             url = %url,
@@ -807,6 +822,7 @@ impl ServoWorkerRuntime {
         // Arbitrary web pages are not effects; their console stays out of
         // the effect journal.
         session.delegate.set_console_source(None);
+        session.delegate.set_access(PageAccess::Web);
         debug!(url = %parsed_url, "Loading Servo URL");
         self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT)
             .context("failed to load Servo URL")?;

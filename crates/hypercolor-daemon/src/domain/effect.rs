@@ -8,12 +8,15 @@
 //! mutation, and ordered events.
 
 pub mod console;
+pub mod guest;
 mod identity;
+mod network_access;
 pub(crate) mod portable;
 
 pub(crate) use identity::{
     EffectIdMigrations, EffectIdentityResources, remap_effect_id, remap_layers,
 };
+pub(crate) use network_access::{NETWORK_APPROVALS_FILE, NetworkApprovalFile};
 
 use std::collections::HashMap;
 use std::fs;

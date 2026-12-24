@@ -269,6 +269,7 @@ fn html_metadata(path: PathBuf) -> EffectMetadata {
         audio_reactive: false,
         screen_reactive: false,
         input_reactive: false,
+        network: hypercolor_types::effect_network::EffectNetwork::default(),
         source: EffectSource::Html { path },
         license: None,
     }
@@ -297,6 +298,7 @@ fn attach_renderer_session(
     session
         .load_html_with_console(
             std::path::Path::new("test.html"),
+            hypercolor_types::effect_network::EffectNetwork::default(),
             crate::effect::console::EffectConsoleSource::verbatim("test", "test.html"),
         )
         .expect("test session should load");
@@ -864,6 +866,7 @@ fn destroy_discards_completed_load_task_before_it_is_polled() {
     session
         .load_html_with_console(
             std::path::Path::new("test.html"),
+            hypercolor_types::effect_network::EffectNetwork::default(),
             crate::effect::console::EffectConsoleSource::verbatim("test", "test.html"),
         )
         .expect("test session should load");

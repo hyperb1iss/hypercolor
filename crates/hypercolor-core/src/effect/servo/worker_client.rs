@@ -27,6 +27,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use super::memory::ServoMemoryReportSnapshot;
+use super::page_access::PageAccess;
 use crate::effect::console::EffectConsoleSource;
 use crate::effect::traits::EffectRenderOutput;
 use anyhow::{Context, Result, bail};
@@ -171,6 +172,7 @@ pub(super) enum WorkerCommand {
     Load {
         session_id: ServoSessionId,
         html_path: PathBuf,
+        access: PageAccess,
         console: Option<EffectConsoleSource>,
         width: u32,
         height: u32,
@@ -576,6 +578,7 @@ impl ServoWorkerClient {
         &self,
         session_id: ServoSessionId,
         html_path: &Path,
+        access: PageAccess,
         console: Option<EffectConsoleSource>,
         width: u32,
         height: u32,
@@ -587,6 +590,7 @@ impl ServoWorkerClient {
             WorkerCommand::Load {
                 session_id,
                 html_path: html_path.to_path_buf(),
+                access,
                 console,
                 width,
                 height,

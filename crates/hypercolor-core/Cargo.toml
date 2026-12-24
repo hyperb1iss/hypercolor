@@ -29,6 +29,7 @@ servo = [
     "dep:glow",
     "dep:surfman",
     "dep:servo-allocator",
+    "dep:servo-net",
     "hypercolor-gpu-frame/servo-context",
     # CPU readback and GPU import use the same windowless ANGLE context.
     "dep:hypercolor-windows-gpu-interop",
@@ -99,6 +100,7 @@ mdns-sd = { workspace = true }
 reqwest = { workspace = true }
 url = "2.5.8"
 nusb = { workspace = true }
+if-addrs = { workspace = true }
 realfft = { workspace = true }
 rustfft = { workspace = true }
 cpal = { workspace = true }
@@ -118,6 +120,7 @@ nvml-wrapper = { workspace = true }
 # Servo 0.6 made WebGL an opt-in feature (0.5 always built it). Every
 # shader effect goes through WebGL2, so the renderer must request it.
 servo = { workspace = true, features = ["baked-in-resources", "js_jit", "webgl"], optional = true }
+servo-net = { workspace = true, optional = true }
 # Pinned to match Servo's `Rc<dyn gleam::gl::Gl>` so the direct
 # glReadPixels path in servo/worker.rs can call into Servo's context.
 gleam = { version = "0.15", optional = true }
@@ -190,6 +193,13 @@ path = "tests/servo_integration_tests.rs"
 required-features = ["servo"]
 # One Servo runtime serves every case and must shut down before the process
 # exits; see the file's `main`.
+harness = false
+
+[[test]]
+name = "servo_sandbox_tests"
+path = "tests/servo_sandbox_tests.rs"
+required-features = ["servo"]
+# As above, and the file's `main` sets the address filter before Servo starts.
 harness = false
 
 [[test]]

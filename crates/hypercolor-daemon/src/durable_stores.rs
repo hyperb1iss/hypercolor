@@ -166,6 +166,16 @@ pub const DURABLE_STORES: &[DurableStore] = &[
         StoreRoot::Data,
         StoreLocation::Directory("effects"),
     ),
+    // Which effects the owner allowed onto the network. A release that does
+    // not read it lets none of them ask, and one that cannot parse it allows
+    // none.
+    unversioned(
+        "effect-network-access",
+        "json",
+        StoreOwner::Daemon,
+        StoreRoot::Data,
+        StoreLocation::File(crate::domain::effect::NETWORK_APPROVALS_FILE),
+    ),
     // Every layout record carries a required `version`, which every writer
     // sets to 1 (hypercolor_types::spatial::SpatialLayout has no constant).
     DurableStore {
