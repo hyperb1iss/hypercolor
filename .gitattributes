@@ -13,4 +13,3 @@
 
 # Preserve packaged upstream sources exactly, including their whitespace.
 vendor/servo-script/** whitespace=-blank-at-eol,-blank-at-eof
-vendor/tachys/** whitespace=-blank-at-eol
