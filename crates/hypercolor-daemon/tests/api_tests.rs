@@ -3907,6 +3907,7 @@ async fn install_effect_upload_explains_what_is_not_a_site() {
     <meta name="hypercolor-version" content="1" />
     <title>Nosy</title>
     <meta network-access="http://192.168.1.1" />
+    <meta property="location" label="Where" type="text" default="home" />
   </head>
   <body><canvas id="exCanvas"></canvas><script>console.log("ok")</script></body>
 </html>"#;
@@ -3918,6 +3919,7 @@ async fn install_effect_upload_explains_what_is_not_a_site() {
     let body = body_json(response).await.to_string();
     assert!(body.contains("192.168.1.1"), "{body}");
     assert!(body.contains("api.example.com"), "{body}");
+    assert!(body.contains(r#"Control \"location\""#), "{body}");
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use hypercolor_core::effect::console::EffectConsoleJournal;
 use hypercolor_core::effect::{
-    HtmlControlKind, ParsedHtmlEffectMetadata, parse_html_effect_metadata,
+    HtmlControlKind, ParsedHtmlEffectMetadata, is_page_control_name, parse_html_effect_metadata,
 };
 use hypercolor_types::api::scene::{
     ApplyEffectRequest as SceneApplyEffectRequest, ApplyEffectResponse as SceneApplyEffectResponse,
@@ -745,6 +745,13 @@ fn validate_uploaded_html(html: &str) -> Result<ValidatedUploadedHtml, Vec<Strin
         if !seen_controls.insert(control.property.clone()) {
             errors.push(format!(
                 "Duplicate control property \"{}\"",
+                control.property
+            ));
+        }
+
+        if !is_page_control_name(&control.property) {
+            errors.push(format!(
+                "Control \"{}\" has the name of something every page already has; rename it",
                 control.property
             ));
         }

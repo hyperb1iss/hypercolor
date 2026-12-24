@@ -50,6 +50,17 @@ const MEL_RUNNING_MAX_FLOOR: f32 = 0.001;
 const SPECTRUM_BASS_END: usize = 40;
 const SPECTRUM_MID_END: usize = 130;
 
+/// Page globals a script can never replace. Writing to `location` navigates
+/// the page, or runs a `javascript:` address in it, and writes to the others
+/// do nothing, so a control with one of these names cannot work.
+const PAGE_GLOBALS: [&str; 4] = ["document", "location", "top", "window"];
+
+/// Whether an effect page can receive a control under this name.
+#[must_use]
+pub fn is_page_control_name(name: &str) -> bool {
+    !PAGE_GLOBALS.contains(&name)
+}
+
 #[cfg(feature = "servo")]
 pub(in crate::effect) fn control_js_literal(
     value: &ControlValue,
@@ -1031,7 +1042,10 @@ impl LightscriptRuntime {
     ) -> BTreeMap<String, serde_json::Value> {
         let mut changed_controls = BTreeMap::new();
         let mut accepted = Vec::new();
-        for (name, value) in controls {
+        for (name, value) in controls
+            .iter()
+            .filter(|(name, _)| is_page_control_name(name))
+        {
             let changed = self
                 .last_controls
                 .get(name)

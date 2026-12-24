@@ -33,7 +33,9 @@ pub use factory::{
     create_renderer_for_metadata_with_effect_acceleration,
     resolve_effect_renderer_acceleration_mode,
 };
-pub use lightscript::{LightScriptFrameUpdateOptions, LightscriptRuntime, normalized_level_to_db};
+pub use lightscript::{
+    LightScriptFrameUpdateOptions, LightscriptRuntime, is_page_control_name, normalized_level_to_db,
+};
 pub use loader::{
     HtmlDiscoveryError, HtmlDiscoveryReport, bundled_html_effect_id, default_effect_search_paths,
     load_html_effect_file, register_html_effects, register_html_effects_stepped,
