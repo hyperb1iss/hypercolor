@@ -238,6 +238,8 @@ fn StrandedComponents(
             return;
         };
         busy.set(true);
+        // Taken before the wait: the panel may be gone when its turn comes.
+        let stranded = stranded.get_value();
         leptos::task::spawn_local(async move {
             let _turn = WIRING_WRITES.lock().await;
             let removed = rewire(&device.id, |current| {
@@ -245,8 +247,7 @@ fn StrandedComponents(
                     .bindings
                     .iter()
                     .filter(|binding| {
-                        !stranded.with_value(|stranded| stranded.contains(binding))
-                            || binding_fits_slot(binding, &current.slots)
+                        !stranded.contains(binding) || binding_fits_slot(binding, &current.slots)
                     })
                     .map(rebind)
                     .collect()

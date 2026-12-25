@@ -118,3 +118,25 @@ test("a slider's thumb stays clear of the label above it", async ({ page }) => {
   });
   expect(clearance).toBeGreaterThan(2);
 });
+
+test("presets that arrive after the page is left do not stop the app", async ({ page }) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await openControls(page, { surface: "effects" });
+  const held = [];
+  await page.route("**/api/v1/effects/*/presets", (route) => { held.push(route); });
+  await page.getByRole("tab", { name: "Primary lights", exact: true }).click();
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+
+  await page.getByRole("link", { name: "Devices", exact: true }).click();
+  await expect(page).toHaveURL(/\/devices$/);
+  await Promise.all(held.map((route) => route.fulfill({ json: {
+    data: { items: [] },
+    meta: { api_version: "v1", request_id: "late_presets", timestamp: "2026-12-24T00:00:00Z" },
+  } })));
+  await settle(page);
+
+  expect(errors).toEqual([]);
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+});
