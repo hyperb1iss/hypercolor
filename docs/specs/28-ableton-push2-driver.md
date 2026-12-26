@@ -687,6 +687,10 @@ fn xor_shape_line(line: &mut [u8; 2048]) {
 
 USB-powered brightness is capped at ~100 (~7% of max).
 
+The daemon drives this at runtime through `encode_display_backlight`, scaling
+0 to 100 percent onto 0 to 255, and leaves the LED brightness (0x06) alone.
+Shutdown sets it back to 255 before the device returns to Live.
+
 ### 8.6 Integration with Hypercolor
 
 The display maps to the existing `write_display_frame` / `encode_display_frame` path:

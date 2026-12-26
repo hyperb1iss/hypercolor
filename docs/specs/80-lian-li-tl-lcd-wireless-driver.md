@@ -348,10 +348,12 @@ fn encode_display_setting(&self, _setting: DisplaySetting)
     -> Option<Vec<ProtocolCommand>> { None }
 ```
 
-v1 uses this only from init sequences (each LCD protocol sets its own
-defaults). Software brightness via the daemon's byte-space LUT remains
-authoritative. Surfacing hardware brightness/rotation through the displays
-API is future work; the hook exists so it lands without another trait change.
+v1 used this only from init sequences (each LCD protocol sets its own
+defaults), with software brightness authoritative. Brightness has since become
+a runtime control: `Protocol::encode_display_backlight(percent)` replaces the
+`Brightness` setting above, the daemon sends it with display frames, and a
+screen that reports `features.display_backlight` no longer has its pixels
+dimmed. Rotation is still init only.
 
 ### 4.5 Protocol plumbing: responses, timeouts, read sizing
 
@@ -1274,10 +1276,11 @@ every L-Connect install and multiple public repos.
   read. Max JPEG payload: **101,888 bytes**; larger frames are a
   `PayloadTooLarge` error, prevented upstream by the daemon's encoded-size
   budget (§10). 400x400 at quality ~85 lands ~30–60 KB, comfortably inside.
-- **Settings:** Brightness/Rotate map to the §4.4 `DisplaySetting` hook, with
-  the firmware brightness LUT owned by this protocol. Init sets brightness
-  100 (hardware) and rotation 0; the daemon's software LUT stays the runtime
-  brightness authority.
+- **Settings:** the firmware brightness LUT is owned by this protocol. Init
+  sets brightness 100 (hardware) and rotation 0. At runtime the daemon drives
+  the backlight through `encode_display_backlight` (§4.4), and level 0 turns it
+  off. The panel has no picture of its own to return to, so shutdown leaves the
+  level where it is.
 - **Capabilities:** as §5.6 but the panel refreshes at 60 Hz; frame delivery
   stays daemon-capped (`max_fps: 30`, revisit upward after hardware
   measurement — never downward).

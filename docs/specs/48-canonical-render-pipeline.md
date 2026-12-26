@@ -200,8 +200,13 @@ not feed back into hardware output.
 Display-face canvases follow the same non-premultiplied sRGB RGBA convention
 until a device worker performs a device-specific transform such as viewport
 sampling, circular masking, JPEG encoding, or USB packetization. Display output
-brightness is an LCD policy: it scales encoded sRGB bytes before JPEG output
-so display previews and physical LCDs stay predictable. LED brightness is a
+brightness is an LCD policy. A screen whose driver reports
+`features.display_backlight` carries it on the backlight and gets its pixels at
+full range; any other screen has its encoded sRGB bytes scaled before JPEG
+output. Either way display previews and physical LCDs stay predictable. A screen
+with nothing to show (output is off, or the zone that places it renders nothing)
+is published as `DisplayZoneFrame::Dark`, which turns a backlight off, while an
+effect that draws black is an ordinary frame on a lit screen. LED brightness is a
 separate hardware-output policy that decodes sampled sRGB into linear light
 before applying device/output shaping. Display output may run at a different
 cadence than LED output, but it must yield to overdue LED frames on shared

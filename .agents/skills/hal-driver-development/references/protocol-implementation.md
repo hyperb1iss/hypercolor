@@ -39,7 +39,8 @@ Provided, and when to override:
 | `frame_write_finished` | You track what the device is showing and write only changes |
 | `session_restart` | Only a fresh connect recovers the device. Return the reason; the actor ends the session and the lifecycle reconnects |
 | `clear_on_shutdown` | A black frame at disconnect would light or activate an idle device (`asus/neo.rs`) |
-| `encode_display_payload_into` | The device has a pixel display. This is the only display hook |
+| `encode_display_payload_into` | The device has a pixel display |
+| `encode_display_backlight` | The display's backlight has a level command. Set `features.display_backlight` with it |
 | `encode_brightness`, `encode_scroll_*` | Leave them alone unless you are also wiring a caller. The daemon has no path that calls them |
 
 ## Lifecycle
@@ -211,6 +212,16 @@ Use the helpers in `src/display/` for the wire:
 Set `features.max_display_frame_len` when the wire format caps the JPEG. The
 encoder steps quality down to fit and drops a frame that cannot, instead of
 truncating it.
+
+A panel with a backlight command implements `encode_display_backlight(percent)`
+and sets `features.display_backlight`. The daemon then stops dimming that
+panel's pixels and sends the user's brightness as the level, after the frame it
+belongs to. 0 must turn the light off, and every other percent must leave it
+lit; `display::backlight_curve` does both for a panel with its own scale. The
+daemon asks for 0 when the screen has nothing to show, which is not the same as
+a black picture, and repeats it with each static refresh. A refused level is
+logged and the frame still counts as delivered. If the panel returns to its own
+picture at disconnect, put the light back to full in `shutdown_sequence`.
 
 Some panels accept a frame in the wrong orientation silently and keep playing
 their idle animation. Declare the surface the firmware decodes, and let the

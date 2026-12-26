@@ -629,8 +629,8 @@ Palette behaves differently in shader vs. canvas contexts because the rendering 
 Effect canvases and display-face canvases are authored as non-premultiplied
 sRGB RGBA. Authors should emit normal browser colors and let Hypercolor's
 output stages adapt them: LED output performs linear-light hardware shaping,
-while LCD display brightness intentionally scales encoded sRGB bytes before
-JPEG transport.
+while LCD display brightness drives the screen's backlight where its driver has
+one, and otherwise scales encoded sRGB bytes before JPEG transport.
 
 ### 8.1 In Shader Effects
 

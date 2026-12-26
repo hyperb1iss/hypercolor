@@ -206,7 +206,7 @@ wrong geometry (lian-li-linux issues 23 and 55).
 | 1 | StopPlay | none | Stop any H.264 playback another host left running, then pause 150 ms |
 | 2 | GetVer | none | Read the firmware string |
 | 3 | FrameRate | 120 | What lian-li-linux sends |
-| 4 | Brightness | 100 | Normalize the backlight; the daemon's software brightness is the runtime authority |
+| 4 | Brightness | 100 | Start with the backlight at full; the daemon sets it from the first frame on |
 | 5 | SetClock | local time, mode 2 | What lian-li-linux sends before stopping the clock |
 | 6 | StopClock | 0 | Keep the clock overlay off the frames |
 | 7 | PushPng | transparent 480x1920 RGBA PNG | Clear any overlay a previous host left |
@@ -278,8 +278,11 @@ animation. The next session's init clears both layers.
 
 ### 5.6 Brightness and rotation
 
-`supports_brightness` is false: the daemon applies brightness in software,
-and init pins the backlight at 100. Rotate is never sent; the firmware's
+`supports_brightness` is false, because it is about LEDs. The screen's
+brightness is its backlight: `features.display_backlight` is set, the daemon
+sends Brightness 0 to 100 with display frames through
+`encode_display_backlight`, and 0 turns the light off. Shutdown leaves the level
+where it is, for the same reason as section 5.5. Rotate is never sent; the firmware's
 behavior under rotation is unverified, and portrait is the only geometry
 known to decode.
 

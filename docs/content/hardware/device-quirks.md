@@ -45,6 +45,18 @@ Every one of these fans reports the same serial number, so Hypercolor tells them
 
 The PrismRGB Prism 8 is a rebranded Nollie 8 v2. The device list shows the name on your box, and the matrix lists both together. Hypercolor limits its brightness to 75 percent, because the controller has less power to spare than others.
 
+## Screens: which ones go fully dark
+
+A black picture on an LCD still glows, because the light behind the picture stays on. On these screens Hypercolor controls that light:
+
+- Ableton Push 2
+- Corsair iCUE LINK, Nautilus, Elite Capellix, and XD6 screens
+- Lian Li TL screens, wired and wireless, and the 8.8" Universal Screen
+
+The screen's own brightness, on the Devices page, sets the light directly. The light turns off when you pause or stop output, when the screen's zone is off or shows nothing, and when the screen's brightness is 0. It also turns off when the computer locks or sleeps, if [that action](@/guide/configuration.md#session) is `off`; `dim` lowers your lights and leaves screens as they are. It stays on for an effect that draws black, and while output is paused on a color other than black.
+
+The Corsair XC7 and the Thermalright screens have no backlight control in Hypercolor yet. There, brightness darkens the picture instead, and a dark screen keeps a faint glow.
+
 ## Thermalright cooler screens: one ID, several sizes
 
 Thermalright uses the USB ID `0416:5302` for screens of different sizes. Hypercolor drives the 320×240 ones, such as the Frozen Warframe. It recognizes the 1280×480 and 240×240 models but does not draw on them yet.

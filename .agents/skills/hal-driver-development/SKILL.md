@@ -70,7 +70,8 @@ in `references/hardware-lessons.md`.
    decode them again. If the device runs its own gamma curve, report
    `DeviceColorSpace::Srgb` in `capabilities()`.
 3. **Set hardware brightness to full in `init_sequence`.** Nothing in the
-   daemon calls `encode_brightness` today.
+   daemon calls `encode_brightness` today. A screen's backlight is the
+   exception: the daemon drives it through `encode_display_backlight`.
 4. **You reorder the channels.** `SegmentInfo::color_format` describes the
    wire; no shared stage converts for you.
 5. **A missing topology reply fails init.** Never fall through to a connected
