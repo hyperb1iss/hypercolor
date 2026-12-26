@@ -57,6 +57,19 @@ enum DisplayWrite {
     Revoked,
 }
 
+/// The backlight level to send once a picture was `written`.
+///
+/// A picture that never arrived does not get its light, except for off: a
+/// screen that should show nothing is better dark on the wrong picture, and
+/// a lit level still being retried must not outlive it.
+fn level_after(written: &Result<DisplayWrite>, level: Option<u8>) -> Option<u8> {
+    match written {
+        Ok(DisplayWrite::Sent) => level,
+        Ok(DisplayWrite::Revoked) => None,
+        Err(_) => level.filter(|level| *level == 0),
+    }
+}
+
 impl UsbBackend {
     fn command_response(
         device_id: DeviceId,
@@ -444,26 +457,24 @@ impl UsbBackend {
             };
 
             record_usb_display_lane(Duration::ZERO, false);
-            match Self::run_device_display_frame(
+            let written = Self::run_device_display_frame(
                 device_id,
                 protocol.as_ref(),
                 transport.as_ref(),
                 &frame,
                 &mut display_commands,
             )
-            .await
-            {
-                Ok(DisplayWrite::Sent) => {
-                    backlight
-                        .follow(
-                            device_id,
-                            protocol.as_ref(),
-                            transport.as_ref(),
-                            frame.payload.backlight,
-                        )
-                        .await;
-                }
-                Ok(DisplayWrite::Revoked) => {}
+            .await;
+            backlight
+                .follow(
+                    device_id,
+                    protocol.as_ref(),
+                    transport.as_ref(),
+                    level_after(&written, frame.payload.backlight),
+                )
+                .await;
+            match written {
+                Ok(DisplayWrite::Sent | DisplayWrite::Revoked) => {}
                 Err(error) => {
                     warn!(
                         device_id = %device_id,
@@ -689,26 +700,24 @@ impl UsbBackend {
                     .await?;
                     record_usb_display_lane(wait_for_led_started.elapsed(), delayed_for_led);
 
-                    match Self::run_device_display_frame(
+                    let written = Self::run_device_display_frame(
                         device_id,
                         protocol.as_ref(),
                         transport.as_ref(),
                         &frame,
                         &mut display_commands,
                     )
-                    .await
-                    {
-                        Ok(DisplayWrite::Sent) => {
-                            backlight
-                                .follow(
-                                    device_id,
-                                    protocol.as_ref(),
-                                    transport.as_ref(),
-                                    frame.payload.backlight,
-                                )
-                                .await;
-                        }
-                        Ok(DisplayWrite::Revoked) => {}
+                    .await;
+                    backlight
+                        .follow(
+                            device_id,
+                            protocol.as_ref(),
+                            transport.as_ref(),
+                            level_after(&written, frame.payload.backlight),
+                        )
+                        .await;
+                    match written {
+                        Ok(DisplayWrite::Sent | DisplayWrite::Revoked) => {}
                         Err(error) => {
                             warn!(
                                 device_id = %device_id,

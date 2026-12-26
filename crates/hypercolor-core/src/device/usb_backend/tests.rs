@@ -735,6 +735,32 @@ async fn a_newer_picture_replaces_the_backlight_level_still_being_retried() {
     }
 }
 
+/// The screen refused to light, and then the black picture that followed
+/// never arrived. The light it still owes must not come on over it.
+#[tokio::test(start_paused = true)]
+async fn a_failed_black_picture_still_turns_the_backlight_off() {
+    for parallel in [false, true] {
+        let transport = Arc::new(
+            RecordingTransport::default()
+                .with_parallel_transfer_lanes_if(parallel)
+                .with_failed_transfer_type(TransferType::HidReport)
+                .with_failed_transfer_limit(1)
+                .with_failed_bulk_send_attempt(2),
+        );
+        let written = write_pictures(
+            parallel,
+            transport,
+            &[(0xD1, Some(100), 1), (0xD2, Some(0), 1), (0xD3, None, 1)],
+        )
+        .await;
+        assert_eq!(
+            written,
+            vec![vec![0xD1], vec![0], vec![0xD3]],
+            "parallel lanes: {parallel}"
+        );
+    }
+}
+
 #[test]
 fn transient_and_fatal_frame_write_errors_classify_transport_liveness() {
     let transient_errors = [
@@ -3582,6 +3608,7 @@ struct RecordingTransport {
     bulk_send_release: Option<Arc<Notify>>,
     primary_send_attempts: AtomicUsize,
     bulk_send_attempts: AtomicUsize,
+    failed_bulk_send_attempt: Option<usize>,
     failed_primary_send_attempt: Option<usize>,
     failed_primary_send_error: Option<InjectedPrimaryFailure>,
 }
@@ -3624,6 +3651,11 @@ impl RecordingTransport {
 
     const fn with_failed_transfer_limit(mut self, sends: usize) -> Self {
         self.failed_transfer_limit = Some(sends);
+        self
+    }
+
+    const fn with_failed_bulk_send_attempt(mut self, attempt: usize) -> Self {
+        self.failed_bulk_send_attempt = Some(attempt);
         self
     }
 
@@ -3702,9 +3734,14 @@ impl Transport for RecordingTransport {
         transfer_type: TransferType,
     ) -> std::result::Result<(), TransportError> {
         if transfer_type == TransferType::Bulk {
-            self.bulk_send_attempts.fetch_add(1, Ordering::Relaxed);
+            let attempt = self.bulk_send_attempts.fetch_add(1, Ordering::Relaxed) + 1;
             if let Some(release) = &self.bulk_send_release {
                 release.notified().await;
+            }
+            if self.failed_bulk_send_attempt == Some(attempt) {
+                return Err(TransportError::IoError {
+                    detail: format!("injected bulk send failure on attempt {attempt}"),
+                });
             }
         }
         assert_ne!(

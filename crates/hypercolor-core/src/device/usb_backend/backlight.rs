@@ -24,7 +24,7 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// nothing else would come along to put a screen out, or to light it.
 #[derive(Default)]
 pub(super) struct BacklightLane {
-    /// The level of the last picture delivered this session.
+    /// The level the screen should be at.
     wanted: Option<u8>,
     /// Set while the device has yet to take that level.
     retry: Option<Retry>,
@@ -37,7 +37,7 @@ struct Retry {
 }
 
 impl BacklightLane {
-    /// Bring the backlight to the level of the picture just delivered.
+    /// Bring the backlight to `level`, which came with the last picture.
     pub(super) async fn follow(
         &mut self,
         device_id: DeviceId,
@@ -70,7 +70,7 @@ impl BacklightLane {
         }
     }
 
-    /// Send the level of the last delivered picture.
+    /// Send the level the screen should be at.
     pub(super) async fn send(
         &mut self,
         device_id: DeviceId,
