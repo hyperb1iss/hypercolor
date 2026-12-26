@@ -40,7 +40,9 @@ This covers boards with an IT5702 (`0x5702`) or IT8297 (`0x8297`) lighting contr
 - **D_LED1** and **D_LED2** are the two addressable headers. Each one shows 120 lights until you open the board on the **Devices** page and say which fans or strips are plugged in.
 - **LED 1** to **LED 5** and **LED 8** are the 12 V headers and the lights on the board itself, with one color each. Which ones are connected depends on the board. The rest do nothing.
 
-After Hypercolor stops, the lights stay off until you shut the PC down and start it again. The board's own lighting should then come back.
+Some boards have a second controller. It shows up as its own device with **LED 1** to **LED 8** and no addressable headers.
+
+After Hypercolor stops, the lights stay off until it runs again. To get the board's own lighting back, shut the PC down and start it. If Hypercolor is still running when you shut down, the lights can keep their last colors while the PC is off.
 
 Newer boards with an IT5711 (`0x5711`) are not supported yet. Use the [OpenRGB fallback](@/hardware/openrgb-fallback.md) for those.
 

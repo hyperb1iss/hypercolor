@@ -166,7 +166,7 @@ A test checks every command of an init, a full frame and a shutdown against a li
 
 **First frame.** If the firmware speaks LampArray, its LampArray mode is turned off first, so Windows Dynamic Lighting does not write over the frame. This depends on the identity reply, so it cannot be part of the fixed init list.
 
-**Shutdown.** Both headers go back to their built-in effects. Init cleared those, so the lights stay off until the next power cycle, when the board should load its own setting again (section 10, step 8). A controller that never identified itself is left alone.
+**Shutdown.** Both headers go back to their built-in effects. Init cleared those, so the lights stay off until the driver runs again or the PC restarts from a full shutdown, when the board loads its own setting (section 10). A controller that never identified itself is left alone.
 
 ---
 
@@ -258,6 +258,14 @@ Close RGB Fusion, SignalRGB and OpenRGB first.
 6. Stop Hypercolor, then start it again without a reboot.
 7. Show a still colour, put the PC to sleep and wake it. The colour must come back on both headers and the onboard zones.
 8. Shut down and cut the power. The board's own lighting must come back as it was before the test.
+
+### Results through the daemon
+
+One B760 GAMING X DDR4 (`IT5701-GIGABYTE V3.5.7.0`) on Windows 11, with two fans on `D_LED1` that share one signal:
+
+- **Fans.** Two 16-LED fans were attached to `D_LED1` and placed in the layout through the API. Solid red and a rainbow were correct on both.
+- **Sleep (step 7).** Solid red came back on `D_LED1` after waking, once the Windows session monitor reported the sleep (#760). The board shows its own rainbow until Windows is awake.
+- **Shutdown (step 8).** With the daemon still running, the fans kept their last colours while the PC was off. The board's own lighting returned at the next start. The power was not cut at the wall.
 
 ---
 
