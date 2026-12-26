@@ -592,12 +592,14 @@ fn zone_preview_frame_from_display(
     timestamp_ms: u32,
 ) -> Option<CanvasFrame> {
     match frame {
-        DisplayZoneFrame::Canvas(frame) => Some(CanvasFrame::from_surface(
-            frame
-                .surface()
-                .clone()
-                .with_frame_metadata(frame_number, timestamp_ms),
-        )),
+        DisplayZoneFrame::Canvas(frame) | DisplayZoneFrame::Dark(frame) => {
+            Some(CanvasFrame::from_surface(
+                frame
+                    .surface()
+                    .clone()
+                    .with_frame_metadata(frame_number, timestamp_ms),
+            ))
+        }
         // A finalized panel frame and a canvas still to be cropped are not
         // pictures of the zone.
         DisplayZoneFrame::Yuv420(_) | DisplayZoneFrame::Backdrop(_) => None,
@@ -660,7 +662,8 @@ fn should_publish_display_zone_frame(
     use hypercolor_core::bus::DisplayZoneFrame;
 
     match (current, next) {
-        (DisplayZoneFrame::Canvas(current), DisplayZoneFrame::Canvas(next)) => {
+        (DisplayZoneFrame::Canvas(current), DisplayZoneFrame::Canvas(next))
+        | (DisplayZoneFrame::Dark(current), DisplayZoneFrame::Dark(next)) => {
             should_publish_canvas_frame(current, next)
         }
         (DisplayZoneFrame::Yuv420(current), DisplayZoneFrame::Yuv420(next)) => {

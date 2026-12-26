@@ -204,9 +204,9 @@ fn assert_canvas_frame_color(frame: &CanvasFrame, color: [u8; 3]) {
     );
 }
 
-fn assert_display_zone_frame_black(frame: &DisplayZoneFrame) {
-    let DisplayZoneFrame::Canvas(frame) = frame else {
-        panic!("test display zone frame should be a canvas");
+fn assert_display_zone_frame_dark(frame: &DisplayZoneFrame) {
+    let DisplayZoneFrame::Dark(frame) = frame else {
+        panic!("a screen should go dark while output is off");
     };
     assert_canvas_frame_black(frame);
 }
@@ -6733,7 +6733,7 @@ async fn pausing_output_darkens_display_zones_without_an_active_effect() {
     let response_json = body_json(response).await;
     assert_eq!(response_json["data"]["power"], "paused");
     assert!(state.output_power.snapshot().manually_paused());
-    assert_display_zone_frame_black(&zone_receiver.borrow());
+    assert_display_zone_frame_dark(&zone_receiver.borrow());
     let snapshot = runtime_state::load(&state.runtime_state_path)
         .expect("runtime snapshot should load")
         .expect("pause should persist runtime state");

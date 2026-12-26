@@ -119,6 +119,7 @@ enum CapturedDisplayFrameSource {
 struct DisplayFrameInputState {
     source: CapturedDisplayFrameSource,
     brightness_factor: u16,
+    backlight: Option<u8>,
     geometry: DisplayGeometry,
     /// The viewport the worker applies, and whether the backdrop under it
     /// arrived already cropped.
@@ -188,7 +189,8 @@ impl CapturedDisplayFrameSource {
 impl DisplayFrameInputState {
     fn matches(&self, frames: &DisplayWorkerFrameSet, target: &DisplayTarget) -> bool {
         self.source.matches(&frames.source)
-            && self.brightness_factor == display_brightness_factor(target.brightness)
+            && self.brightness_factor == display_brightness_factor(target.pixel_brightness())
+            && self.backlight == target.backlight_level(frames)
             && self.geometry == target.geometry
             && self.viewport == source_viewport_signature(&frames.source)
     }
@@ -196,7 +198,8 @@ impl DisplayFrameInputState {
     fn capture(frames: &DisplayWorkerFrameSet, target: &DisplayTarget) -> Self {
         Self {
             source: CapturedDisplayFrameSource::capture(&frames.source),
-            brightness_factor: display_brightness_factor(target.brightness),
+            brightness_factor: display_brightness_factor(target.pixel_brightness()),
+            backlight: target.backlight_level(frames),
             geometry: target.geometry,
             viewport: source_viewport_signature(&frames.source),
         }
@@ -223,7 +226,9 @@ fn source_viewport_signature(
                 display_viewport_signature(&backdrop.viewport),
                 backdrop.cropped,
             )),
-            DisplayZoneFrame::Canvas(_) | DisplayZoneFrame::Yuv420(_) => None,
+            DisplayZoneFrame::Canvas(_)
+            | DisplayZoneFrame::Yuv420(_)
+            | DisplayZoneFrame::Dark(_) => None,
         },
     }
 }
@@ -292,7 +297,9 @@ pub(super) fn display_source_identity(source: &CanvasFrame) -> DisplaySourceIden
 
 pub(super) fn display_zone_source_identity(source: &DisplayZoneFrame) -> DisplaySourceIdentity {
     match source {
-        DisplayZoneFrame::Canvas(source) => display_source_identity(source),
+        DisplayZoneFrame::Canvas(source) | DisplayZoneFrame::Dark(source) => {
+            display_source_identity(source)
+        }
         DisplayZoneFrame::Backdrop(source) => display_source_identity(&source.frame),
         DisplayZoneFrame::Yuv420(source) => DisplaySourceIdentity::Yuv420 {
             storage: source.storage_identity(),
@@ -321,7 +328,9 @@ fn display_zone_source_content_matches(
     source: &DisplayZoneFrame,
 ) -> bool {
     match source {
-        DisplayZoneFrame::Canvas(source) => display_source_content_matches(captured, source),
+        DisplayZoneFrame::Canvas(source) | DisplayZoneFrame::Dark(source) => {
+            display_source_content_matches(captured, source)
+        }
         DisplayZoneFrame::Backdrop(source) => {
             display_source_content_matches(captured, &source.frame)
         }
@@ -346,7 +355,9 @@ fn display_source_content_hash(source: &CanvasFrame) -> u64 {
 
 fn display_zone_source_content_hash(source: &DisplayZoneFrame) -> u64 {
     match source {
-        DisplayZoneFrame::Canvas(source) => display_source_content_hash(source),
+        DisplayZoneFrame::Canvas(source) | DisplayZoneFrame::Dark(source) => {
+            display_source_content_hash(source)
+        }
         DisplayZoneFrame::Backdrop(source) => display_source_content_hash(&source.frame),
         DisplayZoneFrame::Yuv420(source) => source.storage_identity().id,
     }
@@ -456,7 +467,7 @@ async fn run_display_worker(
     let mut delivered_frame_number = 0_u64;
     let mut last_delivered_payload = None::<Arc<OwnedDisplayFramePayload>>;
     let mut last_delivered_preview_jpeg = None::<Arc<Vec<u8>>>;
-    // Whether a screen at zero brightness has been sent its black frame.
+    // Whether a screen that shows nothing has been sent its black frame.
     // Until it has, nothing is skipped: the panel may still be lit.
     let mut dark_delivered = false;
 
@@ -548,21 +559,21 @@ async fn run_display_worker(
             continue;
         };
 
-        let zero_brightness_output = display_brightness_factor(target.brightness) == 0;
+        let shows_nothing = target.shows_nothing(&frames);
         let input_matches = last_delivered_input
             .as_ref()
             .is_some_and(|previous| previous.matches(&frames, &target));
-        if zero_brightness_output && dark_delivered {
+        if shows_nothing && dark_delivered {
             trace!(
                 device = %target.name,
                 backend_id = %backend_key,
                 device_id = %device_id,
                 target_fps,
-                "skipping zero-brightness display frame"
+                "skipping dark display frame"
             );
             continue;
         }
-        if input_matches && (!zero_brightness_output || dark_delivered) {
+        if input_matches && !shows_nothing {
             trace!(
                 device = %target.name,
                 backend_id = %backend_key,
@@ -574,7 +585,7 @@ async fn run_display_worker(
         }
         let encode_source = frames.source.clone();
         let geometry = target.geometry;
-        let brightness = target.brightness;
+        let brightness = target.pixel_brightness();
         let frame_format = target.frame_format;
         let include_preview_jpeg = target.frame_format == DisplayFrameFormat::Jpeg
             || display_frames.read().await.has_subscriber(device_id);
@@ -583,9 +594,9 @@ async fn run_display_worker(
             let mut encode_state = encode_state;
             // A frame finalized for the panel carries the brightness it was
             // finalized at, and a lane can still hold one from before the
-            // panel was turned down. At zero brightness the answer is black
+            // panel was turned down. A screen that shows nothing gets black
             // whatever arrived.
-            let encoded = if zero_brightness_output {
+            let encoded = if shows_nothing {
                 super::encode::encode_black_frame(
                     &geometry,
                     frame_format,
@@ -654,6 +665,7 @@ async fn run_display_worker(
             width: target.geometry.width,
             height: target.geometry.height,
             data: Arc::clone(&payload_data),
+            backlight: target.backlight_level(&frames),
         });
         let preview_jpeg = match payload.format {
             DisplayFrameFormat::Jpeg => Some(Arc::clone(&payload_data)),
@@ -685,7 +697,7 @@ async fn run_display_worker(
             continue;
         }
         record_display_write_success(&display_frames).await;
-        dark_delivered = zero_brightness_output;
+        dark_delivered = shows_nothing;
         last_delivered_input = Some(DisplayFrameInputState::capture(&frames, &target));
         next_hold_refresh_at = static_hold_refresh_deadline(
             &power_state,
@@ -743,13 +755,15 @@ fn encode_source_frame(
             }
         }
         DisplayWorkerFrameSource::Direct(frame) => match frame.as_ref() {
-            DisplayZoneFrame::Canvas(frame) => encode_finalized_canvas_frame(
-                frame,
-                geometry,
-                frame_format,
-                include_preview_jpeg,
-                encode_state,
-            ),
+            DisplayZoneFrame::Canvas(frame) | DisplayZoneFrame::Dark(frame) => {
+                encode_finalized_canvas_frame(
+                    frame,
+                    geometry,
+                    frame_format,
+                    include_preview_jpeg,
+                    encode_state,
+                )
+            }
             DisplayZoneFrame::Yuv420(frame) => encode_finalized_yuv420_frame(
                 frame,
                 frame_format,

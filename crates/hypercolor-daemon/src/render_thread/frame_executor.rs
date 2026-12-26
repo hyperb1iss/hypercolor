@@ -1276,7 +1276,7 @@ async fn force_static_sleep_snapshot(
         .saturating_add(1);
     let elapsed_ms = u64_to_u32(scene_snapshot.elapsed_ms);
     let canvas_frame = CanvasFrame::from_canvas(&canvas, frame_number, elapsed_ms);
-    let zone_frame = DisplayZoneFrame::Canvas(canvas_frame.clone());
+    let zone_frame = DisplayZoneFrame::while_output_is_off(canvas_frame.clone(), color);
     let (_, display_zone_targets) = state.event_bus.display_zone_targets_snapshot();
     for zone_id in display_zone_targets.keys().copied() {
         state
@@ -1290,7 +1290,7 @@ async fn force_static_sleep_snapshot(
     let placed = static_backdrop_lanes(
         &state.event_bus,
         &scene_snapshot.scene_runtime.resolved_zones,
-        canvas_frame.surface(),
+        &zone_frame,
     );
     for (lane_id, frame) in placed.frames {
         let device_id = frame.display_target.device_id;

@@ -25,6 +25,34 @@ use crate::protocol::{CommandBuffer, ProtocolCommand, ResponsePlan, TransferType
 pub use keepalive::WireKeepalive;
 pub use repack::{LineRepack, Packed16Format, QuarterTurn, RepackError};
 
+/// The wire level a screen's backlight takes for `percent`, read off
+/// `anchors` of `(percent, level)` pairs with straight lines between them.
+///
+/// Anchors rise from 0 percent, the panel's off level, to 100; a percent
+/// past the last one takes the last level. Any percent above 0 stays above
+/// the off level, so a dim screen never rounds down to a dark one.
+#[must_use]
+pub fn backlight_curve(anchors: &[(u8, u8)], percent: u8) -> u8 {
+    let Some((&(mut low_input, off), rest)) = anchors.split_first() else {
+        return 0;
+    };
+    if percent == 0 {
+        return off;
+    }
+    let mut low_output = off;
+    for &(input, output) in rest {
+        if percent <= input {
+            let span = u32::from(input - low_input);
+            let rise = u32::from(output - low_output);
+            let step = (u32::from(percent - low_input) * rise + span / 2) / span;
+            let level = low_output + u8::try_from(step).unwrap_or(u8::MAX);
+            return level.max(off + 1);
+        }
+        (low_input, low_output) = (input, output);
+    }
+    low_output
+}
+
 /// Per-chunk context handed to a [`DisplayChunkLayout`] while framing.
 #[derive(Debug, Clone, Copy)]
 pub struct ChunkContext<'a> {

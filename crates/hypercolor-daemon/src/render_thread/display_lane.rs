@@ -122,11 +122,11 @@ pub(super) fn place_driven_screens(
 }
 
 /// The display lanes of a frame that composes no scene: every screen `zones`
-/// place shows `picture`, one flat color, and no face is live.
+/// place shows `picture`, one flat color or nothing, and no face is live.
 pub(super) fn static_backdrop_lanes(
     bus: &HypercolorBus,
     zones: &[Zone],
-    picture: &PublishedSurface,
+    picture: &DisplayZoneFrame,
 ) -> MaterializedDisplayLanes {
     let screens = place_driven_screens(bus, zones, &[]);
     MaterializedDisplayLanes {
@@ -142,7 +142,7 @@ pub(super) fn static_backdrop_lanes(
                 (
                     screen_backdrop_lane_id(screen.device_id),
                     DisplayZoneCanvasFrame {
-                        frame: DisplayZoneFrame::from_surface(picture.clone()),
+                        frame: picture.clone(),
                         display_target: backdrop_lane_target(screen.device_id, true),
                     },
                 )
@@ -358,7 +358,10 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
 
         let mut frames = self.materialize_zone_canvases(zone_canvases, finalizes);
         for screen in backdrop_screens {
-            if let Some(frame) = self.materialize_backdrop_lane(screen, finalizes, frames.len()) {
+            let faced = faced.contains(&screen.device_id);
+            if let Some(frame) =
+                self.materialize_backdrop_lane(screen, faced, finalizes, frames.len())
+            {
                 frames.push((screen_backdrop_lane_id(screen.device_id), frame));
             }
         }
@@ -496,10 +499,12 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
     /// finalized for the panel where the compositor finalizes, and otherwise
     /// the owning zone's frame for the screen's worker to crop. While a
     /// scene transition runs, a screen with a base shows its backdrop part
-    /// way in over the one it showed before.
+    /// way in over the one it showed before. A screen with neither a
+    /// backdrop nor a face over it goes dark.
     fn materialize_backdrop_lane(
         &mut self,
         screen: &'a PlacedScreen,
+        faced: bool,
         finalizes: bool,
         #[cfg_attr(not(feature = "wgpu"), allow(unused_variables))] position: usize,
     ) -> Option<DisplayZoneCanvasFrame> {
@@ -547,6 +552,19 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
                 (fade, _) => {
                     let surface = self.cpu_surface(backdrop.unwrap_or(backdrops.black).clone())?;
                     let incoming = hypercolor_core::bus::CanvasFrame::from_surface(surface);
+                    if backdrop.is_none() && fade.is_none() && !faced {
+                        let frame = DisplayZoneCanvasFrame {
+                            frame: DisplayZoneFrame::Dark(incoming),
+                            display_target: backdrop_lane_target(device_id, false),
+                        };
+                        self.compose.render_zone_runtime.retain_backdrop_frame(
+                            self.context.elapsed_ms,
+                            screen,
+                            content,
+                            &frame,
+                        );
+                        return Some(frame);
+                    }
                     let mixed = fade.and_then(|weight| {
                         self.compose.render_zone_runtime.screen_fades.mix_pixels(
                             device_id,
@@ -585,8 +603,11 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
             // picture at any size, so the worker fits it to the panel. A
             // screen fading to black gets here once its fade is over.
             self.discard_pending_display_finalize_work(lane_id);
+            let black = self.cpu_surface(backdrops.black.clone())?;
             return Some(DisplayZoneCanvasFrame {
-                frame: DisplayZoneFrame::from_surface(self.cpu_surface(backdrops.black.clone())?),
+                frame: DisplayZoneFrame::Dark(hypercolor_core::bus::CanvasFrame::from_surface(
+                    black,
+                )),
                 display_target: backdrop_lane_target(device_id, true),
             });
         }
@@ -2349,7 +2370,9 @@ mod tests {
         frame: &DisplayZoneFrame,
     ) -> hypercolor_types::canvas::PublishedSurfaceStorageIdentity {
         match frame {
-            DisplayZoneFrame::Canvas(frame) => frame.surface().storage_identity(),
+            DisplayZoneFrame::Canvas(frame) | DisplayZoneFrame::Dark(frame) => {
+                frame.surface().storage_identity()
+            }
             DisplayZoneFrame::Backdrop(backdrop) => backdrop.frame.surface().storage_identity(),
             DisplayZoneFrame::Yuv420(_) => panic!("expected RGBA display frame"),
         }
@@ -2415,7 +2438,8 @@ mod tests {
     #[cfg(feature = "wgpu")]
     fn first_pixel(frame: &DisplayZoneFrame) -> [u8; 4] {
         match frame {
-            DisplayZoneFrame::Canvas(frame) => frame.rgba_bytes()[0..4]
+            DisplayZoneFrame::Canvas(frame) | DisplayZoneFrame::Dark(frame) => frame.rgba_bytes()
+                [0..4]
                 .try_into()
                 .expect("canvas frame should have at least one pixel"),
             DisplayZoneFrame::Backdrop(backdrop) => backdrop.frame.rgba_bytes()[0..4]

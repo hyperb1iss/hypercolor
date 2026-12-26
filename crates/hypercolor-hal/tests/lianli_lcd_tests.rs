@@ -277,6 +277,23 @@ fn the_init_control_command_sets_full_brightness_thirty_fps_and_no_rotation() {
 
 // --- Display settings (section 5.5) ---
 
+#[test]
+fn a_backlight_change_keeps_the_streaming_settings_and_moves_only_the_level() {
+    let protocol = TlLcdProtocol::new();
+    assert!(protocol.capabilities().features.display_backlight);
+
+    let init = protocol.init_sequence();
+    for (percent, level) in [(0, 0), (40, 40), (100, 100), (140, 100)] {
+        let commands = protocol
+            .encode_display_backlight(percent)
+            .expect("the panel has a backlight");
+        assert_eq!(commands.len(), 1);
+        let mut expected = init[3].data.clone();
+        expected[TL_LCD_HEADER_LEN + 4] = level;
+        assert_eq!(commands[0].data, expected, "{percent} percent");
+    }
+}
+
 // --- Replies (section 5.4) ---
 
 fn reply(command: TlLcdCommand, payload: &[u8]) -> Vec<u8> {

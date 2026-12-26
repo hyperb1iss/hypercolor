@@ -329,7 +329,7 @@ fn push2_shutdown_restores_cached_factory_palette() {
     let ack_read = vec![0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01, 0x04, 0x00, 0xF7];
     // The frame above left 40 wire bytes unconfirmed, so the first chunk of
     // the clear closes that much earlier than it would from a quiet lane.
-    assert_eq!(shutdown.len(), 136);
+    assert_eq!(shutdown.len(), 137);
     assert_eq!(shutdown[0].data, vec![0x90, 36, 0x00]);
     assert_eq!(shutdown[115].data, ack_read);
     assert!(shutdown[115].expects_response);
@@ -345,16 +345,21 @@ fn push2_shutdown_restores_cached_factory_palette() {
         shutdown[132].data,
         vec![0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01, 0x05, 0xF7]
     );
-    assert!(shutdown[133].expects_response);
     assert_eq!(
         shutdown[133].data,
+        vec![0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01, 0x08, 0x7F, 0x01, 0xF7],
+        "Live gets the screen back lit"
+    );
+    assert!(shutdown[134].expects_response);
+    assert_eq!(
+        shutdown[134].data,
         vec![0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01, 0x0A, 0x00, 0xF7]
     );
     assert_eq!(
-        shutdown[134].data,
+        shutdown[135].data,
         vec![0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01, 0x17, 0x68, 0xF7]
     );
-    assert_eq!(shutdown[135].data, ack_read);
+    assert_eq!(shutdown[136].data, ack_read);
 }
 
 #[test]
@@ -400,6 +405,26 @@ fn push2_brightness_and_diagnostics_use_primary_sysex() {
         diagnostics[0].data,
         vec![0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01, 0x1A, 0xF7]
     );
+}
+
+#[test]
+fn push2_backlight_changes_the_screen_and_leaves_the_leds() {
+    let protocol = Push2Protocol::new();
+    assert!(protocol.capabilities().features.display_backlight);
+
+    for (percent, lsb, msb) in [(0, 0x00, 0x00), (50, 0x7F, 0x00), (100, 0x7F, 0x01)] {
+        let commands = protocol
+            .encode_display_backlight(percent)
+            .expect("the screen has a backlight");
+        assert_eq!(commands.len(), 1, "no LED brightness command goes with it");
+        assert!(!commands[0].expects_response);
+        assert_eq!(commands[0].transfer_type, TransferType::Primary);
+        assert_eq!(
+            commands[0].data,
+            vec![0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01, 0x08, lsb, msb, 0xF7],
+            "{percent} percent"
+        );
+    }
 }
 
 #[test]

@@ -77,6 +77,8 @@ struct PanelWrite {
     at: Instant,
     format: DisplayFrameFormat,
     data: Vec<u8>,
+    /// The backlight level sent with the picture, in percent.
+    backlight: Option<u8>,
 }
 
 /// Every frame each panel received, in order.
@@ -94,7 +96,33 @@ impl PanelWrites {
                 at: Instant::now(),
                 format: payload.format,
                 data: payload.data.to_vec(),
+                backlight: payload.backlight,
             });
+    }
+
+    /// Wait for the panel's latest frame to come with backlight `level`,
+    /// and hold it there: nothing that follows may bring another level.
+    async fn wait_for_backlight(&self, device_id: DeviceId, level: u8) -> PanelWrite {
+        let started = Instant::now();
+        loop {
+            let latest = self.of(device_id).pop();
+            if latest
+                .as_ref()
+                .is_some_and(|write| write.backlight == Some(level))
+            {
+                break;
+            }
+            assert!(
+                started.elapsed() < WAIT,
+                "the backlight never went to {level}; its latest level was {:?}",
+                latest.map(|write| write.backlight)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let settled = self.of(device_id).pop().expect("the panel was written");
+        assert_eq!(settled.backlight, Some(level), "the backlight moved on");
+        settled
     }
 
     fn of(&self, device_id: DeviceId) -> Vec<PanelWrite> {
@@ -279,7 +307,10 @@ fn panel_info(
             display_resolution: Some(size),
             max_fps,
             color_space: DeviceColorSpace::default(),
-            features: DeviceFeatures::default(),
+            features: DeviceFeatures {
+                display_backlight: true,
+                ..DeviceFeatures::default()
+            },
         },
     }
 }
@@ -1260,7 +1291,12 @@ async fn idle_zone_screens_show_black(mode: RenderAccelerationMode) {
             near(panel.center(), [0, 0, 0])
         })
         .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    rig.writes
+        .wait_for_backlight(idle_screen.device_id, 0)
+        .await;
+    rig.writes
+        .wait_for_backlight(lit_screen.device_id, 100)
+        .await;
     running.stop().await;
 
     for write in rig.writes.of(idle_screen.device_id) {
@@ -1662,7 +1698,10 @@ async fn screen_fades_with_the_scene_when_its_zone_goes_dark(mode: RenderAcceler
             near(panel.center(), [255, 0, 0])
         })
         .await;
-    for (scene, end, what) in [(&dark, [0, 0, 0], "black"), (&lit, [255, 0, 0], "red")] {
+    for (scene, end, what, backlight) in [
+        (&dark, [0, 0, 0], "black", 0),
+        (&lit, [255, 0, 0], "red", 100),
+    ] {
         let seen = rig.writes.of(screen.device_id).len();
         rig.activate(scene).await;
         rig.writes
@@ -1672,13 +1711,16 @@ async fn screen_fades_with_the_scene_when_its_zone_goes_dark(mode: RenderAcceler
         assert!(
             fade.iter()
                 .skip(seen)
-                .any(|write| mid_fade(&Panel(&write.data))),
+                .any(|write| mid_fade(&Panel(&write.data)) && write.backlight == Some(100)),
             "the screen cut to {what} without fading: {:?}",
             fade.iter()
                 .skip(seen)
                 .map(|write| Panel(&write.data).center())
                 .collect::<Vec<_>>()
         );
+        rig.writes
+            .wait_for_backlight(screen.device_id, backlight)
+            .await;
     }
     running.stop().await;
 }
@@ -1731,6 +1773,7 @@ async fn screen_fades_out_when_the_whole_scene_goes_dark(mode: RenderAcceleratio
             near(panel.center(), [0, 0, 0])
         })
         .await;
+    rig.writes.wait_for_backlight(screen.device_id, 0).await;
     running.stop().await;
 
     let fade = rig.writes.of(screen.device_id);
@@ -1877,6 +1920,7 @@ async fn stopped_output_takes_a_placed_screen_dark(mode: RenderAccelerationMode)
             near(panel.center(), [0, 0, 0])
         })
         .await;
+    rig.writes.wait_for_backlight(screen.device_id, 0).await;
     running.stop().await;
 }
 
@@ -1889,6 +1933,94 @@ async fn cpu_stopped_output_takes_a_placed_screen_dark() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gpu_stopped_output_takes_a_placed_screen_dark() {
     stopped_output_takes_a_placed_screen_dark(RenderAccelerationMode::Gpu).await;
+}
+
+/// A pause turns a placed screen's backlight off with the picture, and the
+/// next picture brings it back. An effect that draws black is still a
+/// picture, and so is a paused color: both keep the screen lit.
+async fn paused_output_turns_the_backlight_off(mode: RenderAccelerationMode) {
+    let mut rig = Rig::new(mode);
+    let shown = rig.add_screen("shown").await;
+    let black = rig.add_screen("black").await;
+    let zones = vec![
+        scene_zone(
+            "Red",
+            ZoneRole::Primary,
+            vec![rig.effects.solid(RED)],
+            vec![
+                strip_output("strip:red", (0.5, 0.1), (0.8, 0.1)),
+                shown.output((0.3, 0.5), (0.3, 0.3)),
+            ],
+        ),
+        scene_zone(
+            "Black",
+            ZoneRole::Custom,
+            vec![rig.effects.solid([0.0, 0.0, 0.0, 1.0])],
+            vec![
+                strip_output("strip:black", (0.5, 0.9), (0.8, 0.1)),
+                black.output((0.7, 0.5), (0.3, 0.3)),
+            ],
+        ),
+    ];
+    let pause = |rig: &Rig, color: [u8; 3]| {
+        rig.power.send_modify(|power| {
+            power.output_override = hypercolor_daemon::output_power::OutputOverride::Paused;
+            power.manual_off_output_color = color;
+            power.off_output_color = color;
+        });
+    };
+
+    let running = rig.run(zones).await;
+    rig.writes
+        .wait_for(shown.device_id, "its red zone", |panel| {
+            near(panel.center(), [255, 0, 0])
+        })
+        .await;
+    rig.writes.wait_for_backlight(shown.device_id, 100).await;
+    let drawn_black = rig.writes.wait_for_backlight(black.device_id, 100).await;
+    assert!(near(Panel(&drawn_black.data).center(), [0, 0, 0]));
+
+    pause(&rig, [0, 0, 0]);
+    for screen in [&shown, &black] {
+        let dark = rig.writes.wait_for_backlight(screen.device_id, 0).await;
+        assert_eq!(Panel(&dark.data).center(), [0, 0, 0]);
+    }
+
+    let seen = rig.writes.of(shown.device_id).len();
+    rig.power.send_modify(|power| {
+        power.output_override = hypercolor_daemon::output_power::OutputOverride::None;
+    });
+    rig.writes.wait_for_backlight(black.device_id, 100).await;
+    rig.writes.wait_for_backlight(shown.device_id, 100).await;
+    for write in rig.writes.of(shown.device_id).iter().skip(seen) {
+        assert!(
+            write.backlight == Some(0) || near(Panel(&write.data).center(), [255, 0, 0]),
+            "the backlight came back over {:?}",
+            Panel(&write.data).center()
+        );
+    }
+
+    pause(&rig, [0, 0, 200]);
+    for screen in [&shown, &black] {
+        rig.writes
+            .wait_for(screen.device_id, "the paused blue", |panel| {
+                near(panel.center(), [0, 0, 200])
+            })
+            .await;
+        rig.writes.wait_for_backlight(screen.device_id, 100).await;
+    }
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cpu_paused_output_turns_the_backlight_off() {
+    paused_output_turns_the_backlight_off(RenderAccelerationMode::Cpu).await;
+}
+
+#[cfg(feature = "wgpu")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gpu_paused_output_turns_the_backlight_off() {
+    paused_output_turns_the_backlight_off(RenderAccelerationMode::Gpu).await;
 }
 
 // ── Transitions: what a screen shows while one runs ──────────────────────
@@ -2259,6 +2391,7 @@ async fn screen_connected_while_output_is_off_goes_dark(
             near(panel.center(), [0, 0, 0])
         })
         .await;
+    rig.writes.wait_for_backlight(late.device_id, 0).await;
     running.stop().await;
 }
 

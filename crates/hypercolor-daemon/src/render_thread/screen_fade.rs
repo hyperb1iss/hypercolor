@@ -381,14 +381,10 @@ pub(super) fn begin_screen_fades(
             .map(|(screen, frame)| (screen.clone(), frame.frame.clone()))
             .collect::<Vec<_>>();
         for (screen, frame) in retained {
-            let DisplayZoneFrame::Backdrop(backdrop) = frame else {
-                continue;
-            };
             let (width, height) = (screen.output.width, screen.output.height);
-            let picture = if backdrop.cropped {
-                Some(backdrop.frame)
-            } else {
-                fades
+            let picture = match frame {
+                DisplayZoneFrame::Backdrop(backdrop) if backdrop.cropped => Some(backdrop.frame),
+                DisplayZoneFrame::Backdrop(backdrop) => fades
                     .crop(&backdrop.frame, &backdrop.viewport, width, height)
                     .map(|pixels| {
                         CanvasFrame::from_owned_canvas(
@@ -396,7 +392,14 @@ pub(super) fn begin_screen_fades(
                             0,
                             0,
                         )
-                    })
+                    }),
+                // A dark screen fades in from black at its own size.
+                DisplayZoneFrame::Dark(_) => Some(CanvasFrame::from_owned_canvas(
+                    Canvas::new(width, height),
+                    0,
+                    0,
+                )),
+                DisplayZoneFrame::Canvas(_) | DisplayZoneFrame::Yuv420(_) => continue,
             };
             if let Some(picture) = picture {
                 bases.insert(

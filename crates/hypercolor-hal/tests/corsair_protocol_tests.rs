@@ -5,8 +5,8 @@ use hypercolor_hal::drivers::corsair::framing::{
 };
 use hypercolor_hal::drivers::corsair::{
     CORSAIR_KEEPALIVE_INTERVAL, CorsairLcdProtocol, CorsairLightingNodeProtocol,
-    CorsairLinkProtocol, EP_GET_DEVICES, LinkCommand, build_icue_link_lcd_protocol,
-    build_xd6_elite_lcd_protocol,
+    CorsairLinkProtocol, EP_GET_DEVICES, LinkCommand, build_elite_capellix_lcd_protocol,
+    build_icue_link_lcd_protocol, build_nautilus_rs_lcd_protocol, build_xd6_elite_lcd_protocol,
 };
 use hypercolor_hal::protocol::{Protocol, ProtocolCommand, ResponseStatus, TransferType};
 use hypercolor_types::device::{DeviceTopologyHint, DisplayFrameFormat, DisplayFramePayload};
@@ -307,7 +307,7 @@ fn lcd_init_sequence_uses_hid_reports_and_reports_display_capabilities() {
     );
     assert_eq!(
         &commands[3].data[..6],
-        &[0x03, 0x0B, 0x40, 0x01, 0x79, 0xE7]
+        &[0x03, 0x0B, 0x64, 0x01, 0x79, 0xE7]
     );
 
     let zones = protocol.zones();
@@ -411,12 +411,64 @@ fn lcd_keepalive_and_shutdown_use_hid_reports() {
     );
 
     let shutdown = protocol.shutdown_sequence();
-    assert_eq!(shutdown.len(), 1);
-    assert_eq!(shutdown[0].transfer_type, TransferType::HidReport);
+    assert_eq!(shutdown.len(), 2);
+    assert!(
+        shutdown
+            .iter()
+            .all(|command| command.transfer_type == TransferType::HidReport)
+    );
     assert_eq!(
-        &shutdown[0].data[..8],
+        &shutdown[0].data[..4],
+        &[0x03, 0x0B, 0x64, 0x01],
+        "the panel's own picture comes back lit"
+    );
+    assert_eq!(
+        &shutdown[1].data[..8],
         &[0x03, 0x1E, 0x40, 0x01, 0x43, 0x00, 0x69, 0x00]
     );
+}
+
+#[test]
+fn lcd_backlight_follows_each_panels_own_scale() {
+    let level = |protocol: &dyn Protocol, percent: u8| {
+        let commands = protocol
+            .encode_display_backlight(percent)
+            .expect("the panel has a backlight");
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].transfer_type, TransferType::HidReport);
+        assert!(!commands[0].expects_response);
+        assert_eq!(&commands[0].data[..2], &[0x03, 0x0B]);
+        assert_eq!(&commands[0].data[3..8], &[0x01, 0, 0, 0, 0]);
+        commands[0].data[2]
+    };
+
+    for protocol in [
+        build_icue_link_lcd_protocol(),
+        build_nautilus_rs_lcd_protocol(),
+        build_xd6_elite_lcd_protocol(),
+    ] {
+        assert!(protocol.capabilities().features.display_backlight);
+        for (percent, expected) in [(0, 0), (1, 1), (40, 40), (100, 100), (255, 100)] {
+            assert_eq!(level(protocol.as_ref(), percent), expected);
+        }
+    }
+
+    // The Elite Capellix panel tops out at 64 and is off at 1, so its
+    // dimmest lit level is 2.
+    let capellix = build_elite_capellix_lcd_protocol();
+    assert!(capellix.capabilities().features.display_backlight);
+    for (percent, expected) in [(0, 1), (1, 2), (33, 4), (66, 16), (100, 64)] {
+        assert_eq!(level(capellix.as_ref(), percent), expected);
+    }
+    let init = capellix.init_sequence();
+    assert_eq!(&init[3].data[..4], &[0x03, 0x0B, 0x40, 0x01]);
+}
+
+#[test]
+fn xc7_lcd_has_no_known_backlight_command() {
+    let protocol = CorsairLcdProtocol::new_xc7("Corsair XC7 RGB Elite LCD");
+    assert!(!protocol.capabilities().features.display_backlight);
+    assert!(protocol.encode_display_backlight(0).is_none());
 }
 
 #[test]
@@ -497,7 +549,7 @@ fn icue_link_lcd_matches_standard_lcd_flow() {
 
     let init = protocol.init_sequence();
     assert_eq!(init.len(), 4);
-    assert_eq!(&init[3].data[..6], &[0x03, 0x0B, 0x40, 0x01, 0x79, 0xE7]);
+    assert_eq!(&init[3].data[..6], &[0x03, 0x0B, 0x64, 0x01, 0x79, 0xE7]);
 
     let jpeg = vec![0x55; 32];
     let commands = display_commands(protocol.as_ref(), &jpeg)
@@ -522,7 +574,7 @@ fn xd6_lcd_uses_standard_init_with_model_specific_zone_byte() {
 
     let init = protocol.init_sequence();
     assert_eq!(init.len(), 4);
-    assert_eq!(&init[3].data[..6], &[0x03, 0x0B, 0x40, 0x01, 0x79, 0xE7]);
+    assert_eq!(&init[3].data[..6], &[0x03, 0x0B, 0x64, 0x01, 0x79, 0xE7]);
 
     let jpeg = vec![0xAA; 32];
     let commands =

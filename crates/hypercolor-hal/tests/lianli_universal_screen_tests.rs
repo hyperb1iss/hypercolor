@@ -395,6 +395,21 @@ fn a_frame_acknowledgement_reports_the_buffered_frame_count() {
         .expect("an empty read is tolerated");
 }
 
+#[test]
+fn a_backlight_change_is_one_header_at_the_steady_timeout() {
+    let protocol = UniversalScreenProtocol::new();
+    for (percent, level) in [(0, 0), (40, 40), (100, 100), (140, 100)] {
+        let commands = protocol
+            .encode_display_backlight(percent)
+            .expect("the panel has a backlight");
+        assert_eq!(commands.len(), 1);
+        assert_status_read(&commands[0], Duration::from_millis(200), "backlight");
+        let plain = plaintext(&commands[0].data);
+        assert_eq!(plain[0], UniversalScreenCommand::Brightness as u8);
+        assert_eq!(plain[8], level, "{percent} percent");
+    }
+}
+
 // --- Topology and registration (sections 2 and 6) ---
 
 #[test]
@@ -420,6 +435,7 @@ fn the_panel_is_one_portrait_480x1920_jpeg_display_without_leds() {
         Some(UNIVERSAL_SCREEN_MAX_JPEG_LEN),
         "the daemon's encoder must fit this wire cap"
     );
+    assert!(capabilities.features.display_backlight);
     assert_eq!(protocol.total_leds(), 0);
     assert_eq!(protocol.frame_interval(), Duration::from_millis(33));
     assert!(protocol.shutdown_sequence().is_empty());

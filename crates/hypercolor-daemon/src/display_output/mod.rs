@@ -97,7 +97,11 @@ struct DisplayTarget {
     device_id: DeviceId,
     name: String,
     target_fps: u32,
+    /// The screen's own brightness setting.
     brightness: f32,
+    /// Whether the screen has a backlight to carry that setting. The pixels
+    /// of any other screen are dimmed instead.
+    has_backlight: bool,
     geometry: DisplayGeometry,
     frame_format: DisplayFrameFormat,
     /// The device's encoded-frame wire cap, when it declares one.
@@ -129,6 +133,7 @@ struct DisplayFaceTargetBinding {
 pub(super) struct DisplayWorkerConfigSignature {
     target_fps: u32,
     brightness_bits: u32,
+    has_backlight: bool,
     geometry: DisplayGeometry,
     frame_format: DisplayFrameFormat,
     max_frame_len: Option<usize>,
@@ -259,6 +264,16 @@ pub(super) struct DisplayWorkerFrameSet {
     pub source: DisplayWorkerFrameSource,
 }
 
+impl DisplayWorkerFrameSet {
+    fn is_dark(&self) -> bool {
+        matches!(
+            &self.source,
+            DisplayWorkerFrameSource::Direct(frame)
+                if matches!(frame.as_ref(), DisplayZoneFrame::Dark(_))
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DisplaySourceIdentity {
     Rgba {
@@ -311,6 +326,7 @@ impl DisplayTarget {
         DisplayWorkerConfigSignature {
             target_fps: self.target_fps,
             brightness_bits: self.brightness.to_bits(),
+            has_backlight: self.has_backlight,
             geometry: self.geometry,
             frame_format: self.frame_format,
             max_frame_len: self.max_frame_len,
@@ -319,6 +335,32 @@ impl DisplayTarget {
             face_opacity_bits: self.face_opacity().to_bits(),
             mount_viewport: display_viewport_signature(&self.mount_viewport),
         }
+    }
+
+    /// How far the worker dims this screen's pixels.
+    const fn pixel_brightness(&self) -> f32 {
+        pixel_brightness(self.brightness, self.has_backlight)
+    }
+
+    /// Whether `frames` leaves the screen with nothing to show: it was
+    /// handed a dark frame, or it is turned all the way down.
+    fn shows_nothing(&self, frames: &DisplayWorkerFrameSet) -> bool {
+        frames.is_dark() || encode::display_brightness_factor(self.brightness) == 0
+    }
+
+    /// The backlight level that goes with `frames`, in percent, or `None`
+    /// for a screen without a backlight. A screen that shows anything gets
+    /// at least the lowest lit level.
+    fn backlight_level(&self, frames: &DisplayWorkerFrameSet) -> Option<u8> {
+        if !self.has_backlight {
+            return None;
+        }
+        if self.shows_nothing(frames) {
+            return Some(0);
+        }
+        let factor = u32::from(encode::display_brightness_factor(self.brightness));
+        let percent = (factor * 100 + 127) / 255;
+        Some(u8::try_from(percent).unwrap_or(100).clamp(1, 100))
     }
 
     fn face_blend_mode(&self) -> BlendMode {
@@ -511,7 +553,9 @@ fn stable_display_source_identity(frame: &CanvasFrame) -> Option<DisplayPublicat
 
 fn stable_display_zone_source_identity(frame: &DisplayZoneFrame) -> Option<DisplayPublication> {
     match frame {
-        DisplayZoneFrame::Canvas(frame) => stable_display_source_identity(frame),
+        DisplayZoneFrame::Canvas(frame) | DisplayZoneFrame::Dark(frame) => {
+            stable_display_source_identity(frame)
+        }
         DisplayZoneFrame::Backdrop(backdrop) => stable_display_source_identity(&backdrop.frame),
         DisplayZoneFrame::Yuv420(yuv) => {
             (yuv.width > 0 && yuv.height > 0).then(|| DisplayPublication {
@@ -530,6 +574,17 @@ fn build_display_worker_frame_set(
 ) -> Option<(DisplayWorkerFrameSet, StableDisplayFrameSetIdentity)> {
     let lane_frame = lane_frame?;
     let lane_identity = stable_display_zone_source_identity(lane_frame.as_ref())?;
+    if matches!(lane_frame.as_ref(), DisplayZoneFrame::Dark(_)) {
+        // A screen that goes dark shows no face either.
+        return Some((
+            DisplayWorkerFrameSet {
+                source: DisplayWorkerFrameSource::Direct(Arc::clone(lane_frame)),
+            },
+            StableDisplayFrameSetIdentity {
+                source: StableDisplayFrameSourceIdentity::Direct(lane_identity),
+            },
+        ));
+    }
     match &target.canvas_source {
         // A backdrop lane's frame says what it is: a zone canvas with its
         // viewport for the worker to crop, or a finished picture.
@@ -550,7 +605,9 @@ fn build_display_worker_frame_set(
                     },
                 },
             ),
-            DisplayZoneFrame::Canvas(_) | DisplayZoneFrame::Yuv420(_) => (
+            DisplayZoneFrame::Canvas(_)
+            | DisplayZoneFrame::Yuv420(_)
+            | DisplayZoneFrame::Dark(_) => (
                 DisplayWorkerFrameSet {
                     source: DisplayWorkerFrameSource::Direct(Arc::clone(lane_frame)),
                 },
@@ -577,7 +634,9 @@ fn build_display_worker_frame_set(
             };
             let backdrop = backdrop_frame.and_then(|frame| match frame.as_ref() {
                 DisplayZoneFrame::Backdrop(backdrop) => Some(backdrop),
-                DisplayZoneFrame::Canvas(_) | DisplayZoneFrame::Yuv420(_) => None,
+                DisplayZoneFrame::Canvas(_)
+                | DisplayZoneFrame::Yuv420(_)
+                | DisplayZoneFrame::Dark(_) => None,
             });
             let viewport = backdrop.map_or(target.mount_viewport, |backdrop| backdrop.viewport);
             let backdrop_cropped = backdrop.is_some_and(|backdrop| backdrop.cropped);
@@ -778,6 +837,8 @@ async fn display_targets(
             circular: surface.circular,
         };
         let frame_format = surface.format;
+        let brightness = tracked.user_settings.brightness;
+        let has_backlight = tracked.info.capabilities.features.display_backlight;
         // How the panel is mounted is the device's own setting. It turns
         // the screen's viewport wherever a zone places it, and it is all
         // the viewport a face has on a screen no zone places.
@@ -802,7 +863,7 @@ async fn display_targets(
                 output: display_zone_output_route(
                     device_id,
                     geometry,
-                    tracked.user_settings.brightness,
+                    pixel_brightness(brightness, has_backlight),
                     frame_format,
                     mount_viewport,
                 ),
@@ -857,7 +918,8 @@ async fn display_targets(
                 frame_format,
                 face_fps_cap,
             ),
-            brightness: tracked.user_settings.brightness,
+            brightness,
+            has_backlight,
             geometry,
             frame_format,
             max_frame_len: tracked.info.capabilities.features.max_display_frame_len,
@@ -899,6 +961,12 @@ async fn display_targets(
     }
 }
 
+/// How far a screen's pixels are dimmed. A backlight carries the setting by
+/// itself, so its screen gets the picture at full range.
+const fn pixel_brightness(brightness: f32, has_backlight: bool) -> f32 {
+    if has_backlight { 1.0 } else { brightness }
+}
+
 fn display_zone_output_route(
     device_id: DeviceId,
     geometry: DisplayGeometry,
@@ -929,7 +997,7 @@ fn publish_display_zone_output_routes(event_bus: &HypercolorBus, targets: &[Arc<
             display_zone_output_route(
                 target.device_id,
                 target.geometry,
-                target.brightness,
+                target.pixel_brightness(),
                 target.frame_format,
                 target.mount_viewport,
             ),
@@ -1136,6 +1204,7 @@ mod tests {
             name: "Display".into(),
             target_fps: DISPLAY_FACE_DEFAULT_FPS,
             brightness: 1.0,
+            has_backlight: false,
             geometry: DisplayGeometry {
                 width: 2,
                 height: 2,
@@ -1156,6 +1225,49 @@ mod tests {
             finalized: false,
             mount_viewport: default_display_viewport(),
         }
+    }
+
+    fn direct_frames(frame: DisplayZoneFrame) -> DisplayWorkerFrameSet {
+        DisplayWorkerFrameSet {
+            source: DisplayWorkerFrameSource::Direct(Arc::new(frame)),
+        }
+    }
+
+    #[test]
+    fn a_backlight_carries_the_brightness_setting_and_the_pixels_stay_full() {
+        let lit = direct_frames(DisplayZoneFrame::Canvas(CanvasFrame::empty()));
+        let dark = direct_frames(DisplayZoneFrame::Dark(CanvasFrame::empty()));
+        let mut target = display_target(BlendMode::Replace);
+        target.has_backlight = true;
+
+        for percent in 0..=100_u8 {
+            target.brightness = f32::from(percent) / 100.0;
+            assert_eq!(target.backlight_level(&lit), Some(percent));
+            assert_eq!(target.backlight_level(&dark), Some(0));
+            assert!((target.pixel_brightness() - 1.0).abs() < f32::EPSILON);
+        }
+        // A setting too low for a whole percent is still a lit screen.
+        target.brightness = 0.003;
+        assert_eq!(target.backlight_level(&lit), Some(1));
+
+        target.has_backlight = false;
+        target.brightness = 0.4;
+        assert_eq!(target.backlight_level(&lit), None);
+        assert_eq!(target.backlight_level(&dark), None);
+        assert!((target.pixel_brightness() - 0.4).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_dark_lane_shows_no_face() {
+        let target = display_target(BlendMode::Alpha);
+        let dark = Arc::new(DisplayZoneFrame::Dark(CanvasFrame::from_owned_canvas(
+            Canvas::new(2, 2),
+            1,
+            16,
+        )));
+        let (frames, _) = build_display_worker_frame_set(&target, Some(&dark), None)
+            .expect("a dark lane still reaches the worker");
+        assert!(frames.is_dark());
     }
 
     /// A zone canvas the way a compositor that leaves the crop to the

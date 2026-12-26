@@ -2,11 +2,15 @@
 
 use std::time::Duration;
 
+use cbc::Decryptor;
+use des::Des;
+use des::cipher::block_padding::Pkcs7;
+use des::cipher::{BlockModeDecrypt, KeyIvInit};
 use hypercolor_hal::database::ProtocolDatabase;
 use hypercolor_hal::display::DisplayEncodeError;
 use hypercolor_hal::drivers::lianli::WirelessLcdProtocol;
 use hypercolor_hal::drivers::lianli::wireless::crypto::{
-    HEADER_LEN, HeaderBuilder, MAGIC, wrap_header,
+    DES_KEY, HEADER_LEN, HeaderBuilder, MAGIC, wrap_header,
 };
 use hypercolor_hal::drivers::lianli::wireless::lcd::{
     WIRELESS_LCD_FRAME_LEN, WIRELESS_LCD_MAX_JPEG_LEN, WirelessLcdCommand, brightness_lut,
@@ -14,6 +18,16 @@ use hypercolor_hal::drivers::lianli::wireless::lcd::{
 use hypercolor_hal::protocol::{Protocol, ResponseTolerance, TransferType};
 use hypercolor_hal::registry::TransportType;
 use hypercolor_types::device::{DeviceTopologyHint, DisplayFrameFormat, DisplayFramePayload};
+
+/// Decrypt a wire header back to its plaintext.
+fn plaintext(header: &[u8]) -> Vec<u8> {
+    let mut ciphertext = header.to_vec();
+    Decryptor::<Des>::new_from_slices(&DES_KEY, &DES_KEY)
+        .expect("8-byte key")
+        .decrypt_padded::<Pkcs7>(&mut ciphertext)
+        .expect("valid PKCS#7 padding")
+        .to_vec()
+}
 
 // --- DES header (section 7.1) ---
 
@@ -81,6 +95,28 @@ fn the_brightness_curve_hits_its_anchors_and_interpolates_between_them() {
     assert_eq!(brightness_lut(37), 20);
     assert_eq!(brightness_lut(62), 35);
     assert_eq!(brightness_lut(200), 100, "clamped to the top anchor");
+    assert_eq!(brightness_lut(1), 1, "the dimmest setting is still lit");
+}
+
+#[test]
+fn a_backlight_change_is_one_header_through_the_curve_at_the_steady_timeout() {
+    let protocol = WirelessLcdProtocol::new();
+    for (percent, level) in [(0, 0), (50, 30), (100, 100)] {
+        let commands = protocol
+            .encode_display_backlight(percent)
+            .expect("the receiver has a backlight");
+        assert_eq!(commands.len(), 1);
+        let command = &commands[0];
+        assert_eq!(command.response.tolerance, ResponseTolerance::Optional);
+        assert_eq!(
+            command.response.timeout,
+            Some(Duration::from_millis(200)),
+            "a stalled reply must not hold the display lane"
+        );
+        let plain = plaintext(&command.data);
+        assert_eq!(plain[0], WirelessLcdCommand::Brightness as u8);
+        assert_eq!(plain[8], level, "{percent} percent");
+    }
 }
 
 // --- Session (section 7.3) ---
@@ -238,6 +274,7 @@ fn the_receiver_exposes_one_round_400x400_display_with_a_frame_budget() {
         Some(WIRELESS_LCD_MAX_JPEG_LEN),
         "the daemon's encoder must fit this wire cap"
     );
+    assert!(capabilities.features.display_backlight);
     assert_eq!(protocol.frame_interval(), Duration::from_millis(33));
     assert!(
         protocol.encode_frame(&[[1, 2, 3]; 26]).is_empty(),

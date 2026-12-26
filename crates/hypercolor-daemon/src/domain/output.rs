@@ -256,7 +256,10 @@ impl OutputContext {
         }
 
         let canvas_frame = CanvasFrame::from_canvas(&canvas, frame_number, elapsed_ms);
-        let zone_frame = hypercolor_core::bus::DisplayZoneFrame::Canvas(canvas_frame.clone());
+        let zone_frame = hypercolor_core::bus::DisplayZoneFrame::while_output_is_off(
+            canvas_frame.clone(),
+            color,
+        );
         let (_, display_zone_targets) = self.event_bus.display_zone_targets_snapshot();
         for zone_id in display_zone_targets.keys().copied() {
             self.event_bus
