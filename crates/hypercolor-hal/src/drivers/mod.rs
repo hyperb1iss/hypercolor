@@ -3,6 +3,7 @@
 pub mod asus;
 pub mod corsair;
 pub mod dygma;
+pub mod ite;
 pub mod lianli;
 pub mod nollie;
 pub mod nzxt;

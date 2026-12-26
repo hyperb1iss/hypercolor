@@ -43,6 +43,7 @@ const INPUT_DEVICE_VENDORS: &[(u16, &str)] = &[
     (0x3297, "ZSA"),
     (0xfeed, "QMK's default vendor ID"),
     (0x320f, "Glorious"),
+    (0x048d, "ITE Tech"),
 ];
 
 /// Input-vendor products whose descriptor does not pin the lighting
@@ -62,6 +63,19 @@ const WHOLE_DEVICE_HIDRAW_GRANTS: &[(u16, u16, &str)] = &[
         0x1532,
         0x0f52,
         "Razer Thunderbolt 5 Dock Chroma: same as the Thunderbolt 4 dock",
+    ),
+    (
+        0x048d,
+        0x5702,
+        "IT5702 motherboard controller: its only interface holds two vendor \
+         collections with feature reports and no input report (spec 97, \
+         section 2.2)",
+    ),
+    (
+        0x048d,
+        0x8297,
+        "IT8297 motherboard controller: same report descriptor as the IT5702, \
+         although the interface calls itself a boot keyboard",
     ),
 ];
 
@@ -360,6 +374,25 @@ fn whole_device_hidraw_grants_name_unpinned_input_device_products() {
             "{vendor:04x}:{product:04x} pins its interface or is not an input-device vendor, \
              so it needs no whole-device entry ({reason})"
         );
+    }
+}
+
+/// The checks above skip the RGB Fusion 2 controllers, as their descriptors
+/// name no interface. Other ITE controllers hold laptop keyboards, so the
+/// grant must stay on interface 0, the only one these have.
+#[test]
+fn rgb_fusion_2_hidraw_grants_stop_at_interface_0() {
+    for product in [0x5702, 0x8297] {
+        for interface in PROBED_INTERFACES {
+            for shape in INTERFACE_SHAPES {
+                assert_eq!(
+                    HYPERCOLOR_RULES.grants(&hidraw_node(0x048d, product, interface, shape)),
+                    interface == 0,
+                    "048d:{product:04x} interface {interface} ({shape:?}): only interface 0 \
+                     may be granted"
+                );
+            }
+        }
     }
 }
 

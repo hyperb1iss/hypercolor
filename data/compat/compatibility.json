@@ -5,17 +5,17 @@
     "vendors": 39,
     "devices": 492,
     "byStatus": {
-      "supported": 292,
+      "supported": 294,
       "in_progress": 1,
       "planned": 0,
-      "researched": 67,
+      "researched": 65,
       "known": 130,
       "blocked": 2
     },
     "supportedByVerification": {
       "hardware": 16,
       "community": 1,
-      "unverified": 275
+      "unverified": 277
     },
     "drivers": [
       "adalight",
@@ -23,6 +23,7 @@
       "corsair",
       "govee",
       "hue",
+      "ite",
       "lianli",
       "lifx",
       "nanoleaf",
@@ -2636,6 +2637,34 @@
       "notes": null,
       "devices": [
         {
+          "pid": 22274,
+          "pidHex": "0x5702",
+          "vid": null,
+          "vidHex": null,
+          "name": "RGB Fusion 2 Motherboard Controller (IT5702)",
+          "type": "motherboard",
+          "status": "supported",
+          "verification": "unverified",
+          "driver": "ite",
+          "transport": "usb_hid",
+          "leds": null,
+          "notes": "VID 0x048D. Six onboard zones and two addressable headers of up to 120 LEDs each. Spec 97."
+        },
+        {
+          "pid": 33431,
+          "pidHex": "0x8297",
+          "vid": null,
+          "vidHex": null,
+          "name": "RGB Fusion 2 Motherboard Controller (IT8297)",
+          "type": "motherboard",
+          "status": "supported",
+          "verification": "unverified",
+          "driver": "ite",
+          "transport": "usb_hid",
+          "leds": null,
+          "notes": "VID 0x048D. Same protocol as the IT5702. Spec 97."
+        },
+        {
           "pid": null,
           "pidHex": null,
           "vid": null,
@@ -2648,34 +2677,6 @@
           "transport": null,
           "leds": null,
           "notes": "4 GPU generations. SMBus protocol, NVIDIA bus scanning."
-        },
-        {
-          "pid": 22274,
-          "pidHex": "0x5702",
-          "vid": null,
-          "vidHex": null,
-          "name": "RGB Fusion Motherboard Controller",
-          "type": "motherboard",
-          "status": "researched",
-          "verification": "unverified",
-          "driver": null,
-          "transport": null,
-          "leds": null,
-          "notes": "VID 0x048D, zone addresses 0x20-0x27, ARGB at 0x58-0x59, 240 LED max"
-        },
-        {
-          "pid": 33431,
-          "pidHex": "0x8297",
-          "vid": null,
-          "vidHex": null,
-          "name": "RGB Fusion Motherboard Controller (Alt)",
-          "type": "motherboard",
-          "status": "researched",
-          "verification": "unverified",
-          "driver": null,
-          "transport": null,
-          "leds": null,
-          "notes": "VID 0x048D"
         },
         {
           "pid": 22289,
@@ -2749,21 +2750,25 @@
         }
       ],
       "counts": {
-        "supported": 0,
+        "supported": 2,
         "in_progress": 0,
         "planned": 0,
-        "researched": 4,
+        "researched": 2,
         "known": 4,
         "blocked": 0
       },
       "supportedByVerification": {
         "hardware": 0,
         "community": 0,
-        "unverified": 0
+        "unverified": 2
       },
       "totalDevices": 8,
-      "drivers": [],
-      "transports": [],
+      "drivers": [
+        "ite"
+      ],
+      "transports": [
+        "usb_hid"
+      ],
       "deviceTypes": [
         "aio",
         "gpu",

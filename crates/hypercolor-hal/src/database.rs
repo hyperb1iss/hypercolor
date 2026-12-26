@@ -14,7 +14,8 @@ pub use crate::registry::{
 };
 
 use crate::drivers::{
-    asus, corsair, dygma, lianli, nollie, nzxt, prismrgb, push2, qmk, razer, thermalright, wooting,
+    asus, corsair, dygma, ite, lianli, nollie, nzxt, prismrgb, push2, qmk, razer, thermalright,
+    wooting,
 };
 use crate::smbus_registry::ASUS_AURA_SMBUS_PROTOCOL_ID;
 use crate::transport::{TransportError, TransportIntent, TransportPlatform, resolve_transport};
@@ -24,6 +25,7 @@ static DEVICE_DESCRIPTORS: LazyLock<Vec<DeviceDescriptor>> = LazyLock::new(|| {
     descriptors.extend_from_slice(asus::devices::descriptors());
     descriptors.extend_from_slice(corsair::devices::descriptors());
     descriptors.extend_from_slice(dygma::devices::descriptors());
+    descriptors.extend_from_slice(ite::devices::descriptors());
     descriptors.extend_from_slice(lianli::devices::descriptors());
     descriptors.extend_from_slice(nollie::devices::descriptors());
     descriptors.extend_from_slice(nzxt::devices::descriptors());
