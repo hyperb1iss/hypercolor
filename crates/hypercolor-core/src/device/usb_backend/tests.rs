@@ -696,6 +696,45 @@ async fn a_refused_backlight_level_does_not_stop_the_pictures() {
     }
 }
 
+/// A still picture is sent once, so nothing but the lane itself can bring
+/// the level it came with to a device that refused it.
+#[tokio::test(start_paused = true)]
+async fn a_refused_backlight_level_is_retried_until_the_device_takes_it() {
+    for parallel in [false, true] {
+        let transport = Arc::new(
+            RecordingTransport::default()
+                .with_parallel_transfer_lanes_if(parallel)
+                .with_failed_transfer_type(TransferType::HidReport)
+                .with_failed_transfer_limit(2),
+        );
+        let written = write_pictures(parallel, transport, &[(0xD1, Some(0), 2)]).await;
+        assert_eq!(written, vec![vec![0xD1, 0]], "parallel lanes: {parallel}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_newer_picture_replaces_the_backlight_level_still_being_retried() {
+    for parallel in [false, true] {
+        let transport = Arc::new(
+            RecordingTransport::default()
+                .with_parallel_transfer_lanes_if(parallel)
+                .with_failed_transfer_type(TransferType::HidReport)
+                .with_failed_transfer_limit(1),
+        );
+        let written = write_pictures(
+            parallel,
+            transport,
+            &[(0xD1, Some(0), 1), (0xD2, Some(100), 2), (0xD3, None, 1)],
+        )
+        .await;
+        assert_eq!(
+            written,
+            vec![vec![0xD1], vec![0xD2, 100], vec![0xD3]],
+            "parallel lanes: {parallel}"
+        );
+    }
+}
+
 #[test]
 fn transient_and_fatal_frame_write_errors_classify_transport_liveness() {
     let transient_errors = [
@@ -3536,6 +3575,10 @@ struct RecordingTransport {
     failed_transfer_type: Option<TransferType>,
     panicked_transfer_type: Option<TransferType>,
     failed_transfer_delay: Duration,
+    /// How many sends of the failed type fail before the rest go through.
+    /// Without it every one fails.
+    failed_transfer_limit: Option<usize>,
+    failed_transfer_attempts: AtomicUsize,
     bulk_send_release: Option<Arc<Notify>>,
     primary_send_attempts: AtomicUsize,
     bulk_send_attempts: AtomicUsize,
@@ -3576,6 +3619,11 @@ impl RecordingTransport {
 
     const fn with_failed_transfer_type(mut self, transfer_type: TransferType) -> Self {
         self.failed_transfer_type = Some(transfer_type);
+        self
+    }
+
+    const fn with_failed_transfer_limit(mut self, sends: usize) -> Self {
+        self.failed_transfer_limit = Some(sends);
         self
     }
 
@@ -3664,7 +3712,13 @@ impl Transport for RecordingTransport {
             Some(transfer_type),
             "injected {transfer_type:?} transport panic"
         );
-        if self.failed_transfer_type == Some(transfer_type) {
+        if self.failed_transfer_type == Some(transfer_type)
+            && self.failed_transfer_limit.is_none_or(|limit| {
+                self.failed_transfer_attempts
+                    .fetch_add(1, Ordering::Relaxed)
+                    < limit
+            })
+        {
             if !self.failed_transfer_delay.is_zero() {
                 tokio::time::sleep(self.failed_transfer_delay).await;
             }

@@ -424,9 +424,19 @@ impl UsbBackend {
         let mut backlight = BacklightLane::default();
 
         loop {
-            let changed = display_rx.changed().await;
-            if changed.is_err() {
-                break;
+            tokio::select! {
+                biased;
+                changed = display_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                () = backlight.retry_due(), if backlight.needs_retry() => {
+                    backlight
+                        .send(device_id, protocol.as_ref(), transport.as_ref())
+                        .await;
+                    continue;
+                }
             }
 
             let Some(frame) = display_rx.borrow_and_update().clone() else {
@@ -711,6 +721,12 @@ impl UsbBackend {
                             );
                         }
                     }
+                }
+                // Ahead of the frames, which may never leave a gap.
+                () = backlight.retry_due(), if backlight.needs_retry() => {
+                    backlight
+                        .send(device_id, protocol.as_ref(), transport.as_ref())
+                        .await;
                 }
                 changed = frame_rx.changed() => {
                     if changed.is_err() {
