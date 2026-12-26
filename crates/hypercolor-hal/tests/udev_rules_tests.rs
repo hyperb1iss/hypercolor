@@ -377,6 +377,25 @@ fn whole_device_hidraw_grants_name_unpinned_input_device_products() {
     }
 }
 
+/// The checks above skip the RGB Fusion 2 controllers, as their descriptors
+/// name no interface. Other ITE controllers hold laptop keyboards, so the
+/// grant must stay on interface 0, the only one these have.
+#[test]
+fn rgb_fusion_2_hidraw_grants_stop_at_interface_0() {
+    for product in [0x5702, 0x8297] {
+        for interface in PROBED_INTERFACES {
+            for shape in INTERFACE_SHAPES {
+                assert_eq!(
+                    HYPERCOLOR_RULES.grants(&hidraw_node(0x048d, product, interface, shape)),
+                    interface == 0,
+                    "048d:{product:04x} interface {interface} ({shape:?}): only interface 0 \
+                     may be granted"
+                );
+            }
+        }
+    }
+}
+
 /// Write access to a keyboard's or mouse's USB device node is enough to
 /// detach usbhid and read its input interfaces, so input-device vendors get
 /// a usb_device grant only for products whose transport opens that node.
