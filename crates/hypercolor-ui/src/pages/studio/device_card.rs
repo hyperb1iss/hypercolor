@@ -1598,6 +1598,7 @@ pub(super) fn friendly_offline_label(device_id: &str) -> &'static str {
         "wled" => "WLED",
         "hue" | "philips" => "Philips Hue",
         "govee" => "Govee",
+        "ite" => "Gigabyte",
         "nanoleaf" => "Nanoleaf",
         "dygma" => "Dygma",
         "nollie" => "Nollie",

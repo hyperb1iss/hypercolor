@@ -260,3 +260,56 @@ fn native_non_generic_strip_slots_stay_strip_only() {
         );
     }
 }
+
+#[test]
+fn gigabyte_headers_accept_fan_attachments_and_onboard_zones_do_not() {
+    use hypercolor_types::attachment::ComponentCategory;
+
+    for product_id in [0x5702, 0x8297] {
+        let descriptor = ProtocolDatabase::lookup(0x048D, product_id).expect("RGB Fusion 2");
+        let protocol = (descriptor.protocol.build)();
+        let info = DeviceInfo {
+            id: DeviceId::new(),
+            name: descriptor.name.to_owned(),
+            vendor: descriptor.family.vendor_name().to_owned(),
+            family: descriptor.family.clone(),
+            model: None,
+            connection_type: ConnectionType::Usb,
+            origin: DeviceOrigin::native(descriptor.driver_id(), "usb", ConnectionType::Usb)
+                .with_protocol_id(descriptor.protocol.id),
+            segments: protocol.zones(),
+            capabilities: protocol.capabilities(),
+            firmware_version: None,
+        };
+
+        let slots = effective_attachment_slots(&info, &[]);
+        let (headers, onboard): (Vec<_>, Vec<_>) = slots
+            .iter()
+            .partition(|slot| slot.name.starts_with("D_LED"));
+        assert_eq!(headers.len(), 2);
+        assert_eq!(onboard.len(), 6);
+        for slot in headers {
+            assert_eq!(slot.led_count, 120);
+            for category in [
+                ComponentCategory::Strip,
+                ComponentCategory::Fan,
+                ComponentCategory::Aio,
+                ComponentCategory::Heatsink,
+                ComponentCategory::Ring,
+            ] {
+                assert!(
+                    slot.suggested_categories.contains(&category),
+                    "{} should offer {category:?}",
+                    slot.name
+                );
+            }
+        }
+        for slot in onboard {
+            assert!(
+                !slot.suggested_categories.contains(&ComponentCategory::Fan),
+                "{} is one LED, not a header",
+                slot.name
+            );
+        }
+    }
+}

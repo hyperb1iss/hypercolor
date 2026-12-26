@@ -8,15 +8,19 @@ use hypercolor_types::device::{DeviceInfo, DeviceTopologyHint, DriverTransportKi
 const PRISM_S_PROTOCOL_ID: &str = "prismrgb/prism-s";
 const NOLLIE32_PROTOCOL_ID: &str = "nollie/nollie-32";
 const NOLLIE32_NOS2_PROTOCOL_IDS: &[&str] = &["nollie/nollie-32-nos2", "nollie/nollie-32-nos2-alt"];
-const GENERIC_CHANNEL_PROTOCOL_IDS: &[&str] = &[
-    "nollie/prism-8",
-    "nollie/nollie-8-v2",
-    "nollie/nollie-8-os2-1",
-    "nollie/nollie-32",
-    "nollie/nollie-32-nos2",
-    "nollie/nollie-32-nos2-alt",
-    "prismrgb/prism-mini",
-    "razer/chroma-argb-controller",
+/// Controllers that cannot see what is plugged into their ARGB headers, with
+/// the name their header segments start with. Other segments of the same
+/// device, such as a motherboard's onboard zones, are not headers.
+const GENERIC_HEADERS: &[(&str, &str)] = &[
+    ("ite/rgb-fusion2", "D_LED"),
+    ("nollie/prism-8", "Channel "),
+    ("nollie/nollie-8-v2", "Channel "),
+    ("nollie/nollie-8-os2-1", "Channel "),
+    ("nollie/nollie-32", "Channel "),
+    ("nollie/nollie-32-nos2", "Channel "),
+    ("nollie/nollie-32-nos2-alt", "Channel "),
+    ("prismrgb/prism-mini", "Channel "),
+    ("razer/chroma-argb-controller", "Channel "),
 ];
 
 #[must_use]
@@ -46,8 +50,8 @@ pub fn normalize_attachment_profile_slots(
 /// ARGB headers.
 ///
 /// A generic channel controller (Nollie, Prism Mini, the Razer Chroma
-/// Addressable RGB Controller) reports every header as a strip because the
-/// controller cannot see what is plugged in. The same is true one level up
+/// Addressable RGB Controller, Gigabyte motherboards) reports every header as
+/// a strip because the controller cannot see what is plugged in. The same is true one level up
 /// for any bridged controller: the bridge relays whatever
 /// zone shape the external server reports, and OpenRGB models hub channels as
 /// resizable strips. In both cases the person wiring the rig knows a fan ring
@@ -55,15 +59,16 @@ pub fn normalize_attachment_profile_slots(
 /// only way to bind one is a category-relabelled clone.
 fn augment_generic_channel_categories(device: &DeviceInfo, slots: &mut [ComponentSlot]) {
     let bridged = device.origin.transport == DriverTransportKind::Bridge;
-    let generic_protocol = GENERIC_CHANNEL_PROTOCOL_IDS
+    let header_name = GENERIC_HEADERS
         .iter()
-        .any(|protocol_id| has_protocol(device, protocol_id));
-    if !(bridged || generic_protocol) {
+        .find(|(protocol_id, _)| has_protocol(device, protocol_id))
+        .map(|(_, header_name)| *header_name);
+    if !(bridged || header_name.is_some()) {
         return;
     }
 
     for slot in slots.iter_mut().filter(|slot| {
-        (bridged || slot.name.starts_with("Channel "))
+        (bridged || header_name.is_some_and(|name| slot.name.starts_with(name)))
             && slot
                 .suggested_categories
                 .contains(&ComponentCategory::Strip)
