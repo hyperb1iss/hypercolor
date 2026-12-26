@@ -270,3 +270,31 @@ case "$1" in release-notes) echo notes > .github/release-notes/v1.0.0.md ;; esac
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('every run credits contributors between writing the notes and committing them, or stops', () => {
+  const name = 'Credit outside contributors';
+  const position = (step) => workflow.indexOf(`      - name: ${step}\n`);
+  assert.ok(position('Generate changelog and release notes with git-iris') < position(name));
+  assert.ok(position(name) < position('Create atomic release commit and tag'));
+  const settings = workflow.slice(position(name)).split('        run: |')[0];
+  assert.doesNotMatch(settings, /^ +(?:if|continue-on-error):/m);
+
+  const root = mkdtempSync(path.join(tmpdir(), 'hypercolor-release-credits-'));
+  try {
+    writeFileSync(path.join(root, 'node'), '#!/bin/sh\nprintf "%s\\n" "$*"\nexit "$LOOKUP_STATUS"\n', { mode: 0o755 });
+    for (const status of [0, 1]) {
+      const result = spawnSync('bash', ['-c', stepScript(name)], {
+        encoding: 'utf8',
+        env: {
+          PATH: `${root}:${process.env.PATH}`, LOOKUP_STATUS: String(status),
+          GITHUB_REPOSITORY: 'owner/repo', FROM_REF: 'v0.9.0', VERSION: '1.0.0',
+        },
+      });
+      assert.equal(result.status, status, result.stderr);
+      assert.equal(result.stdout.trim(),
+        'scripts/release-contributors.mjs --repo owner/repo --from v0.9.0 --notes .github/release-notes/v1.0.0.md');
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

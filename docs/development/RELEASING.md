@@ -40,7 +40,8 @@ What the Release workflow does, in order:
 3. **Refreshes lockfiles**: `cargo update --workspace` for the workspace and
    again for `crates/hypercolor-ui`, `bun install` (sdk), `uv lock` (python).
 4. **Generates notes with git-iris**: `.github/release-notes/v<version>.md`
-   (becomes the GitHub Release body) and a `CHANGELOG.md` update.
+   (becomes the GitHub Release body) and a `CHANGELOG.md` update. It then
+   [credits outside contributors](#crediting-contributors) in the notes.
 5. **Commits atomically** (`chore(release): prepare v<version>`), tags, and
    pushes both together.
 6. **Dispatches ci.yml on the tag.** This is explicit because tags pushed
@@ -123,6 +124,32 @@ rerun still waits for a macOS runner and submits new notarizations. The
 `release-credentials` job checks every
 Apple secret before any artifact job starts, and the Release workflow
 refuses a non-dry run while any is missing.
+
+## Crediting contributors
+
+`scripts/release-contributors.mjs` ends the notes with a **Contributors**
+section. It asks GitHub who wrote each commit since the tag the notes start
+from: the author, any `Co-authored-by` trailers, and the author of the pull
+request that brought the commit in. Everyone gets links to their pull requests,
+and people whose first commit is in this release are marked. The names never
+come from the model.
+
+- The repository owner, bots, and AI co-authors are left out. The step's log
+  lists them, so check it if someone you expected is missing.
+- A release with no outside contributors gets no section.
+- Someone GitHub cannot match to an account is credited by the name on their
+  commit, without a mention. The log says so.
+- If GitHub cannot be reached or does not have a commit, the run stops before
+  the release commit, in a dry run and in a live one.
+- The script replaces any Contributors, Credits, or Thanks section already in
+  the notes and logs what it replaced. To thank someone who wrote no code, use
+  another heading or edit the GitHub Release after it is published.
+
+To see the section for any range, leave out `--notes`:
+
+```bash
+node scripts/release-contributors.mjs --repo hyperb1iss/hypercolor --from v0.12.0 --to v0.12.1
+```
 
 ## Signed macOS smoke checkpoint
 
