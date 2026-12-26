@@ -55,6 +55,8 @@ A black picture on an LCD still glows, because the light behind the picture stay
 
 The screen's own brightness, on the Devices page, sets the light directly. The light turns off when you pause or stop output, when the screen's zone is off or shows nothing, and when the screen's brightness is 0. It also turns off when the computer locks or sleeps, if [that action](@/guide/configuration.md#session) is `off`; `dim` lowers your lights and leaves screens as they are. It stays on for an effect that draws black, and while output is paused on a color other than black.
 
+Hypercolor only turns off screens it draws on, so a screen needs a place in a zone or a face of its own. With `off_output_behavior = "release"`, locking or sleeping hands each screen back instead of turning it off. It then shows its own picture or keeps the last one, still lit.
+
 The Corsair XC7 and the Thermalright screens have no backlight control in Hypercolor yet. There, brightness darkens the picture instead, and a dark screen keeps a faint glow.
 
 ## Thermalright cooler screens: one ID, several sizes

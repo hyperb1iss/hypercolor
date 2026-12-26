@@ -219,9 +219,10 @@ panel's pixels and sends the user's brightness as the level, after the frame it
 belongs to. 0 must turn the light off, and every other percent must leave it
 lit; `display::backlight_curve` does both for a panel with its own scale. The
 daemon asks for 0 when the screen has nothing to show, which is not the same as
-a black picture, and repeats it with each static refresh. A refused level is
-logged and the frame still counts as delivered. If the panel returns to its own
-picture at disconnect, put the light back to full in `shutdown_sequence`.
+a black picture, and repeats it with each static refresh. The frame counts as
+delivered even if the panel refuses its level, and the actor sends the level
+again until the panel takes it. If the panel returns to its own picture at
+disconnect, put the light back to full in `shutdown_sequence`.
 
 Some panels accept a frame in the wrong orientation silently and keep playing
 their idle animation. Declare the surface the firmware decodes, and let the
