@@ -132,9 +132,9 @@ few let a swap through. The K95 light bar sits past the key slots and out of
 order (`04087e70f`).
 
 **Nollie and PrismRGB.** Many channels at a low USB rate. Skip black packets
-once a black write is confirmed, keep refreshing idle controllers, and check
-`src/attachment_profile.rs` whenever you add a protocol ID, or fan templates are
-refused on its channels (`26a4cb030`).
+once a black write is confirmed, and keep refreshing idle controllers. Name an
+open header like the ones in `HEADER_NAMES` (`src/attachment_profile.rs`), or
+fan templates are refused on it (`26a4cb030`).
 
 **Push 2.** Colors go through an on-device palette. Bound palette writes per
 frame and map the rest to the nearest entry (`364b66330`). Touch strip LEDs pack
