@@ -374,12 +374,13 @@ impl DisplayWorkerHandle {
         power_state: watch::Receiver<OutputPowerState>,
         static_hold_refresh_interval: Duration,
         display_frames: Arc<RwLock<DisplayFrameRuntime>>,
+        predecessor: Option<JoinHandle<()>>,
     ) -> Self {
         let (tx, rx) = watch::channel(None::<DisplayWorkerFrameSet>);
         let worker_backend_id = target.backend_id.clone();
         let worker_device_id = target.device_id;
         let config_signature = target.worker_config_signature();
-        let join_handle = tokio::spawn(run_display_worker(
+        let worker = run_display_worker(
             output_lane.clone(),
             worker_backend_id,
             worker_device_id,
@@ -388,7 +389,16 @@ impl DisplayWorkerHandle {
             power_state,
             static_hold_refresh_interval,
             display_frames,
-        ));
+        );
+        let join_handle = tokio::spawn(async move {
+            // The worker this one replaces may still be encoding a frame.
+            // Written after this one's first, it would leave the panel on
+            // the old settings, or lit when it was just turned off.
+            if let Some(predecessor) = predecessor {
+                let _ = predecessor.await;
+            }
+            worker.await;
+        });
 
         Self {
             tx,
@@ -470,6 +480,9 @@ async fn run_display_worker(
     // Whether a screen that shows nothing has been sent its black frame.
     // Until it has, nothing is skipped: the panel may still be lit.
     let mut dark_delivered = false;
+    // Whether the panel refused a black frame. No later frame need come
+    // from a screen that shows nothing, so it goes out at the next refresh.
+    let mut dark_owed = false;
 
     loop {
         if pending.is_none() {
@@ -488,7 +501,9 @@ async fn run_display_worker(
                         let _ = power_state.borrow_and_update();
                     }
                         () = tokio::time::sleep_until(tokio::time::Instant::from_std(wake_deadline)) => {
-                        if should_refresh_static_hold(&power_state) && last_delivered_payload.is_some() {
+                        if (dark_owed || should_refresh_static_hold(&power_state))
+                            && last_delivered_payload.is_some()
+                        {
                             pending = Some(DisplayWake::StaticHold);
                         }
                     }
@@ -513,7 +528,7 @@ async fn run_display_worker(
             // They must not keep pushing a static refresh into the future.
             if !matches!(pending, Some(DisplayWake::Fresh)) {
                 next_hold_refresh_at = static_hold_refresh_deadline(
-                    &power_state,
+                    dark_owed || should_refresh_static_hold(&power_state),
                     last_delivered_payload.is_some(),
                     static_hold_refresh_interval,
                 );
@@ -542,17 +557,21 @@ async fn run_display_worker(
                     .await;
                 }
                 record_display_write_attempt(&display_frames).await;
-                let write_result = output_lane.write(Arc::clone(payload)).await;
-                if let Err(error) = write_result {
-                    record_display_write_failure(&display_frames).await;
-                    maybe_warn_display_error(&mut last_warned_at, &target, &error);
-                    continue;
+                match output_lane.write(Arc::clone(payload)).await {
+                    Ok(()) => {
+                        record_display_write_success(&display_frames).await;
+                        delivered_frame_number = delivered_frame_number.saturating_add(1);
+                        dark_delivered |= dark_owed;
+                        dark_owed = false;
+                    }
+                    Err(error) => {
+                        record_display_write_failure(&display_frames).await;
+                        maybe_warn_display_error(&mut last_warned_at, &target, &error);
+                    }
                 }
-                record_display_write_success(&display_frames).await;
-                delivered_frame_number = delivered_frame_number.saturating_add(1);
             }
             next_hold_refresh_at = static_hold_refresh_deadline(
-                &power_state,
+                dark_owed || should_refresh_static_hold(&power_state),
                 last_delivered_payload.is_some(),
                 static_hold_refresh_interval,
             );
@@ -691,19 +710,24 @@ async fn run_display_worker(
         let previous_preview_jpeg =
             std::mem::replace(&mut last_delivered_preview_jpeg, preview_jpeg);
         recycle_display_payload_buffers(previous_payload, previous_preview_jpeg, &mut encode_state);
+        dark_owed = shows_nothing && write_result.is_err();
+        next_hold_refresh_at = static_hold_refresh_deadline(
+            dark_owed || should_refresh_static_hold(&power_state),
+            last_delivered_payload.is_some(),
+            static_hold_refresh_interval,
+        );
         if let Err(error) = write_result {
             record_display_write_failure(&display_frames).await;
             maybe_warn_display_error(&mut last_warned_at, &target, &error);
+            // Part of the frame may have reached the panel, so nothing is
+            // known to be on it.
+            dark_delivered = false;
+            last_delivered_input = None;
             continue;
         }
         record_display_write_success(&display_frames).await;
         dark_delivered = shows_nothing;
         last_delivered_input = Some(DisplayFrameInputState::capture(&frames, &target));
-        next_hold_refresh_at = static_hold_refresh_deadline(
-            &power_state,
-            last_delivered_payload.is_some(),
-            static_hold_refresh_interval,
-        );
         delivered_frame_number = delivered_frame_number.saturating_add(1);
 
         trace!(
@@ -889,11 +913,11 @@ fn should_refresh_static_hold(power_state: &watch::Receiver<OutputPowerState>) -
 }
 
 fn static_hold_refresh_deadline(
-    power_state: &watch::Receiver<OutputPowerState>,
+    refreshes: bool,
     has_cached_payload: bool,
     refresh_interval: Duration,
 ) -> Option<Instant> {
-    if !should_refresh_static_hold(power_state) || !has_cached_payload {
+    if !refreshes || !has_cached_payload {
         return None;
     }
 

@@ -592,17 +592,17 @@ fn zone_preview_frame_from_display(
     timestamp_ms: u32,
 ) -> Option<CanvasFrame> {
     match frame {
-        DisplayZoneFrame::Canvas(frame) | DisplayZoneFrame::Dark(frame) => {
-            Some(CanvasFrame::from_surface(
-                frame
-                    .surface()
-                    .clone()
-                    .with_frame_metadata(frame_number, timestamp_ms),
-            ))
+        DisplayZoneFrame::Canvas(frame) => Some(CanvasFrame::from_surface(
+            frame
+                .surface()
+                .clone()
+                .with_frame_metadata(frame_number, timestamp_ms),
+        )),
+        // A finalized panel frame, a canvas still to be cropped and a
+        // screen with nothing to show are not pictures of the zone.
+        DisplayZoneFrame::Yuv420(_) | DisplayZoneFrame::Backdrop(_) | DisplayZoneFrame::Dark(_) => {
+            None
         }
-        // A finalized panel frame and a canvas still to be cropped are not
-        // pictures of the zone.
-        DisplayZoneFrame::Yuv420(_) | DisplayZoneFrame::Backdrop(_) => None,
     }
 }
 
@@ -809,7 +809,9 @@ mod tests {
     use std::sync::Arc;
 
     use hypercolor_core::asset::AssetLibrary;
-    use hypercolor_core::bus::{CanvasFrame, HypercolorBus, PreviewKind, WatchLane};
+    use hypercolor_core::bus::{
+        CanvasFrame, DisplayZoneFrame, HypercolorBus, PreviewKind, WatchLane,
+    };
     use hypercolor_core::device::{BackendManager, DeviceRegistry};
     use hypercolor_core::effect::EffectRegistry;
     use hypercolor_core::engine::{FpsTier, RenderLoop};
@@ -830,6 +832,7 @@ mod tests {
         FramePublicationRequest, FramePublicationSurfaces, authoritative_scene_surface,
         canvas_frame_publication_identity, canvas_storage_publication_identity,
         publish_frame_updates, published_surface_publication_identity, update_published_frame,
+        zone_preview_frame_from_display,
     };
     use crate::domain::scene::SceneService;
     use crate::output_power::OutputPowerState;
@@ -838,6 +841,16 @@ mod tests {
     use crate::render_thread::producer_queue::ProducerFrame;
     use crate::render_thread::{CanvasDims, RenderThreadState};
     use crate::scene_transactions::SceneTransactionQueue;
+
+    #[test]
+    fn a_dark_screen_is_not_a_preview_of_its_zone() {
+        let black = CanvasFrame::from_owned_canvas(Canvas::new(2, 2), 1, 1);
+        assert!(
+            zone_preview_frame_from_display(&DisplayZoneFrame::Canvas(black.clone()), 2, 2)
+                .is_some()
+        );
+        assert!(zone_preview_frame_from_display(&DisplayZoneFrame::Dark(black), 2, 2).is_none());
+    }
 
     fn sample_frame(
         zone_id: &str,

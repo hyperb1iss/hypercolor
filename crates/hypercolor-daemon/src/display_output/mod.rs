@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use tokio::sync::{Mutex, RwLock, oneshot, watch};
+use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use hypercolor_core::bus::{
@@ -715,7 +716,12 @@ async fn reconcile_display_workers(
 
     for key in stale_keys {
         if let Some(worker) = workers.remove(&key) {
-            retire_display_worker(worker, Arc::clone(&state.display_frames), key.1, true);
+            drop(retire_display_worker(
+                worker,
+                Arc::clone(&state.display_frames),
+                key.1,
+                true,
+            ));
         }
     }
 
@@ -724,8 +730,12 @@ async fn reconcile_display_workers(
         let needs_restart = workers.get(&key).is_some_and(|worker| {
             !worker.lane_is_active() || worker.config_signature != target.worker_config_signature()
         });
+        let mut retiring = None;
         if needs_restart && let Some(worker) = workers.remove(&key) {
-            retire_display_worker(worker, Arc::clone(&state.display_frames), key.1, false);
+            let shares_lane = worker.lane_is_active();
+            let retired =
+                retire_display_worker(worker, Arc::clone(&state.display_frames), key.1, false);
+            retiring = shares_lane.then_some(retired);
         }
 
         if workers.contains_key(&key) {
@@ -747,6 +757,7 @@ async fn reconcile_display_workers(
                         state.power_state.clone(),
                         state.static_hold_refresh_interval,
                         Arc::clone(&state.display_frames),
+                        retiring,
                     ),
                 );
             }
@@ -767,13 +778,13 @@ fn retire_display_worker(
     display_frames: Arc<RwLock<DisplayFrameRuntime>>,
     device_id: DeviceId,
     clear_preview: bool,
-) {
-    std::mem::drop(tokio::spawn(async move {
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
         worker.shutdown().await;
         if clear_preview {
             display_frames.write().await.remove(device_id);
         }
-    }));
+    })
 }
 
 async fn display_targets(
@@ -963,7 +974,7 @@ async fn display_targets(
 
 /// How far a screen's pixels are dimmed. A backlight carries the setting by
 /// itself, so its screen gets the picture at full range.
-const fn pixel_brightness(brightness: f32, has_backlight: bool) -> f32 {
+pub(crate) const fn pixel_brightness(brightness: f32, has_backlight: bool) -> f32 {
     if has_backlight { 1.0 } else { brightness }
 }
 
@@ -1161,6 +1172,7 @@ fn panic_payload_message(panic: &(dyn Any + Send + 'static)) -> String {
 #[cfg(test)]
 mod tests {
     use hypercolor_core::bus::{CanvasFrame, DisplayZoneFrame, DisplayZoneTarget};
+    use hypercolor_core::device::mock::MockDeviceBackend;
     use hypercolor_types::canvas::Canvas;
     use hypercolor_types::device::DeviceId;
     use uuid::Uuid;
@@ -1231,6 +1243,53 @@ mod tests {
         DisplayWorkerFrameSet {
             source: DisplayWorkerFrameSource::Direct(Arc::new(frame)),
         }
+    }
+
+    /// A worker that takes over a screen writes nothing until the one it
+    /// replaces is done, so the last frame a panel gets is the newer one's.
+    #[tokio::test]
+    async fn a_worker_waits_for_the_one_it_replaces() {
+        let target = Arc::new(display_target(BlendMode::Replace));
+        let mut manager = BackendManager::new();
+        manager.register_backend(Arc::new(MockDeviceBackend::new()));
+        let lane = manager
+            .display_output_lane("mock", target.device_id)
+            .expect("the mock backend is registered");
+        let (_power, power_state) = watch::channel(OutputPowerState::default());
+        let display_frames = Arc::new(RwLock::new(DisplayFrameRuntime::new()));
+        let (release, released) = oneshot::channel::<()>();
+        let predecessor = tokio::spawn(async move {
+            let _ = released.await;
+        });
+
+        let worker = DisplayWorkerHandle::spawn(
+            Arc::clone(&target),
+            lane,
+            power_state,
+            DEFAULT_STATIC_HOLD_REFRESH_INTERVAL,
+            Arc::clone(&display_frames),
+            Some(predecessor),
+        );
+        worker.push(direct_frames(DisplayZoneFrame::Dark(
+            CanvasFrame::from_owned_canvas(Canvas::new(2, 2), 1, 1),
+        )));
+        // The mock panel takes no pictures. That the worker tried is enough.
+        let attempts = || async {
+            let frames = display_frames.read().await;
+            frames.metrics_snapshot().write_attempts_total
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(attempts().await, 0, "the worker did not wait");
+
+        release.send(()).expect("the predecessor is running");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while attempts().await == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the worker should start once its predecessor is done");
+        worker.shutdown().await;
     }
 
     #[test]

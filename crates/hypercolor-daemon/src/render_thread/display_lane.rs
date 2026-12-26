@@ -604,12 +604,21 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
             // screen fading to black gets here once its fade is over.
             self.discard_pending_display_finalize_work(lane_id);
             let black = self.cpu_surface(backdrops.black.clone())?;
-            return Some(DisplayZoneCanvasFrame {
+            let frame = DisplayZoneCanvasFrame {
                 frame: DisplayZoneFrame::Dark(hypercolor_core::bus::CanvasFrame::from_surface(
                     black,
                 )),
                 display_target: backdrop_lane_target(device_id, true),
-            });
+            };
+            // The screen holds this until its zone's next picture is ready.
+            // Any picture from before would light it on something old.
+            self.compose.render_zone_runtime.retain_backdrop_frame(
+                self.context.elapsed_ms,
+                screen,
+                content,
+                &frame,
+            );
+            return Some(frame);
         }
 
         match retained {

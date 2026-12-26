@@ -4871,6 +4871,82 @@ async fn zero_brightness_screen_goes_black_over_a_frame_finalized_bright() {
     thread.shutdown().await.expect("display thread should stop");
 }
 
+/// Nothing new comes from a screen that shows nothing, so a black frame its
+/// panel refused goes out again at the refresh, and only until it is taken.
+#[tokio::test]
+async fn a_refused_black_frame_is_sent_again() {
+    let _guard = display_output_test_guard().await;
+    let event_bus = Arc::new(HypercolorBus::new());
+    let device_registry = DeviceRegistry::new();
+    let logical_devices = Arc::new(RwLock::new(HashMap::<String, LogicalDevice>::new()));
+    let display_writes = Arc::new(Mutex::new(Vec::new()));
+    let backlights = Arc::new(StdMutex::new(Vec::new()));
+    let device_id = DeviceId::new();
+    let logical_id = insert_default_logical_device(&logical_devices, device_id).await;
+    let placement = placement_with_zones(vec![display_zone(
+        logical_id.as_str(),
+        NormalizedPosition::new(0.5, 0.5),
+        NormalizedPosition::new(1.0, 1.0),
+    )]);
+
+    let mut backend_manager = BackendManager::new();
+    backend_manager.register_backend(Arc::new(
+        RecordingDisplayBackend::new(device_id, Arc::clone(&display_writes))
+            .with_backlights(Arc::clone(&backlights))
+            .with_transient_display_failures(2),
+    ));
+    backend_manager
+        .connect_device("usb", device_id, "corsair:test-display")
+        .await
+        .expect("backend should connect");
+    let mut info = display_device_info(device_id, true, 320, 200, false);
+    info.capabilities.features.display_backlight = true;
+    let tracked_id = device_registry.add(info).await;
+    assert_eq!(tracked_id, device_id);
+    assert!(
+        device_registry
+            .set_state(&device_id, DeviceState::Active)
+            .await
+    );
+    let _ = device_registry
+        .update_user_settings(&device_id, None, None, Some(0.0), None)
+        .await;
+
+    let mut thread = DisplayOutputThread::spawn(DisplayOutputState {
+        backend_manager: Arc::new(Mutex::new(backend_manager)),
+        device_registry: device_registry.clone(),
+        logical_devices: Arc::clone(&logical_devices),
+        event_bus: Arc::clone(&event_bus),
+        power_state: default_power_state_rx(),
+        static_hold_refresh_interval: Duration::from_millis(20),
+        face_fps_cap: 30,
+        display_frames: Arc::new(RwLock::new(DisplayFrameRuntime::new())),
+    });
+    wait_for_screen_backdrop_route(event_bus.as_ref(), device_id).await;
+    publish_screen_backdrop(
+        &event_bus,
+        &placement,
+        device_id,
+        CanvasFrame::from_canvas(&solid_canvas(Rgba::new(255, 0, 0, 255)), 1, 16),
+    );
+
+    wait_for_display_write_count(&display_writes, 1).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        display_writes.lock().await.len(),
+        1,
+        "a black frame the panel took needs no refresh"
+    );
+    assert_eq!(
+        backlights
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last(),
+        Some(&Some(0))
+    );
+    thread.shutdown().await.expect("display thread should stop");
+}
+
 /// A screen with a backlight carries its brightness setting there: the
 /// picture stays at full range, and zero turns the backlight off.
 #[tokio::test]
