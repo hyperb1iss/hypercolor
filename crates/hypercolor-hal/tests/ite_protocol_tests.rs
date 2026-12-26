@@ -10,7 +10,7 @@ use hypercolor_hal::protocol::{
 };
 use hypercolor_hal::registry::{HidRawReportMode, TransportType};
 use hypercolor_hal::transport::hidapi::encode_hidapi_packet_for_testing;
-use hypercolor_types::device::DeviceTopologyHint;
+use hypercolor_types::device::{DeviceColorFormat, DeviceTopologyHint};
 
 const HEADER_LEDS: usize = 120;
 const MAIN_LEDS: usize = 2 * HEADER_LEDS + 6;
@@ -351,10 +351,58 @@ fn zones_cover_every_led() {
 
 #[test]
 fn a_frame_of_the_wrong_length_is_padded_or_cut() {
-    let protocol = connected(&identity_reply());
-    let full = protocol.encode_frame(&vec![[0; 3]; MAIN_LEDS]).len();
-    assert_eq!(protocol.encode_frame(&[]).len(), full);
-    assert_eq!(protocol.encode_frame(&[[1; 3]; 500]).len(), full);
+    const COLOR: [u8; 3] = [10, 20, 30];
+    let encode = |colors: &[[u8; 3]]| -> Vec<Vec<u8>> {
+        connected(&identity_reply())
+            .encode_frame(colors)
+            .into_iter()
+            .map(|command| command.data)
+            .collect()
+    };
+
+    // The LEDs a short frame leaves out are black.
+    let mut padded = vec![[0; 3]; MAIN_LEDS];
+    padded[..20].fill(COLOR);
+    assert_eq!(encode(&[COLOR; 20]), encode(&padded));
+    assert_eq!(encode(&[]), encode(&[[0; 3]; MAIN_LEDS]));
+
+    // LED 20 is the first of the second report, and black follows it.
+    let short = encode(&[COLOR; 20]);
+    assert_eq!(short[2][5..8], [20, 10, 30]);
+    assert!(short[2][8..].iter().all(|byte| *byte == 0));
+
+    // Colors past the last LED are dropped.
+    let mut long = vec![COLOR; MAIN_LEDS];
+    long.resize(500, [40, 50, 60]);
+    assert_eq!(encode(&long), encode(&[COLOR; MAIN_LEDS]));
+}
+
+#[test]
+fn a_segment_names_the_channel_order_it_is_sent_in() {
+    let formats = |reply: &[u8]| -> Vec<_> {
+        let zones = connected(reply).zones();
+        zones.iter().map(|zone| zone.color_format).collect()
+    };
+    let mut reply = identity_reply();
+    let stored = formats(&reply);
+    assert_eq!(
+        stored[..2],
+        [DeviceColorFormat::Grb, DeviceColorFormat::Rgb]
+    );
+    // The onboard zones take BGR, which has no label of its own.
+    assert!(
+        stored[2..]
+            .iter()
+            .all(|format| *format == DeviceColorFormat::Rgb)
+    );
+
+    // Without a stored order a header is sent GRB. RBG has a label, too.
+    reply[44..48].fill(0);
+    reply[48..52].copy_from_slice(&[1, 2, 0, 0]);
+    assert_eq!(
+        formats(&reply)[..2],
+        [DeviceColorFormat::Grb, DeviceColorFormat::Rbg]
+    );
 }
 
 #[test]

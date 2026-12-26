@@ -453,12 +453,13 @@ SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v0B05p1BEDd*ic03isc*ip*in02", MODE="0
 SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v0B05p1CD2d0100dc*ic03isc*ip*in01", MODE="0660", GROUP="users", TAG+="uaccess"
 
 # ─── Gigabyte ─────────────────────────────────────────────────────────────────
-# RGB Fusion 2 motherboard controllers (IT5702 and IT8297), scoped to the
-# products: 048d is ITE's vendor ID, which laptop keyboards and other embedded
-# controllers report too. Each has a single vendor-defined HID interface and
-# carries no input.
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="048d", ATTRS{idProduct}=="5702", MODE="0660", GROUP="users", TAG+="uaccess"
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="048d", ATTRS{idProduct}=="8297", MODE="0660", GROUP="users", TAG+="uaccess"
+# RGB Fusion 2 motherboard controllers (IT5702 and IT8297), scoped to interface
+# 0 of each product: 048d is ITE's vendor ID, which laptop keyboards and other
+# embedded controllers report too. Interface 0 is their only one. The IT8297
+# calls it a boot keyboard, but its report descriptor has two vendor-defined
+# collections and no input report, like the IT5702's.
+SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v048Dp5702d*ic03isc*ip*in00", MODE="0660", GROUP="users", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v048Dp8297d*ic03isc*ip*in00", MODE="0660", GROUP="users", TAG+="uaccess"
 
 # ─── Lian Li ──────────────────────────────────────────────────────────────────
 # TL Fan Hub (7372) and the L-Wireless controller's TX (8040) and RX (8041),

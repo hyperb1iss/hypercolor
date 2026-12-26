@@ -43,6 +43,7 @@ const INPUT_DEVICE_VENDORS: &[(u16, &str)] = &[
     (0x3297, "ZSA"),
     (0xfeed, "QMK's default vendor ID"),
     (0x320f, "Glorious"),
+    (0x048d, "ITE Tech"),
 ];
 
 /// Input-vendor products whose descriptor does not pin the lighting
@@ -62,6 +63,19 @@ const WHOLE_DEVICE_HIDRAW_GRANTS: &[(u16, u16, &str)] = &[
         0x1532,
         0x0f52,
         "Razer Thunderbolt 5 Dock Chroma: same as the Thunderbolt 4 dock",
+    ),
+    (
+        0x048d,
+        0x5702,
+        "IT5702 motherboard controller: its only interface holds two vendor \
+         collections with feature reports and no input report (spec 97, \
+         section 2.2)",
+    ),
+    (
+        0x048d,
+        0x8297,
+        "IT8297 motherboard controller: same report descriptor as the IT5702, \
+         although the interface calls itself a boot keyboard",
     ),
 ];
 

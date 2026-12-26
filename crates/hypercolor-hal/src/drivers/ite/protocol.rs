@@ -81,6 +81,14 @@ impl Session {
         }
     }
 
+    /// The stored channel order of a header, or GRB where none is.
+    fn header_order(&self, header: usize) -> ChannelOrder {
+        self.identity
+            .as_ref()
+            .and_then(|identity| identity.header_orders[header])
+            .unwrap_or(ChannelOrder::GRB)
+    }
+
     fn led_count(&self) -> usize {
         self.header_leds() + self.zones().len()
     }
@@ -256,11 +264,7 @@ impl Protocol for RgbFusion2Protocol {
         }
 
         for (header, leds) in header_colors.chunks(HEADER_LEDS).enumerate() {
-            let order = session
-                .identity
-                .as_ref()
-                .and_then(|identity| identity.header_orders[header])
-                .unwrap_or(ChannelOrder::GRB);
+            let order = session.header_order(header);
             for (report, run) in leds.chunks(LEDS_PER_REPORT).enumerate() {
                 let first_led = report * LEDS_PER_REPORT;
                 if !session.differs(header * HEADER_LEDS + first_led, run) {
@@ -345,17 +349,18 @@ impl Protocol for RgbFusion2Protocol {
     fn zones(&self) -> Vec<SegmentInfo> {
         let session = self.session();
         let header_count = session.header_leds() / HEADER_LEDS;
-        let headers = (1..=header_count).map(|header| SegmentInfo {
-            name: format!("D_LED{header}"),
+        let headers = (0..header_count).map(|header| SegmentInfo {
+            name: format!("D_LED{}", header + 1),
             led_count: u32::try_from(HEADER_LEDS).unwrap_or(u32::MAX),
             topology: DeviceTopologyHint::Strip,
-            color_format: DeviceColorFormat::Rgb,
+            color_format: session.header_order(header).segment_format(),
             layout_hint: None,
         });
         let onboard = session.zones().iter().map(|zone| SegmentInfo {
             name: format!("LED {}", zone + 1),
             led_count: 1,
             topology: DeviceTopologyHint::Point,
+            // Blue, green, red on the wire, which has no label of its own.
             color_format: DeviceColorFormat::Rgb,
             layout_hint: None,
         });

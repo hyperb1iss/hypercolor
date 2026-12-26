@@ -30,7 +30,7 @@
 
 Gigabyte puts an ITE microcontroller on its boards and calls the lighting RGB Fusion 2. The controller is a USB HID device. It drives the 12 V RGB headers and onboard lights as single-colour zones, and two 5 V headers as strips with a colour per LED.
 
-The facts here come from two open-source implementations, OpenRGB and liquidctl, and from the descriptors of one IT5702 (section 2.2). Both projects are GPL, so they were read for the protocol facts only. This document restates those in its own words and tables, and the driver contains none of their code.
+The facts here come from two open-source implementations, OpenRGB and liquidctl, and from the descriptors of one IT5702 (section 2.2). Both projects are GPL, so they were read for the protocol facts only. This document restates those in its own words and tables, and the driver contains none of their code. A source line at each table of protocol facts names the file it comes from; the commits are under [References](#references).
 
 ### Core conclusions
 
@@ -46,6 +46,8 @@ The facts here come from two open-source implementations, OpenRGB and liquidctl,
 
 ### 2.1 Identification
 
+Source: OpenRGB `GigabyteRGBFusion2USBControllerDetect.cpp`; liquidctl lists the first two as well.
+
 | Controller | VID | PID | Status |
 |---|---|---|---|
 | IT5702 | `0x048D` | `0x5702` | Registered |
@@ -56,7 +58,7 @@ The facts here come from two open-source implementations, OpenRGB and liquidctl,
 
 ### 2.2 HID collections
 
-Read from an IT5702 with `bcdDevice` 0.01 on a B760 GAMING X DDR4 (Windows 11, descriptors only):
+Source: read by the author from an IT5702 with `bcdDevice` 0.01 on a B760 GAMING X DDR4 (Windows 11, descriptors only):
 
 | Usage page | Usage | Feature report | Use |
 |---|---|---|---|
@@ -65,6 +67,8 @@ Read from an IT5702 with `bcdDevice` 0.01 on a B760 GAMING X DDR4 (Windows 11, d
 
 Neither collection has input or output reports. The product string is `ITE Device` and the serial number is empty. Its identity reply names it `IT5701-GIGABYTE V3.5.7.0`, with firmware bytes `03 05 07 00`, no LampArray support, and GRB stored for both headers.
 
+Both controllers have one USB interface, number 0, with one interrupt IN endpoint. Source: `lsusb` output from an [IT5702](https://github.com/liquidctl/liquidctl/issues/127#issuecomment-641621214) with `bcdDevice` 0.01 and an [IT8297](https://github.com/liquidctl/liquidctl/issues/151#issuecomment-665171651) with `bcdDevice` 0.03, posted by liquidctl users. The IT8297 calls its interface a boot keyboard (subclass 1, protocol 1), but the report descriptor in the same post holds the two collections above and no input report.
+
 ---
 
 ## 3. Wire Format
@@ -72,6 +76,8 @@ Neither collection has input or output reports. The product string is `ITE Devic
 All reports are 64 bytes, zero-padded, and start with the report ID `0xCC`. Offsets below count it. Multi-byte integers are little-endian.
 
 ### 3.1 Commands
+
+Source: OpenRGB `GigabyteRGBFusion2USBController.cpp` and `.h`. liquidctl uses `CC 60`, `CC 20` to `CC 27` and `CC 28` the same way.
 
 | Bytes | Effect |
 |---|---|
@@ -86,6 +92,8 @@ All reports are 64 bytes, zero-padded, and start with the report ID `0xCC`. Offs
 
 ### 3.2 Identity reply
 
+Source: OpenRGB, `IT8297Report` in `GigabyteRGBFusion2USBController.h`. The report ID of 0 comes from liquidctl's `initialize`.
+
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | Report ID. IT8297 firmware may leave it at 0 |
@@ -99,9 +107,15 @@ All reports are 64 bytes, zero-padded, and start with the report ID `0xCC`. Offs
 
 ### 3.3 Channel order
 
+Source: OpenRGB, `RGBA` in `GigabyteRGBFusion2USBController.h` and the calibration table in the `.cpp`. The validity check and the fallback are the driver's own.
+
 Four bytes: the position of blue, of green and of red inside a pixel, then a zero. GRB is `02 00 01 00`. A header without a setting holds four zeros. The driver uses an order only if it names three different positions from 0 to 2. Otherwise it falls back to GRB, the order of WS2812 LEDs.
 
+A header's segment reports its order as its color format. `DeviceColorFormat` names RGB, GRB and RBG; a header with another order reports RGB, and so do the onboard zones, which take BGR. The driver does the permutation itself, so this is a label only.
+
 ### 3.4 Onboard zone effect
+
+Source: OpenRGB, `PktEffect` in `GigabyteRGBFusion2USBController.h`. liquidctl puts the effect, brightness and colour at the same offsets.
 
 | Offset | Size | Field |
 |---|---|---|
@@ -116,6 +130,8 @@ The rest stays zero, fade times included.
 
 ### 3.5 Header pixels
 
+Source: OpenRGB, `PktRGB` in `GigabyteRGBFusion2USBController.h`.
+
 | Offset | Size | Field |
 |---|---|---|
 | 1 | 1 | `0x58` or `0x59` |
@@ -124,6 +140,8 @@ The rest stays zero, fade times included.
 | 5 | 57 | Colours in the header's channel order |
 
 ### 3.6 Commands the driver never sends
+
+Source: OpenRGB `GigabyteRGBFusion2USBController.cpp`.
 
 | Command | Why |
 |---|---|
@@ -153,7 +171,7 @@ A test checks every command of an init, a full frame and a shutdown against a li
 
 ## 5. Frames
 
-A full frame is 21 reports: seven for each header, six zones and one apply. The driver remembers the colours the controller last accepted and writes only the reports that differ. The apply mask holds only the zones staged in that frame.
+A full frame on the main controller is 22 reports: host control, seven for each header, six zones and one apply. Firmware that speaks LampArray gets one more, which turns that mode off. The driver remembers the colours the controller last accepted and writes only the reports that differ. The apply mask holds only the zones staged in that frame.
 
 The remembered colours are dropped, and the next frame is written in full, when:
 
@@ -168,6 +186,8 @@ The frame interval is 33 ms. On the board in section 2.2 one report takes 1.1 ms
 ---
 
 ## 6. Topology
+
+Source: OpenRGB, `PktEffect::Init` in `GigabyteRGBFusion2USBController.h`, for the zone registers. The segments are the driver's own.
 
 | Segment | LEDs | Zone register |
 |---|---|---|
@@ -194,7 +214,7 @@ The controller cannot count the LEDs on a header either. 120 per header matches 
 
 The transport is `UsbHidApi` with the report ID in the payload. The collection is chosen by usage page and usage. No interface number is set, because the USB function has a single interface.
 
-The udev rules grant `hidraw` access to the two products. The OpenRGB bridge withholds its `Gigabyte RGB Fusion 2 USB` detector while this driver owns the device.
+The udev rules grant `hidraw` access to interface 0 of the two products. The OpenRGB bridge withholds its `Gigabyte RGB Fusion 2 USB` detector while this driver owns the device.
 
 ---
 
@@ -242,5 +262,5 @@ Close RGB Fusion, SignalRGB and OpenRGB first.
 ## References
 
 - OpenRGB, `gitlab.com/CalcProgrammer1/OpenRGB`, `Controllers/GigabyteRGBFusion2USBController/` at commit `a4244aba79073d6f41990194dec41807824fab24` (GPL-2.0-or-later). Read as a reference; nothing copied.
-- liquidctl, `github.com/liquidctl/liquidctl`, `liquidctl/driver/rgb_fusion2.py` on `main`, read 2026-12-26 (GPL-3.0-or-later). Read as a reference; nothing copied.
+- liquidctl, `github.com/liquidctl/liquidctl`, `liquidctl/driver/rgb_fusion2.py` at commit `292dc561361cfbc0cdee155c26662131fe160989` (GPL-3.0-or-later). Read as a reference; nothing copied.
 - HID descriptors of the IT5702 in section 2.2, read by the author.

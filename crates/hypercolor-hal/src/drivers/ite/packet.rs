@@ -3,6 +3,7 @@
 //! Byte 0 of every struct is the report ID, which the transport passes
 //! through as it stands.
 
+use hypercolor_types::device::DeviceColorFormat;
 use zerocopy::{FromZeros, Immutable, IntoBytes, KnownLayout};
 
 /// Report ID of every lighting report.
@@ -167,6 +168,17 @@ impl ChannelOrder {
         wire[usize::from(self.green)] = green;
         wire[usize::from(self.blue)] = blue;
         wire
+    }
+
+    /// Closest segment color-format label. The protocol performs the
+    /// permutation itself; orders the label vocabulary cannot name report RGB.
+    #[must_use]
+    pub const fn segment_format(self) -> DeviceColorFormat {
+        match (self.red, self.green, self.blue) {
+            (1, 0, 2) => DeviceColorFormat::Grb,
+            (0, 2, 1) => DeviceColorFormat::Rbg,
+            _ => DeviceColorFormat::Rgb,
+        }
     }
 }
 

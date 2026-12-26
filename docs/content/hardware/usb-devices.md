@@ -115,7 +115,7 @@ Any program run by the person logged in at the computer, or by a member of `user
 | Keychron, ZSA, Drop/OLKB, Glorious (QMK) | `3434`, `3297`, `feed`, `320f` | Raw HID interface of each supported product |
 | Wooting | `31e3` | Configuration interface of the products confirmed below |
 | Dygma | `35ef` | Serial port |
-| Gigabyte (ITE) | `048d` | Each supported motherboard controller |
+| Gigabyte (ITE) | `048d` | Interface 0 of each supported motherboard controller |
 | Lian Li | `0416`, `04fc`, `1cbe` | Each supported product |
 | Lian Li Uni Hub | `0cf2` | Every device with this vendor ID |
 | NZXT | `1e71` | Each supported product |
