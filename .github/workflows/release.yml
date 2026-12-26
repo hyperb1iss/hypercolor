@@ -14,7 +14,7 @@ name: Release
 #
 # The protected verify-release tag must point to the audited signing selftest.
 # Required secrets: ANTHROPIC_API_KEY (git-iris release notes).
-# Optional repo variable: GIT_IRIS_MODEL to override the default model.
+# Optional repo variable: GIT_IRIS_MODEL to override the model set below.
 
 on:
   workflow_dispatch:
@@ -37,6 +37,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   RUST_TOOLCHAIN: "1.99.1"
   GIT_IRIS_VERSION: "2.1.0"
+  GIT_IRIS_MODEL: ${{ vars.GIT_IRIS_MODEL || 'claude-opus-5-6' }}
 
 jobs:
   release:
@@ -302,7 +303,6 @@ jobs:
       - name: Generate changelog and release notes with git-iris
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GIT_IRIS_MODEL: ${{ vars.GIT_IRIS_MODEL }}
           VERSION: ${{ steps.version.outputs.version }}
           FROM_REF: ${{ steps.version.outputs.from_ref }}
         run: |
@@ -311,10 +311,8 @@ jobs:
             echo "ANTHROPIC_API_KEY secret is required to generate release notes" >&2
             exit 1
           fi
-          git-iris config --provider anthropic --api-key "${ANTHROPIC_API_KEY}"
-          if [[ -n "${GIT_IRIS_MODEL}" ]]; then
-            git-iris config --provider anthropic --model "${GIT_IRIS_MODEL}"
-          fi
+          git-iris config --provider anthropic --api-key "${ANTHROPIC_API_KEY}" \
+            --model "${GIT_IRIS_MODEL}"
 
           mkdir -p .github/release-notes
           git-iris release-notes --quiet \
@@ -373,6 +371,7 @@ jobs:
             echo "- Version: ${VERSION}"
             echo "- Prerelease: ${PRERELEASE}"
             echo "- Dry run: ${DRY_RUN}"
+            echo "- Notes written by: ${GIT_IRIS_MODEL}"
             echo
             if [[ "${DRY_RUN}" == "true" ]]; then
               echo "Dry run: the release commit, tag, and notes were prepared but NOT pushed."

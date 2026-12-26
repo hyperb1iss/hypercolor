@@ -245,3 +245,28 @@ esac
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('the configured model writes the notes', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'hypercolor-release-notes-'));
+  try {
+    writeFileSync(path.join(root, 'git-iris'), `#!/bin/sh
+printf '%s\\n' "$*" >> "$CALLS"
+case "$1" in release-notes) echo notes > .github/release-notes/v1.0.0.md ;; esac
+`, { mode: 0o755 });
+    const calls = path.join(root, 'calls');
+    const result = spawnSync('bash', ['-c', stepScript('Generate changelog and release notes with git-iris')], {
+      cwd: root, encoding: 'utf8',
+      env: {
+        PATH: `${root}:${process.env.PATH}`, CALLS: calls, ANTHROPIC_API_KEY: 'test-key',
+        GIT_IRIS_MODEL: 'chosen-model', VERSION: '1.0.0', FROM_REF: 'v0.9.0',
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const [config, notes, changelog] = readFileSync(calls, 'utf8').trim().split('\n');
+    assert.match(config, /^config --provider anthropic .*--model chosen-model$/);
+    assert.match(notes, /^release-notes .*--from v0\.9\.0 /);
+    assert.match(changelog, /^changelog .*--from v0\.9\.0 /);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
