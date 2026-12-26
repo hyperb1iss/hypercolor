@@ -356,7 +356,6 @@ impl Protocol for Push2Protocol {
         Some(commands)
     }
 
-    #[expect(clippy::similar_names, reason = "lsb/msb are standard acronyms")]
     fn encode_display_backlight(&self, percent: u8) -> Option<Vec<ProtocolCommand>> {
         let level = u16::from(percent.min(100)) * 255 / 100;
         let (lsb, msb) = encode_sysex_byte(u8::try_from(level).unwrap_or(u8::MAX));
