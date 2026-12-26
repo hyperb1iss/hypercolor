@@ -6,6 +6,7 @@ use criterion::{
     measurement::WallTime,
 };
 use hypercolor_hal::database::ProtocolDatabase;
+use hypercolor_hal::drivers::ite::RgbFusion2Protocol;
 use hypercolor_hal::drivers::nollie::{NollieModel, NollieProtocol, ProtocolVersion};
 use hypercolor_hal::drivers::nzxt::{Gen2Profile, NzxtGen2Protocol, NzxtKrakenEliteV2Protocol};
 use hypercolor_hal::drivers::qmk::{ProtocolRevision, QmkKeyboardConfig, QmkProtocol};
@@ -94,6 +95,7 @@ fn bench_protocol_encoding(c: &mut Criterion) {
             });
         });
     }
+    let ite_rgb_fusion2 = RgbFusion2Protocol::new();
     let qmk_revd_87 = QmkProtocol::new(QmkKeyboardConfig::new(87, ProtocolRevision::RevD));
     let qmk_revd_104 = QmkProtocol::new(QmkKeyboardConfig::new(104, ProtocolRevision::RevD));
     let prism8 = NollieProtocol::new(NollieModel::Prism8);
@@ -107,6 +109,8 @@ fn bench_protocol_encoding(c: &mut Criterion) {
     let wooting_80he = WootingProtocol::new(WootingModel::EightyHe, WootingInterface::V3);
     let wooting_two_v1 = WootingProtocol::new(WootingModel::Two, WootingInterface::V1);
 
+    // The benchmark never reports a write, so every frame is a full one.
+    bench_protocol_case(&mut group, "ite_rgb_fusion2_246", 246, &ite_rgb_fusion2);
     bench_protocol_case(&mut group, "qmk_revd_87", 87, &qmk_revd_87);
     bench_protocol_case(&mut group, "qmk_revd_104", 104, &qmk_revd_104);
     bench_protocol_case(&mut group, "prism8_1008", 1_008, &prism8);

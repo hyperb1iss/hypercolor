@@ -115,6 +115,7 @@ Any program run by the person logged in at the computer, or by a member of `user
 | Keychron, ZSA, Drop/OLKB, Glorious (QMK) | `3434`, `3297`, `feed`, `320f` | Raw HID interface of each supported product |
 | Wooting | `31e3` | Configuration interface of the products confirmed below |
 | Dygma | `35ef` | Serial port |
+| Gigabyte (ITE) | `048d` | Each supported motherboard controller |
 | Lian Li | `0416`, `04fc`, `1cbe` | Each supported product |
 | Lian Li Uni Hub | `0cf2` | Every device with this vendor ID |
 | NZXT | `1e71` | Each supported product |
@@ -147,7 +148,7 @@ You do not need this to use your lights. It helps when you are reading logs, wri
 
 | Transport | Devices | Linux node | Shares the device with the system |
 |---|---|---|---|
-| `UsbHidApi` | Razer, Corsair keyboards and mice, QMK, Wooting, Lian Li TL Fan Hub, ASUS motherboard logo | `/dev/hidraw*` | Yes |
+| `UsbHidApi` | Razer, Corsair keyboards and mice, QMK, Wooting, Lian Li TL Fan Hub, ASUS motherboard logo, Gigabyte motherboards | `/dev/hidraw*` | Yes |
 | `UsbHidRaw` (Linux) | ASUS Aura USB, NZXT, Nollie, Thermalright | `/dev/hidraw*` | Yes |
 | `UsbHid` | Lian Li Uni Hub. On Linux, also PrismRGB, Corsair LINK, Lighting Node, and screens, and the wired Lian Li TL screen | `/dev/bus/usb/*` | No |
 | `UsbVendor` | The original Lian Li Uni Hub, and the Uni Hub AL on firmware 1.0 | `/dev/bus/usb/*` | No |
