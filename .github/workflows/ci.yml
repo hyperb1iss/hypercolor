@@ -294,6 +294,8 @@ jobs:
               - 'scripts/get-hypercolor.sh'
               - 'packaging/release-digests.tsv'
               - 'packaging/keys/**'
+              - 'scripts/release-contributors.mjs'
+              - 'scripts/tests/release-contributors.test.mjs'
               - 'scripts/tests/release-workflow.test.mjs'
               - 'scripts/tests/resolve-release-version.test.mjs'
               - 'packaging/homebrew/**'
@@ -330,7 +332,7 @@ jobs:
         run: python3 scripts/tests/release-trust-tests.py
 
       - name: Test release orchestration
-        run: node --test scripts/tests/release-workflow.test.mjs scripts/tests/resolve-release-version.test.mjs scripts/tests/macos-release.test.mjs scripts/tests/release-cache-warm.test.mjs scripts/tests/windows-signing.test.mjs
+        run: node --test scripts/tests/release-workflow.test.mjs scripts/tests/release-contributors.test.mjs scripts/tests/resolve-release-version.test.mjs scripts/tests/macos-release.test.mjs scripts/tests/release-cache-warm.test.mjs scripts/tests/windows-signing.test.mjs
 
       - name: Test Windows signing policy
         shell: pwsh
