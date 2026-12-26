@@ -52,7 +52,8 @@ Source: OpenRGB `GigabyteRGBFusion2USBControllerDetect.cpp`; liquidctl lists the
 |---|---|---|---|
 | IT5702 | `0x048D` | `0x5702` | Registered |
 | IT8297 | `0x048D` | `0x8297` | Registered |
-| IT5711 and other second-generation parts | `0x048D` | `0x5711` | Not registered: four headers, other pixel registers |
+| IT5711 | `0x048D` | `0x5711` | Not registered: four headers, other pixel registers |
+| IT8950 | `0x048D` | `0x8950` | Not registered: OpenRGB drives it like the IT5702, but nobody has tried it here |
 
 `0x048D` is ITE's own vendor ID. Laptop keyboards and other embedded controllers use it too, so everything here matches on the product as well.
 
@@ -165,7 +166,7 @@ A test checks every command of an init, a full frame and a shutdown against a li
 
 **First frame.** If the firmware speaks LampArray, its LampArray mode is turned off first, so Windows Dynamic Lighting does not write over the frame. This depends on the identity reply, so it cannot be part of the fixed init list.
 
-**Shutdown.** Both headers go back to their built-in effects. Init cleared those, so the lights stay off until the next power cycle, when the board should load its own setting again (section 10, step 7). A controller that never identified itself is left alone.
+**Shutdown.** Both headers go back to their built-in effects. Init cleared those, so the lights stay off until the next power cycle, when the board should load its own setting again (section 10, step 8). A controller that never identified itself is left alone.
 
 ---
 
@@ -173,11 +174,11 @@ A test checks every command of an init, a full frame and a shutdown against a li
 
 A full frame on the main controller is 22 reports: host control, seven for each header, six zones and one apply. Firmware that speaks LampArray gets one more, which turns that mode off. The driver remembers the colours the controller last accepted and writes only the reports that differ. The apply mask holds only the zones staged in that frame.
 
-The remembered colours are dropped, and the next frame is written in full, when:
+The host does not send a frame that repeats the last one, so a still picture causes no traffic. The remembered colours are dropped, and the next frame is written in full, when:
 
 - a write failed,
 - a frame was replaced before its write was reported, or
-- 60 frames have passed, about two seconds. A controller that lost its state without failing a write gets it back then.
+- 60 frames have passed, about two seconds of a moving picture. A controller that lost its state without failing a write gets it back then.
 
 A full frame repeats the LampArray and host-control commands for the same reason.
 
@@ -200,7 +201,7 @@ Registers 5 and 6 hold the built-in effects of the two addressable headers, so t
 
 Which zones are wired differs per board. On a B760 GAMING X DDR4, OpenRGB maps the two 12 V headers to zones 1 and 4. The controller cannot say, and the HAL does not know the board, so all of them are offered. An unwired zone does nothing.
 
-The controller cannot count the LEDs on a header either. 120 per header matches the ASUS driver's default, and the user attaches the parts that are really there.
+The controller cannot count the LEDs on a header either. 120 per header matches the ASUS driver's default. The user says which strips, fans, coolers or rings are really there, and `attachment_profile.rs` offers those parts on `D_LED1` and `D_LED2` only.
 
 ---
 
@@ -214,7 +215,7 @@ The controller cannot count the LEDs on a header either. 120 per header matches 
 
 The transport is `UsbHidApi` with the report ID in the payload. The collection is chosen by usage page and usage. No interface number is set, because the USB function has a single interface.
 
-The udev rules grant `hidraw` access to interface 0 of the two products. The OpenRGB bridge withholds its `Gigabyte RGB Fusion 2 USB` detector while this driver owns the device.
+The udev rules grant `hidraw` access to interface 0 of the two products. The OpenRGB bridge withholds its `Gigabyte RGB Fusion 2 USB` detector while this driver owns a device. That detector also covers the controllers this driver leaves alone, so a board with only an IT5711 stays with OpenRGB.
 
 ---
 
@@ -224,7 +225,7 @@ The udev rules grant `hidraw` access to interface 0 of the two products. The Ope
 2. **Zone brightness.** OpenRGB writes a maximum of 255. liquidctl stays at 100 or below. The driver uses 255 for a steady colour, and the field test compares it with 100.
 3. **GRB fallback.** Not confirmed on a board whose stored order is empty.
 4. **IT8297.** Registered from the references alone. Both treat it like the IT5702 for everything used here.
-5. **Second controller.** Header commands are part of the fixed init list, so a controller without headers gets them too. The references do not say how it reacts.
+5. **Second controller.** Header commands are part of the fixed init list, so a controller without headers gets them too. OpenRGB does the same: it sends `0x32` to every controller it opens, and `0x34` whenever the lengths change, without looking at the device number. Nobody has confirmed the result on such a board here.
 
 ---
 
@@ -255,7 +256,8 @@ Close RGB Fusion, SignalRGB and OpenRGB first.
 4. Compare a zone at maximum brightness 255 and 100.
 5. Run a moving effect for ten minutes. Watch for flicker, wrong colours and write errors.
 6. Stop Hypercolor, then start it again without a reboot.
-7. Shut down and cut the power. The board's own lighting must come back as it was before the test.
+7. Show a still colour, put the PC to sleep and wake it. The colour must come back on both headers and the onboard zones.
+8. Shut down and cut the power. The board's own lighting must come back as it was before the test.
 
 ---
 

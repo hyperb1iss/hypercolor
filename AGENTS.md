@@ -540,10 +540,10 @@ skills/                       # User-facing skills (shipped)
 
 **Driver families:** Razer, Lian Li (ENE, TL, wireless, LCDs), ASUS Aura (USB and SMBus), Corsair
 (Lighting Node, LINK, LCD, peripherals), NZXT, Wooting, Thermalright LCDs, Dygma, Ableton Push 2,
-QMK, PrismRGB, Nollie, plus ROLI Blocks through its own socket backend. Network backends:
-Hue, Nanoleaf, WLED, Govee, LIFX, Twinkly, WiZ, Yeelight, and sACN/Art-Net/DDP pixel
-controllers, plus an opt-in OpenRGB SDK bridge as a fallback driver. Serial: Adalight and
-HyperSerial AWA boards on manually configured ports.
+QMK, PrismRGB, Nollie, Gigabyte RGB Fusion 2 motherboards (ITE), plus ROLI Blocks through its own
+socket backend. Network backends: Hue, Nanoleaf, WLED, Govee, LIFX, Twinkly, WiZ, Yeelight, and
+sACN/Art-Net/DDP pixel controllers, plus an opt-in OpenRGB SDK bridge as a fallback driver. Serial:
+Adalight and HyperSerial AWA boards on manually configured ports.
 
 **Adding a driver:** a standalone driver joins the bundle with one row in `BUILTIN_DRIVERS`
 (`hypercolor-driver-builtin/src/lib.rs`) plus its Cargo feature; registration and config

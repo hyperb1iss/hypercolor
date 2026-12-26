@@ -33,6 +33,17 @@ Hypercolor can only reach the lighting on newer firmware, seen on 3.x versions. 
 
 The M95 and the keyboards marked **Legacy** in the matrix are not supported, because lighting them would mean opening up the whole USB device, including its keystrokes. The K66 has no backlight at all.
 
+## Gigabyte motherboards: say what is plugged in
+
+This covers boards with an IT5702 (`0x5702`) or IT8297 (`0x8297`) lighting controller. Neither can tell what is connected to it, so Hypercolor lists every output a board can have:
+
+- **D_LED1** and **D_LED2** are the two addressable headers. Each one shows 120 lights until you open the board on the **Devices** page and say which fans or strips are plugged in.
+- **LED 1** to **LED 5** and **LED 8** are the 12 V headers and the lights on the board itself, with one color each. Which ones are connected depends on the board. The rest do nothing.
+
+After Hypercolor stops, the lights stay off until you shut the PC down and start it again. The board's own lighting should then come back.
+
+Newer boards with an IT5711 (`0x5711`) are not supported yet. Use the [OpenRGB fallback](@/hardware/openrgb-fallback.md) for those.
+
 ## Lian Li Uni Hub AL: two firmware versions
 
 The Uni Hub AL (`0xA101`) works with firmware 1.0 and 1.7 only. Hypercolor picks the right method for each by itself. A hub on any other version is not recognized. You can see the version in Lian Li's L-Connect on Windows. The Uni Hub AL V2 (`0xA104`) is a different device and has no such limit.

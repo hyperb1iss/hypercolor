@@ -43,7 +43,8 @@ const SECOND_ZONES: &[u8] = &[0, 1, 2, 3, 4, 5, 6, 7];
 const HEADER_SETTLE: Duration = Duration::from_millis(50);
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
-/// Frames between full writes, about two seconds. A controller that lost its
+/// Frames between full writes, about two seconds of a moving picture. The
+/// host sends no frame that repeats the last one. A controller that lost its
 /// state without failing a write gets it back then.
 const FULL_WRITE_INTERVAL: u32 = 60;
 
