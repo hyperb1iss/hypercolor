@@ -2666,7 +2666,7 @@ mod macos {
 #[cfg(target_os = "linux")]
 mod linux {
     use anyhow::Context;
-    use zbus::zvariant::OwnedValue;
+    use zbus::OwnedVariant;
 
     use super::{
         ArtworkSource, MediaMetadataProvider, MediaProviderError, PlaybackStatus, PlayerSnapshot,
@@ -2762,7 +2762,7 @@ mod linux {
             .get_property("PlaybackStatus")
             .await
             .map_err(|error| MediaProviderError::new(format!("{bus_name}: {error}")))?;
-        let metadata: std::collections::HashMap<String, OwnedValue> =
+        let metadata: std::collections::HashMap<String, OwnedVariant> =
             proxy.get_property("Metadata").await.unwrap_or_default();
         let position_us: i64 = proxy.get_property("Position").await.unwrap_or(0);
 
@@ -2782,7 +2782,7 @@ mod linux {
     }
 
     fn metadata_string(
-        metadata: &std::collections::HashMap<String, OwnedValue>,
+        metadata: &std::collections::HashMap<String, OwnedVariant>,
         key: &str,
     ) -> String {
         metadata
@@ -2793,7 +2793,7 @@ mod linux {
     }
 
     fn metadata_string_list_head(
-        metadata: &std::collections::HashMap<String, OwnedValue>,
+        metadata: &std::collections::HashMap<String, OwnedVariant>,
         key: &str,
     ) -> String {
         metadata
@@ -2803,7 +2803,7 @@ mod linux {
             .unwrap_or_default()
     }
 
-    fn metadata_length_us(metadata: &std::collections::HashMap<String, OwnedValue>) -> u64 {
+    fn metadata_length_us(metadata: &std::collections::HashMap<String, OwnedVariant>) -> u64 {
         let Some(value) = metadata.get("mpris:length") else {
             return 0;
         };
@@ -2811,6 +2811,84 @@ mod linux {
             .map(|microseconds| microseconds.max(0).unsigned_abs())
             .or_else(|_| u64::try_from(value))
             .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::collections::HashMap;
+
+        use zbus::Variant;
+
+        use super::super::{PlaybackStatus, PlayerSnapshot};
+        use super::{MPRIS_PATH, snapshot_player};
+
+        /// A player whose track length has the type its author chose: the
+        /// MPRIS specification says signed, and some players send unsigned.
+        struct Player {
+            length: Variant<'static>,
+        }
+
+        #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+        impl Player {
+            #[zbus(property)]
+            fn playback_status(&self) -> String {
+                "Playing".to_owned()
+            }
+
+            #[zbus(property)]
+            fn metadata(&self) -> HashMap<String, Variant<'static>> {
+                HashMap::from([
+                    ("xesam:title".to_owned(), Variant::from("Night Drive")),
+                    (
+                        "xesam:artist".to_owned(),
+                        Variant::from(vec!["First", "Second"]),
+                    ),
+                    ("xesam:album".to_owned(), Variant::from("Slow Lights")),
+                    ("mpris:length".to_owned(), self.length.clone()),
+                ])
+            }
+
+            #[zbus(property)]
+            fn position(&self) -> i64 {
+                42_000_000
+            }
+        }
+
+        async fn snapshot_of(player: Player) -> PlayerSnapshot {
+            let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+            let server = zbus::connection::Builder::unix_stream(theirs)
+                .server(zbus::Guid::generate())
+                .p2p()
+                .serve_at(MPRIS_PATH, player)
+                .build();
+            let client = zbus::connection::Builder::unix_stream(ours).p2p().build();
+            let (_server, client) = tokio::try_join!(server, client).expect("private connection");
+            snapshot_player(&client, "org.mpris.MediaPlayer2.test")
+                .await
+                .expect("player snapshot")
+        }
+
+        #[tokio::test]
+        async fn a_player_reports_its_track_whichever_way_it_types_the_length() {
+            for length in [
+                Variant::from(215_000_000_i64),
+                Variant::from(215_000_000_u64),
+            ] {
+                assert_eq!(
+                    snapshot_of(Player { length }).await,
+                    PlayerSnapshot {
+                        bus_name: "org.mpris.MediaPlayer2.test".to_owned(),
+                        status: PlaybackStatus::Playing,
+                        track: "Night Drive".to_owned(),
+                        artist: "First".to_owned(),
+                        album: "Slow Lights".to_owned(),
+                        artwork: None,
+                        position_ms: 42_000,
+                        duration_ms: 215_000,
+                    }
+                );
+            }
+        }
     }
 }
 

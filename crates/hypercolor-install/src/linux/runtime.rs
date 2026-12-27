@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use futures_util::future::LocalBoxFuture;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use super::super::InstallPlatformError;
 use super::manager_bus::{ManagerBus, ManagerCallError};
@@ -600,7 +600,7 @@ async fn manager_call<B, R>(
     body: &B,
 ) -> Result<R, InstallPlatformError>
 where
-    B: serde::Serialize + zbus::zvariant::DynamicType,
+    B: serde::Serialize + zbus::DynamicType,
     R: serde::de::DeserializeOwned,
 {
     within_method_deadline(bus.call(SYSTEMD_PATH, SYSTEMD_MANAGER, method, body))
@@ -615,10 +615,10 @@ async fn property<T>(
     name: &str,
 ) -> Result<T, InstallPlatformError>
 where
-    T: TryFrom<OwnedValue>,
+    T: TryFrom<OwnedVariant>,
     T::Error: std::fmt::Display,
 {
-    let value = within_method_deadline(bus.call::<_, OwnedValue>(
+    let value = within_method_deadline(bus.call::<_, OwnedVariant>(
         object.as_str(),
         PROPERTIES_INTERFACE,
         "Get",
@@ -875,7 +875,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use futures_util::{FutureExt as _, StreamExt as _};
-    use zbus::zvariant::OwnedObjectPath;
+    use zbus::OwnedObjectPath;
 
     use super::{
         InstallPlatformError, LinuxRuntimeManager, LinuxRuntimeSettlement, LinuxServiceIdentity,
@@ -1225,9 +1225,9 @@ mod tests {
                 for _ in 0..connections {
                     let (stream, _) = listener.accept().await.expect("manager client");
                     let observed = std::sync::Arc::new(tokio::sync::Notify::new());
+                    let stream = stream.into_std().expect("standard stream");
                     let connection = zbus::connection::Builder::unix_stream(stream)
                         .server(zbus::Guid::generate())
-                        .expect("server guid")
                         .p2p()
                         .serve_at(
                             "/org/freedesktop/systemd1",
@@ -1235,21 +1235,18 @@ mod tests {
                                 service: std::sync::Arc::clone(&service),
                             },
                         )
-                        .expect("serve manager")
                         .serve_at(
                             UNIT_PATH,
                             FakeUnit {
                                 service: std::sync::Arc::clone(&service),
                             },
                         )
-                        .expect("serve unit")
                         .serve_at(
                             UNIT_PATH,
                             FakeServiceTimeouts {
                                 service: std::sync::Arc::clone(&service),
                             },
                         )
-                        .expect("serve service timeouts")
                         .serve_at(
                             "/org/freedesktop/systemd1/job/7",
                             FakeJob {
@@ -1257,7 +1254,6 @@ mod tests {
                                 observed: std::sync::Arc::clone(&observed),
                             },
                         )
-                        .expect("serve job")
                         .build()
                         .await
                         .expect("peer-to-peer manager connection");
@@ -1326,10 +1322,7 @@ mod tests {
                                     "PropertiesChanged",
                                     &(
                                         "org.freedesktop.systemd1.Unit",
-                                        std::collections::HashMap::<
-                                            &str,
-                                            zbus::zvariant::Value<'_>,
-                                        >::new(),
+                                        std::collections::HashMap::<&str, zbus::Variant<'_>>::new(),
                                         vec!["InvocationID"],
                                     ),
                                 )
