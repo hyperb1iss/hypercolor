@@ -17,7 +17,6 @@ use crate::network_access::{AnswerFrom, network_access_message};
 
 #[component]
 pub fn NetworkAccessBanner(#[prop(into)] effect_id: Signal<Option<String>>) -> impl IntoView {
-    let ws = expect_context::<WsContext>();
     let fx = expect_context::<EffectsContext>();
 
     let request = Memo::new(move |_| {
@@ -30,16 +29,7 @@ pub fn NetworkAccessBanner(#[prop(into)] effect_id: Signal<Option<String>>) -> i
                 .map(|access| (id, access))
         })
     });
-    let answer_from = Signal::derive(move || {
-        ws.connection_generation.track();
-        if crate::remote_bridge::is_available() {
-            AnswerFrom::Installation
-        } else if api::client::may_hold_protected_control() {
-            AnswerFrom::Here
-        } else {
-            AnswerFrom::App
-        }
-    });
+    let answer_from = answer_from();
 
     // Waving off one question leaves the next one, and the same effect
     // asking for something else, to be seen.
@@ -87,49 +77,87 @@ pub fn NetworkAccessBanner(#[prop(into)] effect_id: Signal<Option<String>>) -> i
     view! {
         {move || shown.get().map(|(_, access)| {
             let allowed = access.allowed;
-            let message = network_access_message(&access, answer_from.get());
             view! {
-                <div
-                    class="glass-subtle rounded-xl border border-edge-subtle px-4 py-3 mb-3"
-                    role="status"
-                >
-                    <div class="flex items-start gap-3">
-                        <div class="mt-0.5 shrink-0 text-accent">
-                            <Icon icon=LuGlobe width="14px" height="14px" />
-                        </div>
-                        <div class="min-w-0 flex-1 break-words text-sm leading-5 text-fg-secondary">
-                            {message}
-                        </div>
-                        <Show when=move || answer_from.get() == AnswerFrom::Here>
-                            <button
-                                type="button"
-                                class=if allowed {
-                                    "shrink-0 rounded-lg border border-edge-subtle px-3 py-1.5 \
-                                     text-caption font-medium text-fg-secondary transition \
-                                     hover:text-fg-primary disabled:cursor-wait disabled:opacity-60"
-                                } else {
-                                    "shrink-0 rounded-lg bg-accent px-3 py-1.5 text-caption \
-                                     font-medium text-white transition hover:bg-accent-hover \
-                                     disabled:cursor-wait disabled:opacity-60"
-                                }
-                                disabled=move || saving.get()
-                                on:click=move |_| answer(!allowed)
-                            >
-                                {if allowed { "Stop" } else { "Allow" }}
-                            </button>
-                        </Show>
-                        <button
-                            type="button"
-                            class="shrink-0 rounded-md p-1 text-fg-tertiary transition-colors \
-                                   hover:text-fg-primary"
-                            aria-label="Dismiss network access notice"
-                            on:click=move |_| dismissed.set(request.get_untracked())
-                        >
-                            <Icon icon=LuX width="12px" height="12px" />
-                        </button>
-                    </div>
-                </div>
+                <NetworkAnswer
+                    message=network_access_message(&access, answer_from.get())
+                    offer=Signal::derive(move || {
+                        (answer_from.get() == AnswerFrom::Here).then_some(!allowed)
+                    })
+                    saving=saving
+                    on_answer=Callback::new(answer)
+                    on_dismiss=Callback::new(move |()| dismissed.set(request.get_untracked()))
+                />
             }
         })}
+    }
+}
+
+/// Where this session can answer a question about the network.
+pub(super) fn answer_from() -> Signal<AnswerFrom> {
+    let ws = expect_context::<WsContext>();
+    Signal::derive(move || {
+        ws.connection_generation.track();
+        if crate::remote_bridge::is_available() {
+            AnswerFrom::Installation
+        } else if api::client::may_hold_protected_control() {
+            AnswerFrom::Here
+        } else {
+            AnswerFrom::App
+        }
+    })
+}
+
+/// A question about the network, or the answer it got.
+#[component]
+pub(super) fn NetworkAnswer(
+    message: String,
+    /// The answer the button gives: yes, no, or no button at all.
+    #[prop(into)]
+    offer: Signal<Option<bool>>,
+    #[prop(into)] saving: Signal<bool>,
+    on_answer: Callback<bool>,
+    on_dismiss: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <div
+            class="glass-subtle rounded-xl border border-edge-subtle px-4 py-3 mb-3"
+            role="status"
+        >
+            <div class="flex items-start gap-3">
+                <div class="mt-0.5 shrink-0 text-accent">
+                    <Icon icon=LuGlobe width="14px" height="14px" />
+                </div>
+                <div class="min-w-0 flex-1 break-words text-sm leading-5 text-fg-secondary">
+                    {message}
+                </div>
+                {move || offer.get().map(|allow| view! {
+                    <button
+                        type="button"
+                        class=if allow {
+                            "shrink-0 rounded-lg bg-accent px-3 py-1.5 text-caption \
+                             font-medium text-white transition hover:bg-accent-hover \
+                             disabled:cursor-wait disabled:opacity-60"
+                        } else {
+                            "shrink-0 rounded-lg border border-edge-subtle px-3 py-1.5 \
+                             text-caption font-medium text-fg-secondary transition \
+                             hover:text-fg-primary disabled:cursor-wait disabled:opacity-60"
+                        }
+                        disabled=move || saving.get()
+                        on:click=move |_| on_answer.run(allow)
+                    >
+                        {if allow { "Allow" } else { "Stop" }}
+                    </button>
+                })}
+                <button
+                    type="button"
+                    class="shrink-0 rounded-md p-1 text-fg-tertiary transition-colors \
+                           hover:text-fg-primary"
+                    aria-label="Dismiss network access notice"
+                    on:click=move |_| on_dismiss.run(())
+                >
+                    <Icon icon=LuX width="12px" height="12px" />
+                </button>
+            </div>
+        </div>
     }
 }

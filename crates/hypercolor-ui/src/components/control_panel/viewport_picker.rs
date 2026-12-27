@@ -11,6 +11,7 @@ use hypercolor_types::viewport::{FitMode, MIN_VIEWPORT_EDGE, ViewportRect};
 use super::{FIELD, LABEL};
 use crate::api::effects::fetch_primary_effect_view;
 use crate::components::canvas_preview::CanvasPreview;
+use crate::components::home_address_banner::HomeAddressBanner;
 use crate::components::viewport_designer::{
     ModeDraft, ViewportDesignerContext, ViewportDesignerModal, ViewportDesignerMode,
     ViewportDesignerResult, ViewportDraft, ViewportDraftCommon,
@@ -312,6 +313,7 @@ pub(super) fn ViewportPicker(
     });
 
     let url_section = url_input.clone().map(|binding| {
+        let url = binding.value;
         let commit = binding.on_commit;
         let placeholder = binding.placeholder;
         let label = binding.label;
@@ -335,6 +337,7 @@ pub(super) fn ViewportPicker(
                     }
                 />
             </label>
+            <HomeAddressBanner url=url />
         }
     });
     let preview_canvas = match preview_consumer_count {

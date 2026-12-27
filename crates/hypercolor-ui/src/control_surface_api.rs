@@ -40,7 +40,8 @@ pub fn path_segment(input: &str) -> String {
     percent_encode(input)
 }
 
-fn query_value(input: &str) -> String {
+#[must_use]
+pub fn query_value(input: &str) -> String {
     percent_encode(input)
 }
 

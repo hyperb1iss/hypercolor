@@ -14,14 +14,15 @@ use web_sys::File;
 
 use super::http_transport::HttpMethod;
 use super::{ApiError, ApiResult, client};
-use crate::control_surface_api::path_segment;
+use crate::control_surface_api::{path_segment, query_value};
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
 pub use hypercolor_types::api::effects::{
     EffectCapabilitySet, EffectDetailResponse, EffectListResponse, EffectNetworkAccess,
     EffectPresetListResponse, EffectPresetOrigin, EffectPresetSummary, EffectSummary,
-    InstalledEffectResponse, SetEffectNetworkAccessRequest,
+    InstalledEffectResponse, SetEffectNetworkAccessRequest, SetWebViewportHomeAddressRequest,
+    WebViewportHomeAddresses,
 };
 pub use hypercolor_types::api::scene::ApplyEffectRequest;
 
@@ -393,6 +394,23 @@ pub async fn set_effect_network_access(
 ) -> ApiResult<EffectNetworkAccess> {
     let url = format!("/api/v1/effects/{}/network-access", path_segment(id));
     client::put_json(&url, answer).await
+}
+
+/// Fetch which addresses at home a web viewport for `site` may show, and the
+/// one it is refused.
+pub async fn fetch_web_viewport_home_addresses(site: &str) -> ApiResult<WebViewportHomeAddresses> {
+    let url = format!(
+        "/api/v1/web-viewport/home-addresses?url={}",
+        query_value(site)
+    );
+    client::fetch_json(&url).await
+}
+
+/// Save the owner's answer about one address at home.
+pub async fn set_web_viewport_home_address(
+    answer: &SetWebViewportHomeAddressRequest,
+) -> ApiResult<WebViewportHomeAddresses> {
+    client::put_json("/api/v1/web-viewport/home-addresses", answer).await
 }
 
 pub async fn upload_effect(file: File) -> ApiResult<InstalledEffectResponse> {
