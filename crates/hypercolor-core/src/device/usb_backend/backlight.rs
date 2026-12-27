@@ -28,6 +28,8 @@ pub(super) struct BacklightLane {
     wanted: Option<u8>,
     /// Set while the device has yet to take that level.
     retry: Option<Retry>,
+    /// The session is over, and what it leaves the backlight at is settled.
+    closed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -48,26 +50,36 @@ impl BacklightLane {
         let Some(level) = level else {
             return;
         };
-        // A dark picture sent again is a held one being reasserted, so off
-        // is reasserted with it, for a panel that lit itself meanwhile.
-        if self.wanted == Some(level) && (level != 0 || self.retry.is_some()) {
-            return;
+        if self.wanted == Some(level) {
+            let settled = match self.retry {
+                // Pictures may come without a gap for the retry to run in,
+                // so one that is due goes out behind the next of them.
+                Some(retry) => Instant::now() < retry.at,
+                // A dark picture sent again is a held one being reasserted,
+                // so off is reasserted with it, for a panel that lit itself
+                // meanwhile.
+                None => level != 0,
+            };
+            if settled {
+                return;
+            }
+        } else {
+            self.wanted = Some(level);
+            self.retry = None;
         }
-        self.wanted = Some(level);
-        self.retry = None;
         self.send(device_id, protocol, transport).await;
     }
 
-    pub(super) const fn needs_retry(&self) -> bool {
-        self.retry.is_some()
+    /// When a refused level is due again.
+    pub(super) fn retry_at(&self) -> Option<Instant> {
+        self.retry.map(|retry| retry.at)
     }
 
-    /// Wait until a refused level is due again. Without one this never ends.
-    pub(super) async fn retry_due(&self) {
-        match self.retry {
-            Some(retry) => tokio::time::sleep_until(retry.at).await,
-            None => std::future::pending().await,
-        }
+    /// Send no level from here on: the shutdown sequence decides what the
+    /// backlight is left at.
+    pub(super) fn close(&mut self) {
+        self.closed = true;
+        self.retry = None;
     }
 
     /// Send the level the screen should be at.
@@ -77,6 +89,9 @@ impl BacklightLane {
         protocol: &dyn Protocol,
         transport: &dyn Transport,
     ) {
+        if self.closed {
+            return;
+        }
         let Some(level) = self.wanted else {
             return;
         };
@@ -125,5 +140,13 @@ impl BacklightLane {
                 });
             }
         }
+    }
+}
+
+/// Wait until `due`. Without a time this never ends.
+pub(super) async fn retry_due(due: Option<Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
     }
 }

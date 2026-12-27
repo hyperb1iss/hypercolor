@@ -10,14 +10,14 @@ use hypercolor_hal::protocol::{
 };
 use hypercolor_hal::transport::{Transport, TransportError};
 use hypercolor_types::device::{DeviceError, DeviceId, USB_OUTPUT_BACKEND_ID};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, trace, warn};
 
 use crate::device::held_frame_skip;
 
-use super::backlight::BacklightLane;
+use super::backlight::{BacklightLane, retry_due};
 use super::{
     AbortTaskOnDrop, DRAIN_REPORT_TIMEOUT, DeviceTransportOperation, MAX_RETRIES, PendingFrame,
     RETRY_BACKOFF, UsbBackend, UsbDeviceCommand, UsbDisplayPayload, describe_packet,
@@ -212,6 +212,7 @@ impl UsbBackend {
         display_rx: watch::Receiver<Option<Arc<UsbDisplayPayload>>>,
         command_rx: mpsc::UnboundedReceiver<UsbDeviceCommand>,
     ) -> Result<()> {
+        let backlight = Arc::new(Mutex::new(BacklightLane::default()));
         let mut control_task = tokio::spawn(Self::run_device_control_actor(
             device_id,
             device_name,
@@ -219,9 +220,10 @@ impl UsbBackend {
             Arc::clone(&transport),
             frame_rx,
             command_rx,
+            Arc::clone(&backlight),
         ));
         let mut display_task = tokio::spawn(Self::run_device_display_actor(
-            device_id, protocol, transport, display_rx,
+            device_id, protocol, transport, display_rx, backlight,
         ));
         let _control_abort = AbortTaskOnDrop(control_task.abort_handle());
         let _display_abort = AbortTaskOnDrop(display_task.abort_handle());
@@ -276,6 +278,7 @@ impl UsbBackend {
         transport: Arc<dyn Transport>,
         mut frame_rx: watch::Receiver<Option<PendingFrame>>,
         mut command_rx: mpsc::UnboundedReceiver<UsbDeviceCommand>,
+        backlight: Arc<Mutex<BacklightLane>>,
     ) -> Result<()> {
         let mut keepalive_interval = protocol.keepalive().map(|keepalive| {
             let mut interval = tokio::time::interval_at(
@@ -315,6 +318,10 @@ impl UsbBackend {
                             led_count,
                             response_tx,
                         } => {
+                            // The display lane runs beside this one. A level
+                            // it is sending finishes first, and no other
+                            // follows what the sequence sets.
+                            backlight.lock().await.close();
                             let result = Self::run_shutdown_sequence(
                                 device_id,
                                 device_name,
@@ -432,11 +439,12 @@ impl UsbBackend {
         protocol: Arc<dyn Protocol>,
         transport: Arc<dyn Transport>,
         mut display_rx: watch::Receiver<Option<Arc<UsbDisplayPayload>>>,
+        backlight: Arc<Mutex<BacklightLane>>,
     ) -> Result<()> {
         let mut display_commands = Vec::new();
-        let mut backlight = BacklightLane::default();
 
         loop {
+            let retry_at = backlight.lock().await.retry_at();
             tokio::select! {
                 biased;
                 changed = display_rx.changed() => {
@@ -444,8 +452,10 @@ impl UsbBackend {
                         break;
                     }
                 }
-                () = backlight.retry_due(), if backlight.needs_retry() => {
+                () = retry_due(retry_at) => {
                     backlight
+                        .lock()
+                        .await
                         .send(device_id, protocol.as_ref(), transport.as_ref())
                         .await;
                     continue;
@@ -466,6 +476,8 @@ impl UsbBackend {
             )
             .await;
             backlight
+                .lock()
+                .await
                 .follow(
                     device_id,
                     protocol.as_ref(),
@@ -732,7 +744,7 @@ impl UsbBackend {
                     }
                 }
                 // Ahead of the frames, which may never leave a gap.
-                () = backlight.retry_due(), if backlight.needs_retry() => {
+                () = retry_due(backlight.retry_at()) => {
                     backlight
                         .send(device_id, protocol.as_ref(), transport.as_ref())
                         .await;
