@@ -11,8 +11,7 @@ use hypercolor_types::session::{SessionConfig, SessionEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
-use zbus::Connection;
-use zbus::zvariant::{OwnedFd, OwnedObjectPath};
+use zbus::{Connection, OwnedFd, OwnedObjectPath};
 
 const INHIBITOR_GRACE: Duration = Duration::from_millis(100);
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(1);
@@ -248,7 +247,6 @@ async fn resolve_session_proxy<'a>(
 
     LoginSessionProxy::builder(connection)
         .path(path)
-        .context("invalid logind session path")?
         .build()
         .await
         .context("failed to build logind session proxy")

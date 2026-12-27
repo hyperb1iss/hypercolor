@@ -2,10 +2,10 @@
 //!
 //! The user manager serves its API peer to peer on
 //! `$XDG_RUNTIME_DIR/systemd/private` and stamps every message it sends with
-//! the sender `org.freedesktop.systemd1`. zbus 5 treats a sender that is not
-//! a unique connection name as corrupt and panics while routing replies, so
-//! this client frames messages itself: zbus builds outgoing calls, and
-//! zvariant decodes incoming headers and bodies without judging the sender.
+//! the sender `org.freedesktop.systemd1`. A zbus connection rejects a sender
+//! that is not a unique connection name and stops reading, so this client
+//! frames messages itself: zbus builds outgoing calls, and its wire module
+//! decodes incoming headers and bodies without judging the sender.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -13,8 +13,9 @@ use std::path::Path;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use zbus::zvariant::serialized::{Context, Data};
-use zbus::zvariant::{DynamicType, Endian, OwnedValue, Value};
+use zbus::wire::Endian;
+use zbus::wire::serialized::{Context, Data};
+use zbus::{DynamicType, OwnedVariant, Variant};
 
 use super::super::InstallPlatformError;
 use super::model::error;
@@ -54,7 +55,7 @@ impl ManagerMessage {
     pub(super) fn body<T: DeserializeOwned>(&self) -> Result<T, InstallPlatformError> {
         let data = Data::new(
             &self.bytes[self.body_start..],
-            Context::new_dbus(self.endian, self.body_start),
+            Context::new(self.endian, self.body_start),
         );
         data.deserialize_for_signature::<_, T>(self.signature.as_str())
             .map(|(value, _)| value)
@@ -264,9 +265,9 @@ impl ManagerBus {
         R: DeserializeOwned,
     {
         let message = zbus::message::Message::method_call(path, member)
-            .and_then(|builder| builder.destination(SYSTEMD_DESTINATION))
-            .and_then(|builder| builder.interface(interface))
-            .and_then(|builder| builder.build(body))
+            .destination(SYSTEMD_DESTINATION)
+            .interface(interface)
+            .build(body)
             .map_err(|source| error(format!("encode systemd call {member}: {source}")))?;
         let serial = message.primary_header().serial_num().get();
         self.stream
@@ -309,7 +310,7 @@ impl ManagerBus {
     }
 }
 
-type RawHeader = (u8, u8, u8, u8, u32, u32, Vec<(u8, OwnedValue)>);
+type RawHeader = (u8, u8, u8, u8, u32, u32, Vec<(u8, OwnedVariant)>);
 
 fn decode(
     bytes: Vec<u8>,
@@ -317,7 +318,7 @@ fn decode(
     header_end: usize,
     body_start: usize,
 ) -> Result<ManagerMessage, InstallPlatformError> {
-    let header = Data::new(&bytes[..header_end], Context::new_dbus(endian, 0));
+    let header = Data::new(&bytes[..header_end], Context::new(endian, 0));
     let ((_, kind, _, _, _, serial, fields), _): (RawHeader, usize) = header
         .deserialize()
         .map_err(|source| error(format!("systemd message header: {source}")))?;
@@ -336,9 +337,9 @@ fn decode(
     };
     for (code, value) in fields {
         let text = || match &*value {
-            Value::Str(text) => Some(text.as_str().to_owned()),
-            Value::ObjectPath(path) => Some(path.as_str().to_owned()),
-            Value::Signature(signature) => Some(signature.to_string_no_parens()),
+            Variant::Str(text) => Some(text.as_str().to_owned()),
+            Variant::ObjectPath(path) => Some(path.as_str().to_owned()),
+            Variant::Signature(signature) => Some(signature.to_string_no_parens()),
             _ => None,
         };
         match code {
@@ -348,7 +349,7 @@ fn decode(
             4 => message.error_name = text(),
             5 => {
                 message.reply_serial = match &*value {
-                    Value::U32(serial) => Some(*serial),
+                    Variant::U32(serial) => Some(*serial),
                     _ => return Err(error("systemd reply serial is not a u32")),
                 };
             }
@@ -390,8 +391,9 @@ mod tests {
 
     use serde::Serialize;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use zbus::zvariant::serialized::Context;
-    use zbus::zvariant::{DynamicType, Endian, ObjectPath, OwnedObjectPath, Signature, Value};
+    use zbus::wire::Endian;
+    use zbus::wire::serialized::Context;
+    use zbus::{DynamicType, ObjectPath, OwnedObjectPath, Signature, Variant};
 
     use super::{FrameReader, ManagerBus, ManagerCallError, require_manager_peer};
 
@@ -420,22 +422,22 @@ mod tests {
         endian: Endian,
         kind: u8,
         serial: u32,
-        mut fields: Vec<(u8, Value<'static>)>,
+        mut fields: Vec<(u8, Variant<'static>)>,
         signature: &str,
         body: &B,
     ) -> Vec<u8> {
         let body = if signature.is_empty() {
             Vec::new()
         } else {
-            zbus::zvariant::to_bytes_for_signature(Context::new_dbus(endian, 0), signature, body)
+            zbus::wire::to_bytes_for_signature(Context::new(endian, 0), signature, body)
                 .expect("encode body")
                 .to_vec()
         };
-        fields.push((7, Value::from(SENDER)));
+        fields.push((7, Variant::from(SENDER)));
         if !signature.is_empty() {
             fields.push((
                 8,
-                Value::Signature(Signature::try_from(signature).expect("signature")),
+                Variant::Signature(Signature::try_from(signature).expect("signature")),
             ));
         }
         let marker = match endian {
@@ -451,7 +453,7 @@ mod tests {
             serial,
             fields,
         );
-        let mut bytes = zbus::zvariant::to_bytes(Context::new_dbus(endian, 0), &header)
+        let mut bytes = zbus::wire::to_bytes(Context::new(endian, 0), &header)
             .expect("encode header")
             .to_vec();
         bytes.resize(bytes.len().next_multiple_of(8), 0);
@@ -468,12 +470,12 @@ mod tests {
             vec![
                 (
                     1,
-                    Value::ObjectPath(
+                    Variant::ObjectPath(
                         ObjectPath::try_from("/org/freedesktop/systemd1").expect("path"),
                     ),
                 ),
-                (2, Value::from("org.freedesktop.systemd1.Manager")),
-                (3, Value::from("JobRemoved")),
+                (2, Variant::from("org.freedesktop.systemd1.Manager")),
+                (3, Variant::from("JobRemoved")),
             ],
             "uoss",
             &(
@@ -520,7 +522,7 @@ mod tests {
         let mut serial = 100;
         while let Ok(call) = frames.next(&mut stream).await {
             serial += 1;
-            let reply_to = || (5, Value::U32(call.serial));
+            let reply_to = || (5, Variant::U32(call.serial));
             let mut out = Vec::new();
             match call.member.as_deref() {
                 Some("StartUnit") => {
@@ -551,7 +553,7 @@ mod tests {
                     serial,
                     vec![
                         reply_to(),
-                        (4, Value::from("org.freedesktop.systemd1.NoSuchUnit")),
+                        (4, Variant::from("org.freedesktop.systemd1.NoSuchUnit")),
                     ],
                     "s",
                     &"Unit hypercolor.service not loaded.",
