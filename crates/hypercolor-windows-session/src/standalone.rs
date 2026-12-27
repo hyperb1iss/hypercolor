@@ -9,17 +9,18 @@ use hypercolor_types::session::SessionEvent;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
-use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{
-    RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
+    PowerUnregisterSuspendResumeNotification,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow,
+    CREATESTRUCTW, CreateWindowExW, DEVICE_NOTIFY_CALLBACK, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, IsWindow, MSG,
     PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassW, SetWindowLongPtrW,
     TranslateMessage, UnregisterClassW, WM_CLOSE, WM_DESTROY, WM_NCCREATE, WM_NCDESTROY, WNDCLASSW,
@@ -174,20 +175,31 @@ fn run_message_loop(
     }
     context.wts_registered.store(true, Ordering::Release);
 
-    // Message-only windows do not receive ordinary broadcast messages. This
-    // registration targets suspend and resume notifications at this HWND.
-    // SAFETY: The message-only HWND is valid and owned by this thread.
-    let power_registration =
-        unsafe { RegisterSuspendResumeNotification(window, DEVICE_NOTIFY_WINDOW_HANDLE) };
-    if power_registration == 0 {
-        let error = last_error();
+    // Windows broadcasts sleep and wake to top-level windows only. It accepts
+    // a message-only window for RegisterSuspendResumeNotification but sends it
+    // nothing, so the callback form hands each notification to this window.
+    let subscription = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(forward_power_notification),
+        Context: window,
+    };
+    let mut power_registration = ptr::null_mut();
+    // SAFETY: Both pointers are valid for this call. The context is a window
+    // handle and is never dereferenced.
+    let status = unsafe {
+        PowerRegisterSuspendResumeNotification(
+            DEVICE_NOTIFY_CALLBACK,
+            (&raw const subscription).cast_mut().cast::<c_void>(),
+            &raw mut power_registration,
+        )
+    };
+    if status != ERROR_SUCCESS {
         destroy_window(window);
         unregister_class(&class_name, instance);
-        bail!("RegisterSuspendResumeNotification failed with error {error}");
+        bail!("PowerRegisterSuspendResumeNotification failed with error {status}");
     }
     context
         .power_registration
-        .store(power_registration, Ordering::Release);
+        .store(power_registration as isize, Ordering::Release);
 
     let endpoint = WorkerEndpoint {
         window: window as isize,
@@ -230,6 +242,32 @@ fn pump_messages() {
             DispatchMessageW(&raw const message);
         }
     }
+}
+
+/// Pass a sleep or wake notification on to the window that decodes it.
+///
+/// Windows calls this on a thread of its own. `context` is the window handle.
+unsafe extern "system" fn forward_power_notification(
+    context: *const c_void,
+    notification: u32,
+    _setting: *const c_void,
+) -> u32 {
+    // SAFETY: Posting takes the handle by value and fails if the window is gone.
+    let posted = unsafe {
+        PostMessageW(
+            context.cast_mut(),
+            crate::WM_POWERBROADCAST_MESSAGE,
+            notification as WPARAM,
+            0,
+        )
+    };
+    if posted == 0 {
+        warn!(
+            error = last_error(),
+            notification, "failed to forward Windows power notification"
+        );
+    }
+    ERROR_SUCCESS
 }
 
 extern "system" fn window_proc(
@@ -357,11 +395,12 @@ fn unregister_notifications(window: HWND) {
     };
     let power_registration = context.power_registration.swap(0, Ordering::AcqRel);
     if power_registration != 0 {
-        // SAFETY: The handle came from RegisterSuspendResumeNotification and
-        // is released once during WM_DESTROY.
-        if unsafe { UnregisterSuspendResumeNotification(power_registration) } == 0 {
+        // SAFETY: The handle came from PowerRegisterSuspendResumeNotification
+        // and is released once during WM_DESTROY.
+        let status = unsafe { PowerUnregisterSuspendResumeNotification(power_registration) };
+        if status != ERROR_SUCCESS {
             warn!(
-                error = last_error(),
+                error = status,
                 "failed to unregister Windows suspend-resume notifications"
             );
         }
@@ -396,4 +435,45 @@ fn last_error() -> u32 {
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{PBT_APMRESUMEAUTOMATIC_NOTIFICATION, PBT_APMSUSPEND_NOTIFICATION};
+
+    #[tokio::test]
+    async fn power_callback_reaches_the_session_stream() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let worker = std::thread::spawn(move || run_message_loop(tx, ready_tx));
+        let endpoint = ready_rx.await.expect("session window should start");
+
+        for (notification, expected) in [
+            (PBT_APMSUSPEND_NOTIFICATION, SessionEvent::Suspending),
+            (PBT_APMRESUMEAUTOMATIC_NOTIFICATION, SessionEvent::Resumed),
+        ] {
+            // SAFETY: The context is the live window handle, as registered.
+            let status = unsafe {
+                forward_power_notification(
+                    endpoint.window as *const c_void,
+                    notification,
+                    ptr::null(),
+                )
+            };
+            assert_eq!(status, ERROR_SUCCESS);
+            let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("the window should publish the event");
+            assert_eq!(event, Some(expected));
+        }
+
+        post_close(endpoint).expect("session window should close");
+        worker
+            .join()
+            .expect("session worker should not panic")
+            .expect("session worker should stop cleanly");
+    }
 }

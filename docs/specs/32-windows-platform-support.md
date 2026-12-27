@@ -374,9 +374,11 @@ ASUS Aura motherboard LEDs, GPU LEDs, and DRAM LEDs controllable on Windows. The
 
 The crate implements `SessionMonitor` for both Windows host modes:
 
-- **Desktop app mode** receives sleep/wake through a message-only window
-  registered with `RegisterSuspendResumeNotification`, plus lock/unlock through
-  `WTSRegisterSessionNotification`.
+- **Desktop app mode** receives sleep/wake through a
+  `PowerRegisterSuspendResumeNotification` callback that forwards to a
+  message-only window, plus lock/unlock through
+  `WTSRegisterSessionNotification` on that window. Windows does not deliver
+  sleep/wake to a message-only window directly.
 - **Windows Service mode** translates `POWER_EVENT` and `SESSION_CHANGE`
   callbacks from the Service Control Manager into the same neutral event stream.
 
