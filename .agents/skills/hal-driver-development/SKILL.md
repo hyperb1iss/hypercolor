@@ -225,10 +225,12 @@ variable before opening anything (`razer_hardware_smoke.rs`).
 | `crates/hypercolor-openrgb-host/data/detectors.toml` | OpenRGB has a detector for the device, so both would claim it |
 | `crates/hypercolor-ui/src/vendors.rs` | New vendor name or logo in the UI |
 
-Swappable parts on a controller (fans, strimer cables) also touch
-`src/attachment_profile.rs` and `src/protocol_config.rs`, which match on
-protocol ID constants. A new protocol ID that should behave like an existing one
-has to be added there by hand.
+An open ARGB header takes fans, coolers, and rings only if its segment is a
+`Strip` named like the others: `Channel 1`, `ARGB Header 1`. A new naming scheme
+goes in `HEADER_NAMES` in `src/attachment_profile.rs`. Parts with their own
+layout, such as strimer cables, also touch that file and `src/protocol_config.rs`,
+which match on protocol ID constants there. A new protocol ID that should behave
+like an existing one has to be added by hand.
 
 ### 6. Gates
 

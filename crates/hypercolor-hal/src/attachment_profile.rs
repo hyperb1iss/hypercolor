@@ -3,25 +3,33 @@
 use hypercolor_types::attachment::{
     ComponentBinding, ComponentCategory, ComponentSlot, DeviceComponentProfile,
 };
-use hypercolor_types::device::{DeviceInfo, DeviceTopologyHint, DriverTransportKind};
+use hypercolor_types::device::{
+    ConnectionType, DeviceInfo, DeviceTopologyHint, DriverTransportKind,
+};
 
 const PRISM_S_PROTOCOL_ID: &str = "prismrgb/prism-s";
 const NOLLIE32_PROTOCOL_ID: &str = "nollie/nollie-32";
 const NOLLIE32_NOS2_PROTOCOL_IDS: &[&str] = &["nollie/nollie-32-nos2", "nollie/nollie-32-nos2-alt"];
-/// Controllers that cannot see what is plugged into their ARGB headers, with
-/// the name their header segments start with. Other segments of the same
-/// device, such as a motherboard's onboard zones, are not headers.
-const GENERIC_HEADERS: &[(&str, &str)] = &[
-    ("ite/rgb-fusion2", "D_LED"),
-    ("nollie/prism-8", "Channel "),
-    ("nollie/nollie-8-v2", "Channel "),
-    ("nollie/nollie-8-os2-1", "Channel "),
-    ("nollie/nollie-32", "Channel "),
-    ("nollie/nollie-32-nos2", "Channel "),
-    ("nollie/nollie-32-nos2-alt", "Channel "),
-    ("prismrgb/prism-mini", "Channel "),
-    ("razer/chroma-argb-controller", "Channel "),
+
+/// How drivers name the segment of an open ARGB header, before its number.
+const HEADER_NAMES: &[&str] = &[
+    "ARGB Channel ",
+    "ARGB Header ",
+    "Channel ",
+    "D_LED",
+    "External Channel",
 ];
+
+/// Whether a segment is a header that anything can be plugged into.
+///
+/// Nothing may follow the number. "Channel 2 Hue 2 Strip 10 LED" is an
+/// accessory its controller already identified.
+fn is_open_header(segment_name: &str) -> bool {
+    HEADER_NAMES
+        .iter()
+        .filter_map(|name| segment_name.strip_prefix(name))
+        .any(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
+}
 
 #[must_use]
 pub fn effective_attachment_slots(
@@ -49,26 +57,20 @@ pub fn normalize_attachment_profile_slots(
 /// Offer fan, AIO, heatsink, and ring templates on strip slots that are really
 /// ARGB headers.
 ///
-/// A generic channel controller (Nollie, Prism Mini, the Razer Chroma
-/// Addressable RGB Controller, Gigabyte motherboards) reports every header as
-/// a strip because the controller cannot see what is plugged in. The same is true one level up
-/// for any bridged controller: the bridge relays whatever
-/// zone shape the external server reports, and OpenRGB models hub channels as
-/// resizable strips. In both cases the person wiring the rig knows a fan ring
-/// hangs off the header, so the slot must accept fan-class templates or the
-/// only way to bind one is a category-relabelled clone.
+/// A controller with open headers (Nollie, Corsair Lighting Node, ASUS and
+/// Gigabyte motherboards) reports each one as a strip because it cannot see
+/// what is plugged in. The same is true one level up for any bridged
+/// controller: the bridge relays whatever zone shape the external server
+/// reports, and OpenRGB models hub channels as resizable strips. In both
+/// cases the person wiring the rig knows a fan ring hangs off the header, so
+/// the slot must accept fan-class templates or the only way to bind one is a
+/// category-relabelled clone.
 fn augment_generic_channel_categories(device: &DeviceInfo, slots: &mut [ComponentSlot]) {
     let bridged = device.origin.transport == DriverTransportKind::Bridge;
-    let header_name = GENERIC_HEADERS
-        .iter()
-        .find(|(protocol_id, _)| has_protocol(device, protocol_id))
-        .map(|(_, header_name)| *header_name);
-    if !(bridged || header_name.is_some()) {
-        return;
-    }
-
+    // A Hue light strip can be called "Channel 3" as well.
+    let has_headers = device.connection_type != ConnectionType::Network;
     for slot in slots.iter_mut().filter(|slot| {
-        (bridged || header_name.is_some_and(|name| slot.name.starts_with(name)))
+        (bridged || has_headers && is_open_header(&slot.name))
             && slot
                 .suggested_categories
                 .contains(&ComponentCategory::Strip)

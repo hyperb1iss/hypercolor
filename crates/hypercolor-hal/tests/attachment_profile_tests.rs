@@ -1,5 +1,8 @@
 use hypercolor_hal::attachment_profile::effective_attachment_slots;
 use hypercolor_hal::database::ProtocolDatabase;
+use hypercolor_hal::drivers::asus::{AuraControllerGen, AuraUsbProtocol};
+use hypercolor_hal::drivers::nzxt::gen2::{Gen2Profile, NzxtGen2Protocol};
+use hypercolor_hal::protocol::Protocol;
 use hypercolor_types::attachment::ComponentBinding;
 use hypercolor_types::device::{
     ConnectionType, DeviceCapabilities, DeviceColorFormat, DeviceFamily, DeviceId, DeviceInfo,
@@ -312,4 +315,98 @@ fn gigabyte_headers_accept_fan_attachments_and_onboard_zones_do_not() {
             );
         }
     }
+}
+
+/// The names of the slots that take a fan, out of everything a device offers.
+fn slots_that_take_fans(protocol: &dyn Protocol) -> Vec<String> {
+    slots_that_take_fans_over(protocol, ConnectionType::Usb)
+}
+
+fn slots_that_take_fans_over(protocol: &dyn Protocol, connection: ConnectionType) -> Vec<String> {
+    use hypercolor_types::attachment::ComponentCategory;
+
+    let info = DeviceInfo {
+        id: DeviceId::new(),
+        name: protocol.name().to_owned(),
+        vendor: "Test".to_owned(),
+        family: DeviceFamily::new_static("test", "Test"),
+        model: None,
+        connection_type: connection,
+        origin: DeviceOrigin::native("test", "test", connection),
+        segments: protocol.zones(),
+        capabilities: protocol.capabilities(),
+        firmware_version: None,
+    };
+    effective_attachment_slots(&info, &[])
+        .into_iter()
+        .filter(|slot| slot.suggested_categories.contains(&ComponentCategory::Fan))
+        .map(|slot| slot.name)
+        .collect()
+}
+
+#[test]
+fn corsair_channels_accept_fan_attachments() {
+    for (product_id, channels) in [
+        (0x0C1A, 1),
+        (0x0C0B, 2),
+        (0x0C10, 2),
+        (0x1D00, 2),
+        (0x1D04, 2),
+    ] {
+        let descriptor = ProtocolDatabase::lookup(0x1B1C, product_id).expect("Lighting Node");
+        let protocol = (descriptor.protocol.build)();
+        assert_eq!(
+            slots_that_take_fans(protocol.as_ref()).len(),
+            channels,
+            "{}",
+            descriptor.name
+        );
+    }
+}
+
+#[test]
+fn asus_headers_accept_fan_attachments_and_the_board_itself_does_not() {
+    let motherboard =
+        AuraUsbProtocol::new(AuraControllerGen::Motherboard).with_topology(4, vec![120; 3]);
+    assert_eq!(
+        slots_that_take_fans(&motherboard),
+        ["ARGB Header 1", "ARGB Header 2", "ARGB Header 3"]
+    );
+
+    let terminal = AuraUsbProtocol::new(AuraControllerGen::Terminal);
+    assert_eq!(
+        slots_that_take_fans(&terminal),
+        [
+            "ARGB Channel 1",
+            "ARGB Channel 2",
+            "ARGB Channel 3",
+            "ARGB Channel 4"
+        ],
+        "the logo is not a header"
+    );
+}
+
+#[test]
+fn an_nzxt_accessory_that_named_itself_is_not_an_open_header() {
+    let kraken = NzxtGen2Protocol::new("NZXT Kraken Z3", Gen2Profile::kraken_z3());
+    assert_eq!(slots_that_take_fans(&kraken), ["External Channel"]);
+
+    // One channel with a HUE 2 strip (0x04) on it.
+    let controller = NzxtGen2Protocol::new("NZXT Controller", Gen2Profile::controller());
+    let mut topology = vec![0_u8; 64];
+    topology[..2].copy_from_slice(&[0x21, 0x03]);
+    topology[14] = 1;
+    topology[15] = 0x04;
+    controller
+        .parse_response(&topology)
+        .expect("topology reply parses");
+    assert_eq!(controller.zones()[0].topology, DeviceTopologyHint::Strip);
+    assert!(slots_that_take_fans(&controller).is_empty());
+}
+
+#[test]
+fn a_network_light_named_like_a_header_does_not_take_fans() {
+    let descriptor = ProtocolDatabase::lookup(0x1B1C, 0x0C0B).expect("Lighting Node Pro");
+    let protocol = (descriptor.protocol.build)();
+    assert!(slots_that_take_fans_over(protocol.as_ref(), ConnectionType::Network).is_empty());
 }
