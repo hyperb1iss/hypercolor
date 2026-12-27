@@ -3,12 +3,12 @@ use std::collections::HashMap;
 use hypercolor_types::event::{LayerHealth, SceneLibraryChangeKind, ZoneChangeKind};
 use hypercolor_types::scene::{SceneKind, SceneMutationMode, ZoneRole};
 use hypercolor_ui::ws::messages::{
-    EFFECT_STARTED_EVENTS, EFFECT_STOPPED_EVENTS, InitialSubscriptionAdmission,
+    EFFECT_STARTED_EVENTS, EFFECT_STOPPED_EVENTS, EffectErrorHint, InitialSubscriptionAdmission,
     OutputPowerReconciler, PerformanceMetrics, SCENE_EVENTS, extract_effect_error_hint,
     extract_layer_health, extract_scene_event_hint, hello_run_epoch,
-    initial_subscription_admission, is_resync_required, layer_health_key, reset_layer_health_cache,
-    scene_event_affects_active_effect, scene_event_requires_effect_refresh,
-    sequence_scene_event_hint, zone_has_degraded_layer,
+    initial_subscription_admission, is_resync_required, layer_health_key, note_layer_health,
+    reset_layer_health_cache, scene_event_affects_active_effect,
+    scene_event_requires_effect_refresh, sequence_scene_event_hint, zone_has_degraded_layer,
 };
 
 #[test]
@@ -575,6 +575,33 @@ fn extract_effect_error_hint_parses_fallback_payload() {
     assert_eq!(hint.effect_id, "effect-1");
     assert_eq!(hint.error, "render exploded");
     assert_eq!(hint.fallback.as_deref(), Some("clear_zones"));
+}
+
+#[test]
+fn an_effect_error_is_over_once_the_layer_that_failed_plays_again() {
+    let failed = |reason: &str| LayerHealth::Failed {
+        reason: reason.to_owned(),
+    };
+    let error = |fallback: Option<&str>| EffectErrorHint {
+        event_type: "effect_error".to_owned(),
+        effect_id: "effect-1".to_owned(),
+        error: "zone 'Main' effect 'Web Viewport' (effect-1) failed: no answer".to_owned(),
+        fallback: fallback.map(ToOwned::to_owned),
+    };
+    let mut layers = HashMap::new();
+    let mut note = |layer: &str, health| note_layer_health(&mut layers, layer.to_owned(), health);
+
+    assert_eq!(note("a", failed("no answer")), None);
+    assert_eq!(note("b", failed("no shader")), None);
+    let over = note("b", LayerHealth::Active).expect("the layer recovered");
+    assert!(!error(None).is_about_failure(&over));
+    // It is still failing.
+    assert_eq!(note("a", failed("no answer")), None);
+    let over = note("a", LayerHealth::Active).expect("the layer recovered");
+    assert!(error(None).is_about_failure(&over));
+    assert_eq!(note("a", LayerHealth::Active), None);
+    // The effect was taken off, and what plays now is something else.
+    assert!(!error(Some("clear_zones")).is_about_failure(&over));
 }
 
 #[test]

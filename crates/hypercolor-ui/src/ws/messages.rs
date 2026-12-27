@@ -499,6 +499,32 @@ pub struct EffectErrorHint {
     pub fallback: Option<String>,
 }
 
+impl EffectErrorHint {
+    /// Whether this is the error of a layer that failed for `reason`, which
+    /// the daemon puts at the end of it.
+    ///
+    /// Once a fallback took the effect's place, what happened to the effect
+    /// stays news, whatever plays there now.
+    #[must_use]
+    pub fn is_about_failure(&self, reason: &str) -> bool {
+        self.fallback.as_deref().is_none_or(str::is_empty) && self.error.ends_with(reason)
+    }
+}
+
+/// Take in one layer's health. Returns why the layer had failed when it no
+/// longer does.
+pub fn note_layer_health(
+    layers: &mut HashMap<String, LayerHealth>,
+    key: String,
+    health: LayerHealth,
+) -> Option<String> {
+    let failed = matches!(health, LayerHealth::Failed { .. });
+    match layers.insert(key, health) {
+        Some(LayerHealth::Failed { reason }) if !failed => Some(reason),
+        _ => None,
+    }
+}
+
 /// Hint from an `extension_state_changed` event: a daemon extension's owned
 /// state changed. UI extensions filter on `source`/`kind` and refresh the
 /// matching REST resources — the push replaces any need to poll.
@@ -1126,9 +1152,15 @@ pub(super) fn handle_json_message(
                     && let Some((key, health)) =
                         extract_layer_health(msg.get("data").unwrap_or(&serde_json::Value::Null))
                 {
-                    set_layer_health.update(|map| {
-                        map.insert(key, health);
-                    });
+                    let over = set_layer_health
+                        .try_update(|layers| note_layer_health(layers, key, health));
+                    if let Some(reason) = over.flatten() {
+                        set_last_effect_error.maybe_update(|error| {
+                            error
+                                .take_if(|error| error.is_about_failure(&reason))
+                                .is_some()
+                        });
+                    }
                 }
             }
         }
