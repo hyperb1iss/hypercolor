@@ -12,7 +12,7 @@ use hypercolor_types::device::{
 
 use crate::display::{
     ChunkCommandPolicy, ChunkContext, DisplayChunkLayout, DisplayEncodeError, WireKeepalive,
-    encode_chunked_display_frame_into,
+    backlight_curve, encode_chunked_display_frame_into,
 };
 use crate::drivers::corsair::framing::{
     LCD_DATA_PER_PACKET, LCD_DISPLAY_HEADER_SIZE, LCD_MAX_DISPLAY_CHUNKS, LCD_PACKET_SIZE,
@@ -30,6 +30,12 @@ const STANDARD_LCD_SHUTDOWN: [u8; 8] = [0x03, 0x1E, 0x40, 0x01, 0x43, 0x00, 0x69
 const XC7_LCD_SHUTDOWN_PRIMARY: [u8; 7] = [0x03, 0x1E, 0x19, 0x01, 0x04, 0x00, 0xA3];
 const XC7_LCD_SHUTDOWN_SECONDARY: [u8; 7] = [0x03, 0x1D, 0x00, 0x01, 0x04, 0x00, 0xA3];
 const LCD_VERSION_BYTES: [u8; 7] = [0x32, 0x2E, 0x30, 0x2E, 0x30, 0x2E, 0x33];
+/// Backlight levels of the panels that count to 100, where 0 is off.
+const PERCENT_BACKLIGHT: &[(u8, u8)] = &[(0, 0), (100, 100)];
+/// Backlight levels of the Elite Capellix panel, which is at full
+/// brightness at 64 and is turned off with 1. The levels between are the
+/// ones `OpenLinkHub` gives the same panel for a third and two thirds.
+const ELITE_CAPELLIX_BACKLIGHT: &[(u8, u8)] = &[(0, 1), (33, 4), (66, 16), (100, 64)];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CorsairLcdInitMode {
@@ -94,6 +100,9 @@ pub struct CorsairLcdProtocol {
     circular: bool,
     ring_led_count: u32,
     init_mode: CorsairLcdInitMode,
+    /// The panel's backlight levels by percent, or `None` where no command
+    /// for it is known.
+    backlight: Option<&'static [(u8, u8)]>,
     shutdown_reports: Vec<Vec<u8>>,
     display_layout: CorsairLcdDisplayLayout,
     keepalive: WireKeepalive,
@@ -122,8 +131,18 @@ impl CorsairLcdProtocol {
                 ring_led_count,
             },
             CorsairLcdInitMode::Standard,
+            Some(PERCENT_BACKLIGHT),
             vec![STANDARD_LCD_SHUTDOWN.to_vec()],
         )
+    }
+
+    /// Create an Elite Capellix LCD protocol instance.
+    #[must_use]
+    pub fn new_elite_capellix(name: &'static str) -> Self {
+        Self {
+            backlight: Some(ELITE_CAPELLIX_BACKLIGHT),
+            ..Self::new(name, 480, 480, 0x40, 0x40, true, 0)
+        }
     }
 
     /// Create an XC7 RGB Elite LCD protocol instance.
@@ -140,6 +159,7 @@ impl CorsairLcdProtocol {
                 ring_led_count: 31,
             },
             CorsairLcdInitMode::Xc7,
+            None,
             vec![
                 XC7_LCD_SHUTDOWN_PRIMARY.to_vec(),
                 XC7_LCD_SHUTDOWN_SECONDARY.to_vec(),
@@ -150,6 +170,7 @@ impl CorsairLcdProtocol {
     fn with_behavior(
         config: CorsairLcdConfig,
         init_mode: CorsairLcdInitMode,
+        backlight: Option<&'static [(u8, u8)]>,
         shutdown_reports: Vec<Vec<u8>>,
     ) -> Self {
         Self {
@@ -161,6 +182,7 @@ impl CorsairLcdProtocol {
             circular: config.circular,
             ring_led_count: config.ring_led_count,
             init_mode,
+            backlight,
             shutdown_reports,
             display_layout: CorsairLcdDisplayLayout {
                 zone_byte: config.data_zone_byte,
@@ -217,10 +239,16 @@ impl CorsairLcdProtocol {
         Self::hid_report(&payload, true)
     }
 
-    fn init_auth_unlock() -> ProtocolCommand {
-        let mut payload = vec![0x03, 0x0B, 0x40, 0x01, 0x79, 0xE7];
+    /// Full backlight, in the form the panel's init exchange carries it.
+    fn init_backlight(level: u8) -> ProtocolCommand {
+        let mut payload = vec![0x03, 0x0B, level, 0x01, 0x79, 0xE7];
         payload.extend_from_slice(&LCD_VERSION_BYTES);
         Self::hid_report(&payload, true)
+    }
+
+    fn backlight_command(&self, percent: u8) -> Option<ProtocolCommand> {
+        let level = backlight_curve(self.backlight?, percent);
+        Some(Self::hid_report(&[0x03, 0x0B, level, 0x01], false))
     }
 
     fn normalize_ring_colors<'a>(&self, colors: &'a [[u8; 3]]) -> Cow<'a, [[u8; 3]]> {
@@ -247,15 +275,24 @@ impl Protocol for CorsairLcdProtocol {
     fn init_sequence(&self) -> Vec<ProtocolCommand> {
         let mut commands = vec![Self::init_device_info_query(), Self::init_status_query()];
         if self.init_mode == CorsairLcdInitMode::Standard {
-            commands.extend([Self::init_version_handshake(), Self::init_auth_unlock()]);
+            commands.push(Self::init_version_handshake());
+        }
+        if let Some(levels) = self.backlight {
+            commands.push(Self::init_backlight(backlight_curve(levels, 100)));
         }
         commands
     }
 
+    /// Hand the panel back to its own picture, lit: the firmware would show
+    /// it at whatever level the last frame left, off included.
     fn shutdown_sequence(&self) -> Vec<ProtocolCommand> {
-        self.shutdown_reports
-            .iter()
-            .map(|report| Self::hid_report(report, false))
+        self.backlight_command(100)
+            .into_iter()
+            .chain(
+                self.shutdown_reports
+                    .iter()
+                    .map(|report| Self::hid_report(report, false)),
+            )
             .collect()
     }
 
@@ -296,6 +333,10 @@ impl Protocol for CorsairLcdProtocol {
         );
         buffer.finish();
         FrameBatch::from_commands(commands)
+    }
+
+    fn encode_display_backlight(&self, percent: u8) -> Option<Vec<ProtocolCommand>> {
+        self.backlight_command(percent).map(|command| vec![command])
     }
 
     fn encode_display_payload_into(
@@ -399,7 +440,10 @@ impl Protocol for CorsairLcdProtocol {
             display_resolution: Some((self.width, self.height)),
             max_fps: DEFAULT_TARGET_FPS,
             color_space: hypercolor_types::device::DeviceColorSpace::default(),
-            features: DeviceFeatures::default(),
+            features: DeviceFeatures {
+                display_backlight: self.backlight.is_some(),
+                ..DeviceFeatures::default()
+            },
         }
     }
 

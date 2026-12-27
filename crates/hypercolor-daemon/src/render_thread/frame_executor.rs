@@ -3,12 +3,13 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 
-use hypercolor_core::bus::{CanvasFrame, DisplayZoneFrame};
+use hypercolor_core::bus::{CanvasFrame, DisplayZoneFrame, HypercolorBus};
 use hypercolor_core::device::BackendManager;
 use hypercolor_core::input::screen::PixelExtent;
 use hypercolor_types::canvas::{Canvas, PublishedSurface, Rgba};
 use hypercolor_types::event::FrameTiming;
 use hypercolor_types::event::{FrameData, HypercolorEvent, Severity};
+use hypercolor_types::scene::Zone;
 use hypercolor_types::session::OffOutputBehavior;
 
 use super::display_lane::{place_screens, static_backdrop_lanes};
@@ -401,7 +402,12 @@ pub(crate) async fn execute_frame(
     let placed_screens = screen_placement_revision(state, &scene_snapshot);
     if output_power.sleeping() {
         if !frame_loop.throttle.sleep_black_pushed(placed_screens) {
-            retire_screens_for_off_output(state, &scene_snapshot, render, output_power);
+            retire_screens_for_off_output(
+                state,
+                &scene_snapshot.scene_runtime.resolved_zones,
+                render,
+                off_screen_color(output_power),
+            );
         }
         if output_power.effective_off_output_behavior() == OffOutputBehavior::Static
             && !frame_loop.throttle.sleep_black_pushed(placed_screens)
@@ -705,7 +711,12 @@ pub(crate) async fn execute_frame(
                 Some(&mut *manager),
             )
             .await;
-            retire_screens_for_off_output(state, &scene_snapshot, render, latest_output_power);
+            retire_screens_for_off_output(
+                state,
+                &scene_snapshot.scene_runtime.resolved_zones,
+                render,
+                off_screen_color(latest_output_power),
+            );
             frame_loop
                 .throttle
                 .note_sleep_frame_published(placed_screens);
@@ -994,7 +1005,12 @@ pub(crate) async fn execute_frame(
             None,
         )
         .await;
-        retire_screens_for_off_output(state, &scene_snapshot, render, latest_output_power);
+        retire_screens_for_off_output(
+            state,
+            &scene_snapshot.scene_runtime.resolved_zones,
+            render,
+            off_screen_color(latest_output_power),
+        );
         frame_loop
             .throttle
             .note_sleep_frame_published(placed_screens);
@@ -1209,17 +1225,12 @@ fn screen_placement_revision(
 /// routes they and the lanes held on the GPU.
 fn retire_screens_for_off_output(
     state: &RenderThreadState,
-    scene_snapshot: &FrameSceneSnapshot,
+    zones: &[Zone],
     render: &mut RenderCaches,
-    output_power: OutputPowerState,
+    color: [u8; 3],
 ) {
-    // Released output goes black; held output shows its static color.
-    let color = match output_power.effective_off_output_behavior() {
-        OffOutputBehavior::Release => [0, 0, 0],
-        OffOutputBehavior::Static => output_power.effective_off_output_color(),
-    };
     let (_, screen_routes) = state.event_bus.screen_backdrop_routes_snapshot();
-    let screens = place_screens(&screen_routes, &scene_snapshot.scene_runtime.resolved_zones);
+    let screens = place_screens(&screen_routes, zones);
     render
         .render_zone_runtime
         .retire_screens_for_off_output(screens, color);
@@ -1227,6 +1238,108 @@ fn retire_screens_for_off_output(
     render
         .compose_runtime()
         .discard_display_finalizations_except(&[]);
+}
+
+/// What screens show while output is off: released output goes black, and
+/// held output shows its static color.
+fn off_screen_color(output_power: OutputPowerState) -> [u8; 3] {
+    match output_power.effective_off_output_behavior() {
+        OffOutputBehavior::Release => [0, 0, 0],
+        OffOutputBehavior::Static => output_power.effective_off_output_color(),
+    }
+}
+
+/// Take the screens off with output while the loop is paused.
+///
+/// A pause or a stop halts the loop, often before it runs the frame that
+/// takes output off, and a daemon that starts paused has never run a frame
+/// at all. So the paused loop does that frame's work for the screens: the
+/// ones placed now get the off color, a screen that connects later gets it
+/// then, and nothing from before is left to light one up on resume.
+pub(super) fn hold_screens_off_while_paused(
+    state: &RenderThreadState,
+    frame_loop: &mut FrameLoopState,
+    render: &mut RenderCaches,
+) {
+    let output_power = *state.power_state.borrow();
+    if !output_power.sleeping() {
+        return;
+    }
+    let plan = state.scene_plan.load();
+    // Read before the lanes are published: a screen that arrives meanwhile
+    // is a change the next tick still sees.
+    let placed_screens = ScreenPlacementRevision {
+        routes: state.event_bus.screen_backdrop_routes_revision(),
+        zones: plan.zones_revision,
+    };
+    if frame_loop.throttle.sleep_black_pushed(placed_screens) {
+        return;
+    }
+    let color = off_screen_color(output_power);
+    retire_screens_for_off_output(state, &plan.zones, render, color);
+
+    let mut canvas = Canvas::new(state.canvas_dims.width(), state.canvas_dims.height());
+    canvas.fill(Rgba::new(color[0], color[1], color[2], 255));
+    let (frame_number, elapsed_ms) = {
+        let frame = state.event_bus.frame_lane().borrow();
+        (frame.frame_number.saturating_add(1), frame.timestamp_ms)
+    };
+    publish_screens_off(
+        &state.event_bus,
+        &plan.zones,
+        &DisplayZoneFrame::while_output_is_off(
+            CanvasFrame::from_owned_canvas(canvas, frame_number, elapsed_ms),
+            color,
+        ),
+    );
+    frame_loop
+        .throttle
+        .note_sleep_frame_published(placed_screens);
+}
+
+/// Drop what screens showed before a pause that is now over.
+///
+/// A pause and its resume can both land between two ticks, during one slow
+/// frame. The loop then never ticks while paused, but whoever paused it
+/// sent the screens black all the same. The slow frame itself still goes
+/// out, only as old as it was slow.
+pub(super) fn retire_screens_after_unseen_pause(
+    state: &RenderThreadState,
+    frame_loop: &FrameLoopState,
+    render: &mut RenderCaches,
+) {
+    if frame_loop.throttle.sleep_frame_published() {
+        return;
+    }
+    let plan = state.scene_plan.load();
+    retire_screens_for_off_output(state, &plan.zones, render, [0, 0, 0]);
+}
+
+/// Hand every screen `picture`, the frame screens show while output is off.
+fn publish_screens_off(event_bus: &HypercolorBus, zones: &[Zone], picture: &DisplayZoneFrame) {
+    let (_, display_zone_targets) = event_bus.display_zone_targets_snapshot();
+    for zone_id in display_zone_targets.keys().copied() {
+        event_bus
+            .zone_canvas_sender(zone_id)
+            .send_replace(picture.clone());
+    }
+    // A placed screen with no lane yet, one that connected while output
+    // was off, gets its backdrop lane here. Nothing else publishes lanes
+    // until output is back.
+    let placed = static_backdrop_lanes(event_bus, zones, picture);
+    for (lane_id, frame) in placed.frames {
+        let device_id = frame.display_target.device_id;
+        if display_zone_targets
+            .values()
+            .any(|target| target.device_id == device_id)
+        {
+            continue;
+        }
+        event_bus.upsert_display_zone_target(lane_id, frame.display_target);
+        event_bus
+            .zone_canvas_sender(lane_id)
+            .send_replace(frame.frame);
+    }
 }
 
 fn should_record_idle_black_frame(
@@ -1276,38 +1389,11 @@ async fn force_static_sleep_snapshot(
         .saturating_add(1);
     let elapsed_ms = u64_to_u32(scene_snapshot.elapsed_ms);
     let canvas_frame = CanvasFrame::from_canvas(&canvas, frame_number, elapsed_ms);
-    let zone_frame = DisplayZoneFrame::Canvas(canvas_frame.clone());
-    let (_, display_zone_targets) = state.event_bus.display_zone_targets_snapshot();
-    for zone_id in display_zone_targets.keys().copied() {
-        state
-            .event_bus
-            .zone_canvas_sender(zone_id)
-            .send_replace(zone_frame.clone());
-    }
-    // A placed screen with no lane yet, one that connected while output
-    // was off, gets its backdrop lane here. Nothing else publishes lanes
-    // until output is back.
-    let placed = static_backdrop_lanes(
+    publish_screens_off(
         &state.event_bus,
         &scene_snapshot.scene_runtime.resolved_zones,
-        canvas_frame.surface(),
+        &DisplayZoneFrame::while_output_is_off(canvas_frame.clone(), color),
     );
-    for (lane_id, frame) in placed.frames {
-        let device_id = frame.display_target.device_id;
-        if display_zone_targets
-            .values()
-            .any(|target| target.device_id == device_id)
-        {
-            continue;
-        }
-        state
-            .event_bus
-            .upsert_display_zone_target(lane_id, frame.display_target);
-        state
-            .event_bus
-            .zone_canvas_sender(lane_id)
-            .send_replace(frame.frame);
-    }
     state
         .event_bus
         .frame_lane()

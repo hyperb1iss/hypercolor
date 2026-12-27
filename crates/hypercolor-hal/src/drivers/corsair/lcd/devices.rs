@@ -51,7 +51,9 @@ fn build_protocol(
 
 /// Build an Elite Capellix LCD protocol instance.
 pub fn build_elite_capellix_lcd_protocol() -> Box<dyn Protocol> {
-    build_protocol("Corsair Elite Capellix LCD", 0x40, 0x40)
+    Box::new(CorsairLcdProtocol::new_elite_capellix(
+        "Corsair Elite Capellix LCD",
+    ))
 }
 
 /// Build an iCUE LINK LCD protocol instance.

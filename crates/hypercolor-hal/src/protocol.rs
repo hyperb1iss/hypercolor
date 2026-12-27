@@ -111,6 +111,19 @@ pub trait Protocol: Send + Sync {
         None
     }
 
+    /// Encode a screen backlight change, in percent, where 0 turns the
+    /// backlight off.
+    ///
+    /// The backlight belongs to the screen alone: a device with LEDs keeps
+    /// them as they are. A protocol that answers here also reports
+    /// `DeviceFeatures::display_backlight`, and the host then sends it
+    /// pictures at full range instead of dimming them. The device must take
+    /// the level without storing it, because it changes with every pause.
+    #[must_use]
+    fn encode_display_backlight(&self, _percent: u8) -> Option<Vec<ProtocolCommand>> {
+        None
+    }
+
     /// Encode a hardware scroll wheel mode change, if supported.
     #[must_use]
     fn encode_scroll_mode(&self, _mode: ScrollMode) -> Option<Vec<ProtocolCommand>> {

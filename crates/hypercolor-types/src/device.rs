@@ -121,6 +121,12 @@ pub struct DeviceFeatures {
     #[serde(default)]
     pub max_display_frame_len: Option<usize>,
 
+    /// The device's screen has a backlight the host can set, off included.
+    /// Its brightness then goes to the backlight and its pictures are sent
+    /// at full range; every other screen is dimmed in the pixels.
+    #[serde(default)]
+    pub display_backlight: bool,
+
     /// Set on a keyboard whose LED matrix has one LED under each key, in the
     /// keys' own row and column order. A host key press then has a place on
     /// the device's surface; see [`key_layout`](crate::key_layout).
@@ -1154,6 +1160,10 @@ pub struct OwnedDisplayFramePayload {
     pub height: u32,
     /// Pixel or compressed image bytes.
     pub data: Arc<Vec<u8>>,
+    /// Backlight level that goes with this picture, in percent, where 0 is
+    /// off. `None` leaves the backlight as it is. Only a screen that
+    /// reports [`DeviceFeatures::display_backlight`] is given one.
+    pub backlight: Option<u8>,
 }
 
 impl OwnedDisplayFramePayload {
@@ -1165,6 +1175,7 @@ impl OwnedDisplayFramePayload {
             width,
             height,
             data,
+            backlight: None,
         }
     }
 

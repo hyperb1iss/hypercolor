@@ -18,7 +18,9 @@ use hypercolor_types::device::{
 };
 
 use super::crypto::{HEADER_LEN, HeaderBuilder};
-use crate::display::{ChunkCommandPolicy, DisplayEncodeError, encode_prefixed_display_frame_into};
+use crate::display::{
+    ChunkCommandPolicy, DisplayEncodeError, backlight_curve, encode_prefixed_display_frame_into,
+};
 use crate::drivers::lianli::common::nul_terminated_ascii;
 use crate::protocol::{
     CommandBuffer, Protocol, ProtocolCommand, ProtocolError, ProtocolResponse, ResponsePlan,
@@ -41,8 +43,8 @@ pub const WIRELESS_LCD_MAX_JPEG_LEN: usize = WIRELESS_LCD_FRAME_LEN - HEADER_LEN
 const STATUS_REPLY_CAPACITY: usize = 511;
 /// Frame rate byte the receiver is set to at init; what the reference sends.
 const INIT_FRAME_RATE: u8 = 120;
-/// Hardware brightness at init, on the receiver's 0..=100 scale before the
-/// firmware LUT; the daemon's software brightness is the runtime authority.
+/// Backlight at init, in percent before the firmware's curve. The first
+/// picture carries the level the screen is set to.
 const INIT_BRIGHTNESS_PERCENT: u8 = 100;
 /// Rotation byte for the unrotated panel; orientation is a layout property.
 const INIT_ROTATION: u8 = 0;
@@ -76,21 +78,7 @@ pub enum WirelessLcdCommand {
 /// The firmware's brightness curve: five anchors, linear between them.
 #[must_use]
 pub fn brightness_lut(percent: u8) -> u8 {
-    const ANCHORS: [(u8, u8); 5] = [(0, 0), (25, 10), (50, 30), (75, 40), (100, 100)];
-    let percent = percent.min(100);
-    let Some(upper) = ANCHORS.iter().position(|(input, _)| *input >= percent) else {
-        return 100;
-    };
-    let (hi_in, hi_out) = ANCHORS[upper];
-    if hi_in == percent || upper == 0 {
-        return hi_out;
-    }
-    let (lo_in, lo_out) = ANCHORS[upper - 1];
-    let span = u32::from(hi_in - lo_in);
-    let offset = u32::from(percent - lo_in);
-    let rise = u32::from(hi_out) - u32::from(lo_out);
-    let step = (offset * rise + span / 2) / span;
-    u8::try_from(u32::from(lo_out) + step).unwrap_or(u8::MAX)
+    backlight_curve(&[(0, 0), (25, 10), (50, 30), (75, 40), (100, 100)], percent)
 }
 
 /// The wireless LCD receiver protocol.
@@ -185,6 +173,8 @@ impl Protocol for WirelessLcdProtocol {
         ]
     }
 
+    /// The receiver keeps its last picture and backlight level; it has no
+    /// mode of its own to go back to.
     fn shutdown_sequence(&self) -> Vec<ProtocolCommand> {
         Vec::new()
     }
@@ -193,6 +183,14 @@ impl Protocol for WirelessLcdProtocol {
         // The receiver drives a display; the fan's LEDs belong to the
         // wireless controller.
         Vec::new()
+    }
+
+    fn encode_display_backlight(&self, percent: u8) -> Option<Vec<ProtocolCommand>> {
+        Some(vec![self.control(
+            WirelessLcdCommand::Brightness,
+            &[brightness_lut(percent)],
+            STEADY_TIMEOUT,
+        )])
     }
 
     fn encode_display_payload_into(
@@ -274,6 +272,7 @@ impl Protocol for WirelessLcdProtocol {
             max_fps: MAX_FPS,
             features: DeviceFeatures {
                 max_display_frame_len: Some(WIRELESS_LCD_MAX_JPEG_LEN),
+                display_backlight: true,
                 ..DeviceFeatures::default()
             },
             ..DeviceCapabilities::default()

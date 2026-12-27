@@ -837,6 +837,7 @@ impl Protocol for RazerProtocol {
                 scroll_smart_reel: self.supports_scroll_features,
                 scroll_acceleration: self.supports_scroll_features,
                 max_display_frame_len: None,
+                display_backlight: false,
                 key_matrix: self.key_matrix,
             },
         }

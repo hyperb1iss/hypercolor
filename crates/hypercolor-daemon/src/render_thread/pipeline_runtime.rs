@@ -1568,6 +1568,11 @@ impl ThrottleState {
         self.sleep_black_pushed_for == Some(screens)
     }
 
+    /// Whether the frame that took output off is out, for any screens.
+    pub(crate) const fn sleep_frame_published(&self) -> bool {
+        self.sleep_black_pushed_for.is_some()
+    }
+
     pub(crate) fn note_sleep_frame_published(&mut self, screens: ScreenPlacementRevision) {
         self.sleep_black_pushed_for = Some(screens);
     }

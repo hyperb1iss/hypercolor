@@ -265,6 +265,12 @@ impl Protocol for Push2Protocol {
         state.prev_touch_strip = [0; PUSH2_TOUCH_STRIP_LED_COUNT];
         drop(state);
 
+        // Live draws on this screen next, and it must be lit for that.
+        let (lsb, msb) = encode_sysex_byte(u8::MAX);
+        commands.push(primary_command(
+            push2_sysex(PUSH2_CMD_SET_DISPLAY_BRIGHTNESS, &[lsb, msb]),
+            false,
+        ));
         commands.push(primary_command(
             push2_sysex(PUSH2_CMD_SET_MIDI_MODE, &[PUSH2_MIDI_MODE_LIVE]),
             true,
@@ -348,6 +354,21 @@ impl Protocol for Push2Protocol {
             .expect("Push 2 state lock should not be poisoned");
         flow::note_unbatched_traffic(&mut state, wire_bytes);
         Some(commands)
+    }
+
+    fn encode_display_backlight(&self, percent: u8) -> Option<Vec<ProtocolCommand>> {
+        let level = u16::from(percent.min(100)) * 255 / 100;
+        let (lsb, msb) = encode_sysex_byte(u8::try_from(level).unwrap_or(u8::MAX));
+        let command = primary_command(
+            push2_sysex(PUSH2_CMD_SET_DISPLAY_BRIGHTNESS, &[lsb, msb]),
+            false,
+        );
+        let mut state = self
+            .state
+            .write()
+            .expect("Push 2 state lock should not be poisoned");
+        flow::note_unbatched_traffic(&mut state, flow::usb_midi_wire_bytes(command.data.len()));
+        Some(vec![command])
     }
 
     fn connection_diagnostics(&self) -> Vec<ProtocolCommand> {
@@ -527,7 +548,10 @@ impl Protocol for Push2Protocol {
             display_resolution: Some((960, 160)),
             max_fps: 60,
             color_space: hypercolor_types::device::DeviceColorSpace::default(),
-            features: DeviceFeatures::default(),
+            features: DeviceFeatures {
+                display_backlight: true,
+                ..DeviceFeatures::default()
+            },
         }
     }
 

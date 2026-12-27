@@ -323,8 +323,9 @@ gamma correct. Two things are still yours:
   when a byte is a PWM duty. If the firmware applies its own gamma curve, return
   `DeviceColorSpace::Srgb`, or dark scenes will turn black.
 
-Nothing in the daemon calls `encode_brightness` today, so set the device's own brightness to
-full during init as the example does.
+Nothing in the daemon calls `encode_brightness` today, so set the device's own LED brightness
+to full during init as the example does. A screen's backlight is different: implement
+`encode_display_backlight`, set `features.display_backlight`, and the daemon drives it.
 
 ### What your reply status does
 

@@ -10,13 +10,14 @@ use hypercolor_hal::protocol::{
 };
 use hypercolor_hal::transport::{Transport, TransportError};
 use hypercolor_types::device::{DeviceError, DeviceId, USB_OUTPUT_BACKEND_ID};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, trace, warn};
 
 use crate::device::held_frame_skip;
 
+use super::backlight::{BacklightLane, retry_due};
 use super::{
     AbortTaskOnDrop, DRAIN_REPORT_TIMEOUT, DeviceTransportOperation, MAX_RETRIES, PendingFrame,
     RETRY_BACKOFF, UsbBackend, UsbDeviceCommand, UsbDisplayPayload, describe_packet,
@@ -46,6 +47,27 @@ enum ReportOutcome {
 pub(super) enum FrameWriteDisposition {
     Transient,
     Fatal,
+}
+
+/// What became of a picture taken off the display lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisplayWrite {
+    Sent,
+    /// Its sender gave up on it before a byte went out.
+    Revoked,
+}
+
+/// The backlight level to send once a picture was `written`.
+///
+/// A picture that never arrived does not get its light, except for off: a
+/// screen that should show nothing is better dark on the wrong picture, and
+/// a lit level still being retried must not outlive it.
+fn level_after(written: &Result<DisplayWrite>, level: Option<u8>) -> Option<u8> {
+    match written {
+        Ok(DisplayWrite::Sent) => level,
+        Ok(DisplayWrite::Revoked) => None,
+        Err(_) => level.filter(|level| *level == 0),
+    }
 }
 
 impl UsbBackend {
@@ -190,6 +212,7 @@ impl UsbBackend {
         display_rx: watch::Receiver<Option<Arc<UsbDisplayPayload>>>,
         command_rx: mpsc::UnboundedReceiver<UsbDeviceCommand>,
     ) -> Result<()> {
+        let backlight = Arc::new(Mutex::new(BacklightLane::default()));
         let mut control_task = tokio::spawn(Self::run_device_control_actor(
             device_id,
             device_name,
@@ -197,9 +220,10 @@ impl UsbBackend {
             Arc::clone(&transport),
             frame_rx,
             command_rx,
+            Arc::clone(&backlight),
         ));
         let mut display_task = tokio::spawn(Self::run_device_display_actor(
-            device_id, protocol, transport, display_rx,
+            device_id, protocol, transport, display_rx, backlight,
         ));
         let _control_abort = AbortTaskOnDrop(control_task.abort_handle());
         let _display_abort = AbortTaskOnDrop(display_task.abort_handle());
@@ -254,6 +278,7 @@ impl UsbBackend {
         transport: Arc<dyn Transport>,
         mut frame_rx: watch::Receiver<Option<PendingFrame>>,
         mut command_rx: mpsc::UnboundedReceiver<UsbDeviceCommand>,
+        backlight: Arc<Mutex<BacklightLane>>,
     ) -> Result<()> {
         let mut keepalive_interval = protocol.keepalive().map(|keepalive| {
             let mut interval = tokio::time::interval_at(
@@ -293,6 +318,10 @@ impl UsbBackend {
                             led_count,
                             response_tx,
                         } => {
+                            // The display lane runs beside this one. A level
+                            // it is sending finishes first, and no other
+                            // follows what the sequence sets.
+                            backlight.lock().await.close();
                             let result = Self::run_shutdown_sequence(
                                 device_id,
                                 device_name,
@@ -410,13 +439,27 @@ impl UsbBackend {
         protocol: Arc<dyn Protocol>,
         transport: Arc<dyn Transport>,
         mut display_rx: watch::Receiver<Option<Arc<UsbDisplayPayload>>>,
+        backlight: Arc<Mutex<BacklightLane>>,
     ) -> Result<()> {
         let mut display_commands = Vec::new();
 
         loop {
-            let changed = display_rx.changed().await;
-            if changed.is_err() {
-                break;
+            let retry_at = backlight.lock().await.retry_at();
+            tokio::select! {
+                biased;
+                changed = display_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                () = retry_due(retry_at) => {
+                    backlight
+                        .lock()
+                        .await
+                        .send(device_id, protocol.as_ref(), transport.as_ref())
+                        .await;
+                    continue;
+                }
             }
 
             let Some(frame) = display_rx.borrow_and_update().clone() else {
@@ -424,23 +467,36 @@ impl UsbBackend {
             };
 
             record_usb_display_lane(Duration::ZERO, false);
-            if let Err(error) = Self::run_device_display_frame(
+            let written = Self::run_device_display_frame(
                 device_id,
                 protocol.as_ref(),
                 transport.as_ref(),
                 &frame,
                 &mut display_commands,
             )
-            .await
-            {
-                warn!(
-                    device_id = %device_id,
-                    protocol = protocol.name(),
-                    transport = transport.name(),
-                    error = %error,
-                    error_chain = %format_error_chain(&error),
-                    "USB display frame write failed; display lane will continue"
-                );
+            .await;
+            backlight
+                .lock()
+                .await
+                .follow(
+                    device_id,
+                    protocol.as_ref(),
+                    transport.as_ref(),
+                    level_after(&written, frame.payload.backlight),
+                )
+                .await;
+            match written {
+                Ok(DisplayWrite::Sent | DisplayWrite::Revoked) => {}
+                Err(error) => {
+                    warn!(
+                        device_id = %device_id,
+                        protocol = protocol.name(),
+                        transport = transport.name(),
+                        error = %error,
+                        error_chain = %format_error_chain(&error),
+                        "USB display frame write failed; display lane will continue"
+                    );
+                }
             }
         }
 
@@ -546,6 +602,7 @@ impl UsbBackend {
         let mut frame_pump = Self::frame_pump_timer(protocol.as_ref());
         let mut frame_commands = Vec::new();
         let mut display_commands = Vec::new();
+        let mut backlight = BacklightLane::default();
         let mut pump_commands = Vec::new();
 
         loop {
@@ -655,25 +712,42 @@ impl UsbBackend {
                     .await?;
                     record_usb_display_lane(wait_for_led_started.elapsed(), delayed_for_led);
 
-                    if let Err(error) = Self::run_device_display_frame(
+                    let written = Self::run_device_display_frame(
                         device_id,
                         protocol.as_ref(),
                         transport.as_ref(),
                         &frame,
                         &mut display_commands,
                     )
-                    .await
-                    {
-                        warn!(
-                            device_id = %device_id,
-                            device = device_name,
-                            protocol = protocol.name(),
-                            transport = transport.name(),
-                            error = %error,
-                            error_chain = %format_error_chain(&error),
-                            "USB display frame write failed; LED lane will continue"
-                        );
+                    .await;
+                    backlight
+                        .follow(
+                            device_id,
+                            protocol.as_ref(),
+                            transport.as_ref(),
+                            level_after(&written, frame.payload.backlight),
+                        )
+                        .await;
+                    match written {
+                        Ok(DisplayWrite::Sent | DisplayWrite::Revoked) => {}
+                        Err(error) => {
+                            warn!(
+                                device_id = %device_id,
+                                device = device_name,
+                                protocol = protocol.name(),
+                                transport = transport.name(),
+                                error = %error,
+                                error_chain = %format_error_chain(&error),
+                                "USB display frame write failed; LED lane will continue"
+                            );
+                        }
                     }
+                }
+                // Ahead of the frames, which may never leave a gap.
+                () = retry_due(backlight.retry_at()) => {
+                    backlight
+                        .send(device_id, protocol.as_ref(), transport.as_ref())
+                        .await;
                 }
                 changed = frame_rx.changed() => {
                     if changed.is_err() {
@@ -947,7 +1021,7 @@ impl UsbBackend {
         transport: &dyn Transport,
         frame: &UsbDisplayPayload,
         commands: &mut Vec<ProtocolCommand>,
-    ) -> Result<()> {
+    ) -> Result<DisplayWrite> {
         if let Err(error) = protocol
             .encode_display_payload_into(frame.payload.as_borrowed(), commands)
             .with_context(|| format!("USB display encode failed for device {device_id}"))
@@ -968,7 +1042,7 @@ impl UsbBackend {
             return Err(error);
         }
         if !frame.mark_transport_started() {
-            return Ok(());
+            return Ok(DisplayWrite::Revoked);
         }
         if tracing::enabled!(tracing::Level::TRACE) {
             let first_packet = commands.first().map_or_else(
@@ -1018,7 +1092,7 @@ impl UsbBackend {
                 }
             }
         }
-        result
+        result.map(|()| DisplayWrite::Sent)
     }
 
     async fn run_shutdown_sequence(

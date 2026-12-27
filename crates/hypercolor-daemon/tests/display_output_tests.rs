@@ -97,6 +97,7 @@ struct RecordingDisplayBackend {
     display_writes: Arc<Mutex<Vec<Vec<u8>>>>,
     display_write_times: Option<Arc<Mutex<Vec<Instant>>>>,
     display_write_attempt_times: Option<Arc<Mutex<Vec<Instant>>>>,
+    backlights: Option<Arc<StdMutex<Vec<Option<u8>>>>>,
     write_delay: Duration,
     transient_display_failures: AtomicUsize,
 }
@@ -110,6 +111,7 @@ impl RecordingDisplayBackend {
             display_writes,
             display_write_times: None,
             display_write_attempt_times: None,
+            backlights: None,
             write_delay: Duration::ZERO,
             transient_display_failures: AtomicUsize::new(0),
         }
@@ -135,6 +137,12 @@ impl RecordingDisplayBackend {
         display_write_attempt_times: Arc<Mutex<Vec<Instant>>>,
     ) -> Self {
         self.display_write_attempt_times = Some(display_write_attempt_times);
+        self
+    }
+
+    /// Record the backlight level each payload carries.
+    fn with_backlights(mut self, backlights: Arc<StdMutex<Vec<Option<u8>>>>) -> Self {
+        self.backlights = Some(backlights);
         self
     }
 
@@ -504,7 +512,14 @@ impl DeviceBackend for RecordingDisplayBackend {
         payload: Arc<OwnedDisplayFramePayload>,
     ) -> Result<()> {
         self.record_display_write_data(id, payload.data.as_slice())
-            .await
+            .await?;
+        if let Some(backlights) = &self.backlights {
+            backlights
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(payload.backlight);
+        }
+        Ok(())
     }
 }
 
@@ -4852,6 +4867,178 @@ async fn zero_brightness_screen_goes_black_over_a_frame_finalized_bright() {
         brightest <= 8,
         "a screen at zero brightness was sent a lit frame: brightest channel {brightest}"
     );
+
+    thread.shutdown().await.expect("display thread should stop");
+}
+
+/// Nothing new comes from a screen that shows nothing, so a black frame its
+/// panel refused goes out again at the refresh, and only until it is taken.
+#[tokio::test]
+async fn a_refused_black_frame_is_sent_again() {
+    let _guard = display_output_test_guard().await;
+    let event_bus = Arc::new(HypercolorBus::new());
+    let device_registry = DeviceRegistry::new();
+    let logical_devices = Arc::new(RwLock::new(HashMap::<String, LogicalDevice>::new()));
+    let display_writes = Arc::new(Mutex::new(Vec::new()));
+    let backlights = Arc::new(StdMutex::new(Vec::new()));
+    let device_id = DeviceId::new();
+    let logical_id = insert_default_logical_device(&logical_devices, device_id).await;
+    let placement = placement_with_zones(vec![display_zone(
+        logical_id.as_str(),
+        NormalizedPosition::new(0.5, 0.5),
+        NormalizedPosition::new(1.0, 1.0),
+    )]);
+
+    let mut backend_manager = BackendManager::new();
+    backend_manager.register_backend(Arc::new(
+        RecordingDisplayBackend::new(device_id, Arc::clone(&display_writes))
+            .with_backlights(Arc::clone(&backlights))
+            .with_transient_display_failures(2),
+    ));
+    backend_manager
+        .connect_device("usb", device_id, "corsair:test-display")
+        .await
+        .expect("backend should connect");
+    let mut info = display_device_info(device_id, true, 320, 200, false);
+    info.capabilities.features.display_backlight = true;
+    let tracked_id = device_registry.add(info).await;
+    assert_eq!(tracked_id, device_id);
+    assert!(
+        device_registry
+            .set_state(&device_id, DeviceState::Active)
+            .await
+    );
+    let _ = device_registry
+        .update_user_settings(&device_id, None, None, Some(0.0), None)
+        .await;
+
+    let mut thread = DisplayOutputThread::spawn(DisplayOutputState {
+        backend_manager: Arc::new(Mutex::new(backend_manager)),
+        device_registry: device_registry.clone(),
+        logical_devices: Arc::clone(&logical_devices),
+        event_bus: Arc::clone(&event_bus),
+        power_state: default_power_state_rx(),
+        static_hold_refresh_interval: Duration::from_millis(20),
+        face_fps_cap: 30,
+        display_frames: Arc::new(RwLock::new(DisplayFrameRuntime::new())),
+    });
+    wait_for_screen_backdrop_route(event_bus.as_ref(), device_id).await;
+    publish_screen_backdrop(
+        &event_bus,
+        &placement,
+        device_id,
+        CanvasFrame::from_canvas(&solid_canvas(Rgba::new(255, 0, 0, 255)), 1, 16),
+    );
+
+    wait_for_display_write_count(&display_writes, 1).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        display_writes.lock().await.len(),
+        1,
+        "a black frame the panel took needs no refresh"
+    );
+    assert_eq!(
+        backlights
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last(),
+        Some(&Some(0))
+    );
+    thread.shutdown().await.expect("display thread should stop");
+}
+
+/// A screen with a backlight carries its brightness setting there: the
+/// picture stays at full range, and zero turns the backlight off.
+#[tokio::test]
+async fn a_backlight_carries_the_screens_brightness_setting() {
+    let _guard = display_output_test_guard().await;
+    let event_bus = Arc::new(HypercolorBus::new());
+    let device_registry = DeviceRegistry::new();
+    let logical_devices = Arc::new(RwLock::new(HashMap::<String, LogicalDevice>::new()));
+    let display_writes = Arc::new(Mutex::new(Vec::new()));
+    let backlights = Arc::new(StdMutex::new(Vec::new()));
+    let device_id = DeviceId::new();
+    let logical_id = insert_default_logical_device(&logical_devices, device_id).await;
+    let placement = placement_with_zones(vec![display_zone(
+        logical_id.as_str(),
+        NormalizedPosition::new(0.5, 0.5),
+        NormalizedPosition::new(1.0, 1.0),
+    )]);
+
+    let mut backend_manager = BackendManager::new();
+    backend_manager.register_backend(Arc::new(
+        RecordingDisplayBackend::new(device_id, Arc::clone(&display_writes))
+            .with_backlights(Arc::clone(&backlights)),
+    ));
+    backend_manager
+        .connect_device("usb", device_id, "corsair:test-display")
+        .await
+        .expect("backend should connect");
+    let mut info = display_device_info(device_id, true, 320, 200, false);
+    info.capabilities.features.display_backlight = true;
+    let tracked_id = device_registry.add(info).await;
+    assert_eq!(tracked_id, device_id);
+    assert!(
+        device_registry
+            .set_state(&device_id, DeviceState::Active)
+            .await
+    );
+
+    let mut thread = DisplayOutputThread::spawn(DisplayOutputState {
+        backend_manager: Arc::new(Mutex::new(backend_manager)),
+        device_registry: device_registry.clone(),
+        logical_devices: Arc::clone(&logical_devices),
+        event_bus: Arc::clone(&event_bus),
+        power_state: default_power_state_rx(),
+        static_hold_refresh_interval: TEST_STATIC_HOLD_REFRESH_INTERVAL,
+        face_fps_cap: 30,
+        display_frames: Arc::new(RwLock::new(DisplayFrameRuntime::new())),
+    });
+    wait_for_screen_backdrop_route(event_bus.as_ref(), device_id).await;
+
+    let red = solid_canvas(Rgba::new(255, 0, 0, 255));
+    let mut written = 0;
+    for (step, (brightness, level)) in [(1.0, 100), (0.4, 40), (0.003, 1), (0.0, 0), (1.0, 100)]
+        .into_iter()
+        .enumerate()
+    {
+        let _ = device_registry
+            .update_user_settings(&device_id, None, None, Some(brightness), None)
+            .await;
+        let frame_number = u32::try_from(step + 1).expect("few steps");
+        publish_screen_backdrop(
+            &event_bus,
+            &placement,
+            device_id,
+            CanvasFrame::from_canvas(&red, frame_number, frame_number * 16),
+        );
+        let shown = timeout(Duration::from_secs(5), async {
+            loop {
+                let writes = display_writes.lock().await.clone();
+                let latest = backlights
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .last()
+                    .copied();
+                if writes.len() > written && latest == Some(Some(level)) {
+                    written = writes.len();
+                    break decode_jpeg(writes.last().expect("a frame was written"));
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("brightness {brightness} never sent backlight {level}"));
+        let red_channel = shown.get_pixel(shown.width() / 2, shown.height() / 2)[0];
+        if level == 0 {
+            assert!(red_channel <= 8, "an unlit screen was sent {red_channel}");
+        } else {
+            assert!(
+                red_channel >= 245,
+                "the picture was dimmed as well as the backlight: {red_channel}"
+            );
+        }
+    }
 
     thread.shutdown().await.expect("display thread should stop");
 }

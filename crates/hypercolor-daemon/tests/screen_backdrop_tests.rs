@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use tokio::sync::{Mutex, RwLock, watch};
 
 use hypercolor_core::asset::AssetLibrary;
-use hypercolor_core::bus::{DisplayZoneViewport, HypercolorBus};
+use hypercolor_core::bus::{CanvasFrame, DisplayZoneFrame, DisplayZoneViewport, HypercolorBus};
 use hypercolor_core::device::{BackendManager, DeviceRegistry};
 use hypercolor_core::effect::{EffectRegistry, builtin::register_builtin_effects};
 use hypercolor_core::engine::{FpsTier, RenderLoop};
@@ -35,12 +35,13 @@ use hypercolor_daemon::display_output::{
 use hypercolor_daemon::domain::scene::SceneService;
 use hypercolor_daemon::domain::spatial::SpatialService;
 use hypercolor_daemon::logical_devices::{LogicalDevice, LogicalDeviceKind};
-use hypercolor_daemon::output_power::OutputPowerState;
+use hypercolor_daemon::output_power::{OutputOverride, OutputPowerState};
 use hypercolor_daemon::performance::PerformanceTracker;
 use hypercolor_daemon::preview_runtime::PreviewRuntime;
 use hypercolor_daemon::render_thread::{CanvasDims, RenderThread, RenderThreadState};
 use hypercolor_daemon::simulators::SIMULATED_DISPLAY_BACKEND_ID;
 use hypercolor_driver_api::{BackendInfo, DeviceBackend, DiscoveredDevice};
+use hypercolor_types::canvas::Canvas;
 use hypercolor_types::config::RenderAccelerationMode;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::device::{
@@ -77,6 +78,8 @@ struct PanelWrite {
     at: Instant,
     format: DisplayFrameFormat,
     data: Vec<u8>,
+    /// The backlight level sent with the picture, in percent.
+    backlight: Option<u8>,
 }
 
 /// Every frame each panel received, in order.
@@ -94,7 +97,37 @@ impl PanelWrites {
                 at: Instant::now(),
                 format: payload.format,
                 data: payload.data.to_vec(),
+                backlight: payload.backlight,
             });
+    }
+
+    /// Wait for the panel's latest frame to come with backlight `level`,
+    /// and hold it there: nothing that follows may bring another level.
+    async fn wait_for_backlight(&self, device_id: DeviceId, level: u8) -> PanelWrite {
+        let started = Instant::now();
+        let reached = loop {
+            let writes = self.of(device_id);
+            let latest = writes.last().map(|write| write.backlight);
+            if latest == Some(Some(level)) {
+                break writes.len();
+            }
+            assert!(
+                started.elapsed() < WAIT,
+                "the backlight never went to {level}; its latest level was {latest:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut writes = self.of(device_id);
+        let since = writes[reached..]
+            .iter()
+            .map(|write| write.backlight)
+            .collect::<Vec<_>>();
+        assert!(
+            since.iter().all(|sent| *sent == Some(level)),
+            "the backlight moved on from {level}: {since:?}"
+        );
+        writes.pop().expect("the panel was written")
     }
 
     fn of(&self, device_id: DeviceId) -> Vec<PanelWrite> {
@@ -279,7 +312,10 @@ fn panel_info(
             display_resolution: Some(size),
             max_fps,
             color_space: DeviceColorSpace::default(),
-            features: DeviceFeatures::default(),
+            features: DeviceFeatures {
+                display_backlight: true,
+                ..DeviceFeatures::default()
+            },
         },
     }
 }
@@ -653,6 +689,46 @@ impl Rig {
             .commit_mutation(mutation)
             .await
             .expect("scene activation should commit");
+    }
+
+    /// Take output off and bring it back the way a pause or a stop does,
+    /// which also halts the render loop. The loop halts first here, so no
+    /// frame runs with output off and only the paused loop can hold the
+    /// screens dark. Without `halts_loop` only the power policy changes, as
+    /// it does when the session sleeps.
+    async fn take_output_off(&self, off: OutputOverride, halts_loop: bool) {
+        if halts_loop {
+            self.state.render_loop.write().await.pause();
+            // A frame already under way finishes with output on.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        self.power.send_modify(|power| {
+            power.output_override = off;
+            power.manual_off_output_color = [0, 0, 0];
+            power.off_output_color = [0, 0, 0];
+        });
+    }
+
+    /// The black a pause sends the screens itself, ahead of the render loop.
+    fn send_every_screen_black(&self) {
+        let black = DisplayZoneFrame::while_output_is_off(
+            CanvasFrame::from_owned_canvas(Canvas::new(CANVAS.0, CANVAS.1), 0, 0),
+            [0, 0, 0],
+        );
+        let (_, targets) = self.state.event_bus.display_zone_targets_snapshot();
+        for zone_id in targets.keys().copied() {
+            self.state
+                .event_bus
+                .zone_canvas_sender(zone_id)
+                .send_replace(black.clone());
+        }
+    }
+
+    async fn bring_output_back(&self) {
+        let mut render_loop = self.state.render_loop.write().await;
+        self.power
+            .send_modify(|power| power.output_override = OutputOverride::None);
+        render_loop.resume();
     }
 
     /// Make `zones` the live scene and start both threads.
@@ -1260,7 +1336,12 @@ async fn idle_zone_screens_show_black(mode: RenderAccelerationMode) {
             near(panel.center(), [0, 0, 0])
         })
         .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    rig.writes
+        .wait_for_backlight(idle_screen.device_id, 0)
+        .await;
+    rig.writes
+        .wait_for_backlight(lit_screen.device_id, 100)
+        .await;
     running.stop().await;
 
     for write in rig.writes.of(idle_screen.device_id) {
@@ -1662,7 +1743,10 @@ async fn screen_fades_with_the_scene_when_its_zone_goes_dark(mode: RenderAcceler
             near(panel.center(), [255, 0, 0])
         })
         .await;
-    for (scene, end, what) in [(&dark, [0, 0, 0], "black"), (&lit, [255, 0, 0], "red")] {
+    for (scene, end, what, backlight) in [
+        (&dark, [0, 0, 0], "black", 0),
+        (&lit, [255, 0, 0], "red", 100),
+    ] {
         let seen = rig.writes.of(screen.device_id).len();
         rig.activate(scene).await;
         rig.writes
@@ -1672,13 +1756,16 @@ async fn screen_fades_with_the_scene_when_its_zone_goes_dark(mode: RenderAcceler
         assert!(
             fade.iter()
                 .skip(seen)
-                .any(|write| mid_fade(&Panel(&write.data))),
+                .any(|write| mid_fade(&Panel(&write.data)) && write.backlight == Some(100)),
             "the screen cut to {what} without fading: {:?}",
             fade.iter()
                 .skip(seen)
                 .map(|write| Panel(&write.data).center())
                 .collect::<Vec<_>>()
         );
+        rig.writes
+            .wait_for_backlight(screen.device_id, backlight)
+            .await;
     }
     running.stop().await;
 }
@@ -1731,6 +1818,7 @@ async fn screen_fades_out_when_the_whole_scene_goes_dark(mode: RenderAcceleratio
             near(panel.center(), [0, 0, 0])
         })
         .await;
+    rig.writes.wait_for_backlight(screen.device_id, 0).await;
     running.stop().await;
 
     let fade = rig.writes.of(screen.device_id);
@@ -1870,13 +1958,14 @@ async fn stopped_output_takes_a_placed_screen_dark(mode: RenderAccelerationMode)
         })
         .await;
     rig.power.send_modify(|power| {
-        power.output_override = hypercolor_daemon::output_power::OutputOverride::Stopped;
+        power.output_override = OutputOverride::Stopped;
     });
     rig.writes
         .wait_for(screen.device_id, "black", |panel| {
             near(panel.center(), [0, 0, 0])
         })
         .await;
+    rig.writes.wait_for_backlight(screen.device_id, 0).await;
     running.stop().await;
 }
 
@@ -1889,6 +1978,274 @@ async fn cpu_stopped_output_takes_a_placed_screen_dark() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gpu_stopped_output_takes_a_placed_screen_dark() {
     stopped_output_takes_a_placed_screen_dark(RenderAccelerationMode::Gpu).await;
+}
+
+/// A pause turns a placed screen's backlight off with the picture, and the
+/// next picture brings it back. An effect that draws black is still a
+/// picture, and so is a paused color: both keep the screen lit.
+async fn paused_output_turns_the_backlight_off(mode: RenderAccelerationMode) {
+    let mut rig = Rig::new(mode);
+    let shown = rig.add_screen("shown").await;
+    let black = rig.add_screen("black").await;
+    let zones = vec![
+        scene_zone(
+            "Red",
+            ZoneRole::Primary,
+            vec![rig.effects.solid(RED)],
+            vec![
+                strip_output("strip:red", (0.5, 0.1), (0.8, 0.1)),
+                shown.output((0.3, 0.5), (0.3, 0.3)),
+            ],
+        ),
+        scene_zone(
+            "Black",
+            ZoneRole::Custom,
+            vec![rig.effects.solid([0.0, 0.0, 0.0, 1.0])],
+            vec![
+                strip_output("strip:black", (0.5, 0.9), (0.8, 0.1)),
+                black.output((0.7, 0.5), (0.3, 0.3)),
+            ],
+        ),
+    ];
+    let pause = |rig: &Rig, color: [u8; 3]| {
+        rig.power.send_modify(|power| {
+            power.output_override = OutputOverride::Paused;
+            power.manual_off_output_color = color;
+            power.off_output_color = color;
+        });
+    };
+
+    let running = rig.run(zones).await;
+    rig.writes
+        .wait_for(shown.device_id, "its red zone", |panel| {
+            near(panel.center(), [255, 0, 0])
+        })
+        .await;
+    rig.writes.wait_for_backlight(shown.device_id, 100).await;
+    let drawn_black = rig.writes.wait_for_backlight(black.device_id, 100).await;
+    assert!(near(Panel(&drawn_black.data).center(), [0, 0, 0]));
+
+    pause(&rig, [0, 0, 0]);
+    for screen in [&shown, &black] {
+        let dark = rig.writes.wait_for_backlight(screen.device_id, 0).await;
+        assert_eq!(Panel(&dark.data).center(), [0, 0, 0]);
+    }
+
+    let seen = rig.writes.of(shown.device_id).len();
+    rig.power.send_modify(|power| {
+        power.output_override = OutputOverride::None;
+    });
+    rig.writes.wait_for_backlight(black.device_id, 100).await;
+    rig.writes.wait_for_backlight(shown.device_id, 100).await;
+    for write in rig.writes.of(shown.device_id).iter().skip(seen) {
+        assert!(
+            write.backlight == Some(0) || near(Panel(&write.data).center(), [255, 0, 0]),
+            "the backlight came back over {:?}",
+            Panel(&write.data).center()
+        );
+    }
+
+    pause(&rig, [0, 0, 200]);
+    for screen in [&shown, &black] {
+        rig.writes
+            .wait_for(screen.device_id, "the paused blue", |panel| {
+                near(panel.center(), [0, 0, 200])
+            })
+            .await;
+        rig.writes.wait_for_backlight(screen.device_id, 100).await;
+    }
+    running.stop().await;
+}
+
+/// Every lit frame `device_id` has been sent since `seen`, as panel centers.
+fn lit_centers_since(writes: &PanelWrites, device_id: DeviceId, seen: usize) -> Vec<[u8; 3]> {
+    writes
+        .of(device_id)
+        .iter()
+        .skip(seen)
+        .filter(|write| write.backlight != Some(0))
+        .map(|write| Panel(&write.data).center())
+        .collect()
+}
+
+/// A screen whose zone was turned off lights up on the zone's next picture.
+/// The one it went dark on must not come back first.
+async fn dark_screen_lights_up_on_its_zones_new_picture(mode: RenderAccelerationMode) {
+    let mut rig = Rig::new(mode);
+    let screen = rig.add_screen("relit").await;
+    let red = lit_scene(&rig.effects, &screen, "Red", RED, 0, false);
+    let showing = |name: &str, layers: Vec<SceneLayer>| {
+        let mut zones = red.zones.clone();
+        zones[0].layers = layers;
+        test_scene(name, zones, 0)
+    };
+    let off = showing("Off", Vec::new());
+    let blue = showing("Blue", vec![rig.effects.solid(BLUE)]);
+
+    let running = rig.run_scene(red.clone()).await;
+    rig.writes
+        .wait_for(screen.device_id, "its red zone", |panel| {
+            near(panel.center(), [255, 0, 0])
+        })
+        .await;
+
+    for _ in 0..3 {
+        rig.activate(&off).await;
+        rig.writes.wait_for_backlight(screen.device_id, 0).await;
+        let seen = rig.writes.of(screen.device_id).len();
+        rig.activate(&blue).await;
+        rig.writes.wait_for_backlight(screen.device_id, 100).await;
+        let lit = lit_centers_since(&rig.writes, screen.device_id, seen);
+        assert!(
+            lit.iter().all(|center| near(*center, [0, 0, 255])),
+            "the screen lit up on an old picture: {lit:?}"
+        );
+
+        rig.activate(&red).await;
+        rig.writes
+            .wait_for(screen.device_id, "red again", |panel| {
+                near(panel.center(), [255, 0, 0])
+            })
+            .await;
+    }
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cpu_dark_screen_lights_up_on_its_zones_new_picture() {
+    dark_screen_lights_up_on_its_zones_new_picture(RenderAccelerationMode::Cpu).await;
+}
+
+#[cfg(feature = "wgpu")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gpu_dark_screen_lights_up_on_its_zones_new_picture() {
+    dark_screen_lights_up_on_its_zones_new_picture(RenderAccelerationMode::Gpu).await;
+}
+
+/// How a test takes output off before bringing it back.
+#[derive(Debug, Clone, Copy)]
+enum OffFor {
+    /// The power policy alone, as when the session sleeps.
+    Sleep,
+    /// A pause, which halts the render loop.
+    Pause,
+    /// A stop, which halts it too and gives up the live zones.
+    Stop,
+    /// A pause and a resume within one frame: the loop never ticks paused.
+    OneFrame,
+}
+
+/// What a scene changed to while output was off is the first thing its
+/// screen shows after: neither the face nor the zone from before may light
+/// it.
+async fn screen_lights_up_on_what_changed_while_output_was_off(
+    mode: RenderAccelerationMode,
+    faced: bool,
+) {
+    let mut rig = Rig::new(mode);
+    let screen = rig.add_screen("changed-while-off").await;
+    // Under a face the zone is red, so a flash of the zone alone shows.
+    let zone = if faced { RED } else { GREEN };
+    let mut green = lit_scene(&rig.effects, &screen, "Green", zone, 0, faced);
+    if let Some(face) = green
+        .zones
+        .get_mut(1)
+        .and_then(|zone| zone.display_target.as_mut())
+    {
+        face.blend_mode = BlendMode::Replace;
+        face.opacity = 1.0;
+    }
+    let mut zones = green.zones.clone();
+    zones[usize::from(faced)].layers = vec![rig.effects.solid(BLUE)];
+    let blue = test_scene("Blue", zones, 0);
+
+    let running = rig.run_scene(green.clone()).await;
+    let mut turns = [
+        (&blue, [0, 255, 0], [0, 0, 255]),
+        (&green, [0, 0, 255], [0, 255, 0]),
+    ]
+    .into_iter()
+    .cycle();
+    for off in [OffFor::Sleep, OffFor::Pause, OffFor::Stop, OffFor::OneFrame] {
+        for _ in 0..2 {
+            let (next, before, after) = turns.next().expect("the turns repeat");
+            rig.writes
+                .wait_for(screen.device_id, "the picture before", |panel| {
+                    near(panel.center(), before)
+                })
+                .await;
+            rig.writes.wait_for_backlight(screen.device_id, 100).await;
+
+            let seen;
+            match off {
+                OffFor::OneFrame => {
+                    // Holding the loop keeps the render thread off its next
+                    // tick, as a slow frame would.
+                    let mut render_loop = rig.state.render_loop.write().await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    render_loop.pause();
+                    rig.send_every_screen_black();
+                    rig.writes.wait_for_backlight(screen.device_id, 0).await;
+                    rig.activate(next).await;
+                    seen = rig.writes.of(screen.device_id).len();
+                    render_loop.resume();
+                }
+                OffFor::Sleep | OffFor::Pause | OffFor::Stop => {
+                    let output = match off {
+                        OffFor::Stop => OutputOverride::Stopped,
+                        _ => OutputOverride::Paused,
+                    };
+                    rig.take_output_off(output, !matches!(off, OffFor::Sleep))
+                        .await;
+                    rig.writes.wait_for_backlight(screen.device_id, 0).await;
+                    rig.activate(next).await;
+                    seen = rig.writes.of(screen.device_id).len();
+                    rig.bring_output_back().await;
+                }
+            }
+            rig.writes.wait_for_backlight(screen.device_id, 100).await;
+
+            let lit = lit_centers_since(&rig.writes, screen.device_id, seen);
+            assert!(
+                lit.iter().all(|center| near(*center, after)),
+                "after {off:?} the screen lit up on something other than {after:?}: {lit:?}"
+            );
+        }
+    }
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cpu_screen_lights_up_on_the_face_that_changed_while_output_was_off() {
+    screen_lights_up_on_what_changed_while_output_was_off(RenderAccelerationMode::Cpu, true).await;
+}
+
+#[cfg(feature = "wgpu")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gpu_screen_lights_up_on_the_face_that_changed_while_output_was_off() {
+    screen_lights_up_on_what_changed_while_output_was_off(RenderAccelerationMode::Gpu, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cpu_screen_lights_up_on_the_zone_that_changed_while_output_was_off() {
+    screen_lights_up_on_what_changed_while_output_was_off(RenderAccelerationMode::Cpu, false).await;
+}
+
+#[cfg(feature = "wgpu")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gpu_screen_lights_up_on_the_zone_that_changed_while_output_was_off() {
+    screen_lights_up_on_what_changed_while_output_was_off(RenderAccelerationMode::Gpu, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cpu_paused_output_turns_the_backlight_off() {
+    paused_output_turns_the_backlight_off(RenderAccelerationMode::Cpu).await;
+}
+
+#[cfg(feature = "wgpu")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gpu_paused_output_turns_the_backlight_off() {
+    paused_output_turns_the_backlight_off(RenderAccelerationMode::Gpu).await;
 }
 
 // ── Transitions: what a screen shows while one runs ──────────────────────
@@ -1955,7 +2312,7 @@ async fn stopping_output_mid_transition_ends_on_black(mode: RenderAccelerationMo
         })
         .await;
     rig.power.send_modify(|power| {
-        power.output_override = hypercolor_daemon::output_power::OutputOverride::Stopped;
+        power.output_override = OutputOverride::Stopped;
     });
     rig.writes
         .wait_for(screen.device_id, "black", |panel| {
@@ -2220,10 +2577,20 @@ async fn gpu_screen_changing_its_face_still_fades_its_backdrop() {
 /// A placed screen that connects while output is off goes dark like the
 /// screens that were there when it went off: with output stopped, which
 /// releases the devices, and with output paused, which holds a static
-/// color.
+/// color; whether the render loop is still ticking or halted.
 async fn screen_connected_while_output_is_off_goes_dark(
     mode: RenderAccelerationMode,
-    off: hypercolor_daemon::output_power::OutputOverride,
+    off: OutputOverride,
+) {
+    for halts_loop in [false, true] {
+        late_screen_goes_dark(mode, off, halts_loop).await;
+    }
+}
+
+async fn late_screen_goes_dark(
+    mode: RenderAccelerationMode,
+    off: OutputOverride,
+    halts_loop: bool,
 ) {
     let mut rig = Rig::new(mode);
     let early = rig.add_screen("early").await;
@@ -2245,7 +2612,7 @@ async fn screen_connected_while_output_is_off_goes_dark(
             near(panel.center(), [255, 0, 0])
         })
         .await;
-    rig.power.send_modify(|power| power.output_override = off);
+    rig.take_output_off(off, halts_loop).await;
     rig.writes
         .wait_for(early.device_id, "black", |panel| {
             near(panel.center(), [0, 0, 0])
@@ -2259,6 +2626,7 @@ async fn screen_connected_while_output_is_off_goes_dark(
             near(panel.center(), [0, 0, 0])
         })
         .await;
+    rig.writes.wait_for_backlight(late.device_id, 0).await;
     running.stop().await;
 }
 
@@ -2266,7 +2634,7 @@ async fn screen_connected_while_output_is_off_goes_dark(
 async fn cpu_screen_connected_while_output_is_stopped_goes_dark() {
     screen_connected_while_output_is_off_goes_dark(
         RenderAccelerationMode::Cpu,
-        hypercolor_daemon::output_power::OutputOverride::Stopped,
+        OutputOverride::Stopped,
     )
     .await;
 }
@@ -2275,7 +2643,7 @@ async fn cpu_screen_connected_while_output_is_stopped_goes_dark() {
 async fn cpu_screen_connected_while_output_is_paused_goes_dark() {
     screen_connected_while_output_is_off_goes_dark(
         RenderAccelerationMode::Cpu,
-        hypercolor_daemon::output_power::OutputOverride::Paused,
+        OutputOverride::Paused,
     )
     .await;
 }
@@ -2285,7 +2653,7 @@ async fn cpu_screen_connected_while_output_is_paused_goes_dark() {
 async fn gpu_screen_connected_while_output_is_stopped_goes_dark() {
     screen_connected_while_output_is_off_goes_dark(
         RenderAccelerationMode::Gpu,
-        hypercolor_daemon::output_power::OutputOverride::Stopped,
+        OutputOverride::Stopped,
     )
     .await;
 }
@@ -2295,7 +2663,7 @@ async fn gpu_screen_connected_while_output_is_stopped_goes_dark() {
 async fn gpu_screen_connected_while_output_is_paused_goes_dark() {
     screen_connected_while_output_is_off_goes_dark(
         RenderAccelerationMode::Gpu,
-        hypercolor_daemon::output_power::OutputOverride::Paused,
+        OutputOverride::Paused,
     )
     .await;
 }
@@ -2501,7 +2869,17 @@ async fn gpu_previewed_simulator_with_only_a_face_gets_its_lane() {
 /// showed before.
 async fn transition_begun_while_output_was_off_fades_in_from_dark(
     mode: RenderAccelerationMode,
-    off: hypercolor_daemon::output_power::OutputOverride,
+    off: OutputOverride,
+) {
+    for halts_loop in [false, true] {
+        fade_starts_from_the_dark(mode, off, halts_loop).await;
+    }
+}
+
+async fn fade_starts_from_the_dark(
+    mode: RenderAccelerationMode,
+    off: OutputOverride,
+    halts_loop: bool,
 ) {
     let mut rig = Rig::new(mode);
     let screen = rig.add_screen("slept").await;
@@ -2521,7 +2899,7 @@ async fn transition_begun_while_output_was_off_fades_in_from_dark(
             between_red_and_blue(panel.center())
         })
         .await;
-    rig.power.send_modify(|power| power.output_override = off);
+    rig.take_output_off(off, halts_loop).await;
     rig.writes
         .wait_for(screen.device_id, "black", |panel| {
             near(panel.center(), [0, 0, 0])
@@ -2532,9 +2910,7 @@ async fn transition_begun_while_output_was_off_fades_in_from_dark(
     rig.activate(&green).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let seen = rig.writes.of(screen.device_id).len();
-    rig.power.send_modify(|power| {
-        power.output_override = hypercolor_daemon::output_power::OutputOverride::None;
-    });
+    rig.bring_output_back().await;
     rig.writes
         .wait_for(screen.device_id, "green", |panel| {
             near(panel.center(), [0, 255, 0])
@@ -2557,7 +2933,7 @@ async fn transition_begun_while_output_was_off_fades_in_from_dark(
 async fn cpu_transition_begun_while_output_was_paused_fades_in_from_dark() {
     transition_begun_while_output_was_off_fades_in_from_dark(
         RenderAccelerationMode::Cpu,
-        hypercolor_daemon::output_power::OutputOverride::Paused,
+        OutputOverride::Paused,
     )
     .await;
 }
@@ -2566,7 +2942,7 @@ async fn cpu_transition_begun_while_output_was_paused_fades_in_from_dark() {
 async fn cpu_transition_begun_while_output_was_stopped_fades_in_from_dark() {
     transition_begun_while_output_was_off_fades_in_from_dark(
         RenderAccelerationMode::Cpu,
-        hypercolor_daemon::output_power::OutputOverride::Stopped,
+        OutputOverride::Stopped,
     )
     .await;
 }
@@ -2576,7 +2952,7 @@ async fn cpu_transition_begun_while_output_was_stopped_fades_in_from_dark() {
 async fn gpu_transition_begun_while_output_was_paused_fades_in_from_dark() {
     transition_begun_while_output_was_off_fades_in_from_dark(
         RenderAccelerationMode::Gpu,
-        hypercolor_daemon::output_power::OutputOverride::Paused,
+        OutputOverride::Paused,
     )
     .await;
 }
@@ -2586,7 +2962,7 @@ async fn gpu_transition_begun_while_output_was_paused_fades_in_from_dark() {
 async fn gpu_transition_begun_while_output_was_stopped_fades_in_from_dark() {
     transition_begun_while_output_was_off_fades_in_from_dark(
         RenderAccelerationMode::Gpu,
-        hypercolor_daemon::output_power::OutputOverride::Stopped,
+        OutputOverride::Stopped,
     )
     .await;
 }

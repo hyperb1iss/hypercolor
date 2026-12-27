@@ -7,6 +7,7 @@ fn device_features_default_to_all_disabled() {
     assert!(!features.scroll_mode);
     assert!(!features.scroll_smart_reel);
     assert!(!features.scroll_acceleration);
+    assert!(!features.display_backlight);
     assert_eq!(features.key_matrix, None);
 }
 
@@ -17,6 +18,7 @@ fn device_features_serde_round_trip() {
         scroll_smart_reel: true,
         scroll_acceleration: false,
         max_display_frame_len: None,
+        display_backlight: true,
         key_matrix: Some(KeyMatrix { leading_columns: 1 }),
     };
 
@@ -41,6 +43,7 @@ fn device_capabilities_round_trip_and_require_current_fields() {
             scroll_smart_reel: false,
             scroll_acceleration: true,
             max_display_frame_len: None,
+            display_backlight: false,
             key_matrix: None,
         },
     };

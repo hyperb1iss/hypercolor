@@ -524,6 +524,11 @@ pub enum DisplayZoneFrame {
     /// A zone canvas for the display worker to crop, where the render
     /// thread's compositor does not finalize display frames itself.
     Backdrop(DisplayBackdropFrame),
+    /// The black picture of a screen that has nothing to show: output is
+    /// off, or the zone that places the screen shows nothing. A screen with
+    /// a backlight turns it off. An effect that draws black is a `Canvas`,
+    /// and its screen stays lit.
+    Dark(CanvasFrame),
 }
 
 impl DisplayZoneFrame {
@@ -537,10 +542,22 @@ impl DisplayZoneFrame {
         Self::Canvas(CanvasFrame::from_surface(surface))
     }
 
+    /// What every screen shows while output is off: `frame`, which is
+    /// `color` all over. Black is no picture at all, so the screen goes
+    /// dark; any other color was asked for and needs the screen lit.
+    #[must_use]
+    pub fn while_output_is_off(frame: CanvasFrame, color: [u8; 3]) -> Self {
+        if color == [0, 0, 0] {
+            Self::Dark(frame)
+        } else {
+            Self::Canvas(frame)
+        }
+    }
+
     #[must_use]
     pub const fn width(&self) -> u32 {
         match self {
-            Self::Canvas(frame) => frame.width,
+            Self::Canvas(frame) | Self::Dark(frame) => frame.width,
             Self::Yuv420(frame) => frame.width,
             Self::Backdrop(backdrop) => backdrop.frame.width,
         }
@@ -549,7 +566,7 @@ impl DisplayZoneFrame {
     #[must_use]
     pub const fn height(&self) -> u32 {
         match self {
-            Self::Canvas(frame) => frame.height,
+            Self::Canvas(frame) | Self::Dark(frame) => frame.height,
             Self::Yuv420(frame) => frame.height,
             Self::Backdrop(backdrop) => backdrop.frame.height,
         }
@@ -558,7 +575,7 @@ impl DisplayZoneFrame {
     #[must_use]
     pub fn rgba_bytes(&self) -> &[u8] {
         match self {
-            Self::Canvas(frame) => frame.rgba_bytes(),
+            Self::Canvas(frame) | Self::Dark(frame) => frame.rgba_bytes(),
             Self::Yuv420(_) => &[],
             Self::Backdrop(backdrop) => backdrop.frame.rgba_bytes(),
         }
@@ -568,6 +585,11 @@ impl DisplayZoneFrame {
     pub fn with_frame_metadata(&self, frame_number: u32, timestamp_ms: u32) -> Self {
         match self {
             Self::Canvas(frame) => Self::Canvas(CanvasFrame::from_surface(
+                frame
+                    .surface()
+                    .with_frame_metadata(frame_number, timestamp_ms),
+            )),
+            Self::Dark(frame) => Self::Dark(CanvasFrame::from_surface(
                 frame
                     .surface()
                     .with_frame_metadata(frame_number, timestamp_ms),

@@ -38,7 +38,7 @@ Click **⋯** on the open tab, or right-click any tab. The menu holds:
 
 **Color.** Pick one of the swatches, a custom color, or **No color**. The color marks the zone's dot wherever the zone is listed. It never changes what your lights show.
 
-**Power.** Turns the zone on or off. A zone that is off goes dark, its screens included. It keeps its layers, canvas, and brightness, so turning it on brings it back as it was.
+**Power.** Turns the zone on or off. A zone that is off goes dark, its screens included, and [screens that can](@/hardware/device-quirks.md#screens-which-ones-go-fully-dark) turn their backlight off. It keeps its layers, canvas, and brightness, so turning it on brings it back as it was.
 
 **React to audio.** On by default. Turn it off, and the effects in this zone behave as if the room were silent while the rest of your rig follows the music. It covers the faces on the zone's screens too. The setting belongs to the zone, so it holds in every scene.
 

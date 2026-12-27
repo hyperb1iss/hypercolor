@@ -61,8 +61,8 @@ const REPLY_CAPACITY: usize = 512;
 const FIRMWARE_RANGE: std::ops::Range<usize> = 8..40;
 /// Frame rate byte sent at init; what the reference sends.
 const INIT_FRAME_RATE: u8 = 120;
-/// Hardware backlight at init, on the panel's 0..=100 scale. The daemon's
-/// software brightness is the runtime authority.
+/// Backlight at init, on the panel's 0..=100 scale. The first picture
+/// carries the level the screen is set to.
 const INIT_BRIGHTNESS_PERCENT: u8 = 100;
 /// `SetClock` mode byte the reference sends before stopping the clock.
 const CLOCK_MODE: u8 = 2;
@@ -216,11 +216,16 @@ impl UniversalScreenProtocol {
         }
     }
 
-    fn control(&self, command: UniversalScreenCommand, params: &[u8]) -> ProtocolCommand {
+    fn control(
+        &self,
+        command: UniversalScreenCommand,
+        params: &[u8],
+        timeout: Duration,
+    ) -> ProtocolCommand {
         ProtocolCommand {
             data: self.header(command, params).to_vec(),
             expects_response: true,
-            response: Self::status_read(INIT_TIMEOUT),
+            response: Self::status_read(timeout),
             ..Default::default()
         }
     }
@@ -291,19 +296,25 @@ impl Protocol for UniversalScreenProtocol {
         let mut commands = vec![
             ProtocolCommand {
                 post_delay: STOP_PLAY_SETTLE,
-                ..self.control(UniversalScreenCommand::StopPlay, &[])
+                ..self.control(UniversalScreenCommand::StopPlay, &[], INIT_TIMEOUT)
             },
-            self.control(UniversalScreenCommand::GetVer, &[]),
-            self.control(UniversalScreenCommand::FrameRate, &[INIT_FRAME_RATE]),
+            self.control(UniversalScreenCommand::GetVer, &[], INIT_TIMEOUT),
+            self.control(
+                UniversalScreenCommand::FrameRate,
+                &[INIT_FRAME_RATE],
+                INIT_TIMEOUT,
+            ),
             self.control(
                 UniversalScreenCommand::Brightness,
                 &[INIT_BRIGHTNESS_PERCENT],
+                INIT_TIMEOUT,
             ),
             self.control(
                 UniversalScreenCommand::SetClock,
                 &clock_params(&Local::now()),
+                INIT_TIMEOUT,
             ),
-            self.control(UniversalScreenCommand::StopClock, &[0]),
+            self.control(UniversalScreenCommand::StopClock, &[0], INIT_TIMEOUT),
         ];
         commands.extend(
             CLEAR_PNG
@@ -318,8 +329,9 @@ impl Protocol for UniversalScreenProtocol {
         commands
     }
 
-    /// The panel keeps its last frame; nothing hands it back to a vendor
-    /// mode short of a reboot, which would drop it into desktop mode.
+    /// The panel keeps its last frame and backlight level; nothing hands it
+    /// back to a vendor mode short of a reboot, which would drop it into
+    /// desktop mode.
     fn shutdown_sequence(&self) -> Vec<ProtocolCommand> {
         Vec::new()
     }
@@ -336,6 +348,14 @@ impl Protocol for UniversalScreenProtocol {
         // The panel has no LEDs; its ring is a separate USB device.
         commands.clear();
         FrameBatch::from_commands(commands)
+    }
+
+    fn encode_display_backlight(&self, percent: u8) -> Option<Vec<ProtocolCommand>> {
+        Some(vec![self.control(
+            UniversalScreenCommand::Brightness,
+            &[percent.min(100)],
+            STEADY_TIMEOUT,
+        )])
     }
 
     fn encode_display_payload_into(
@@ -436,6 +456,7 @@ impl Protocol for UniversalScreenProtocol {
             max_fps: MAX_FPS,
             features: DeviceFeatures {
                 max_display_frame_len: Some(UNIVERSAL_SCREEN_MAX_JPEG_LEN),
+                display_backlight: true,
                 ..DeviceFeatures::default()
             },
             ..DeviceCapabilities::default()

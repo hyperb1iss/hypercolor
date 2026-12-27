@@ -62,7 +62,7 @@ const TL_LCD_PRODUCT_INFO_REPORTS: u8 = 2;
 const TL_LCD_CONTROL_PAYLOAD_LEN: usize = 11;
 const TL_LCD_SERIAL_LEN: usize = 32;
 /// Hardware backlight level sent at init, on the panel's 0..=100 scale.
-const TL_LCD_BRIGHTNESS: u8 = 100;
+const TL_LCD_BRIGHTNESS_MAX: u8 = 100;
 /// Rotation byte for the unrotated panel (§5.5: 0/1/2/3 = 0/90/180/270°).
 const TL_LCD_ROTATION_NONE: u8 = 0;
 
@@ -273,13 +273,13 @@ impl TlLcdProtocol {
     }
 
     /// Build the `LcdControl` command that puts the panel in its streaming
-    /// state: full hardware brightness (the daemon's software brightness is
-    /// the runtime authority), the panel's 30 fps ceiling, and no rotation
-    /// (orientation is a layout-zone property applied before encoding).
-    fn control_command(mode: TlLcdMode) -> ProtocolCommand {
+    /// state: the backlight level in percent, the panel's 30 fps ceiling,
+    /// and no rotation (orientation is a layout-zone property applied before
+    /// encoding).
+    fn control_command(mode: TlLcdMode, brightness: u8) -> ProtocolCommand {
         let mut payload = [0_u8; TL_LCD_CONTROL_PAYLOAD_LEN];
         payload[0] = mode as u8;
-        payload[4] = TL_LCD_BRIGHTNESS;
+        payload[4] = brightness.min(TL_LCD_BRIGHTNESS_MAX);
         payload[5] = TL_LCD_MAX_FPS;
         payload[6] = TL_LCD_ROTATION_NONE;
 
@@ -343,7 +343,8 @@ impl Protocol for TlLcdProtocol {
             Self::command(TlLcdCommand::GetProductInfo, &[], true)
                 .with_response_count(TL_LCD_PRODUCT_INFO_REPORTS)
                 .with_response_timeout(TL_LCD_INIT_TIMEOUT),
-            Self::control_command(TlLcdMode::LcdSetting).with_response_timeout(TL_LCD_INIT_TIMEOUT),
+            Self::control_command(TlLcdMode::LcdSetting, TL_LCD_BRIGHTNESS_MAX)
+                .with_response_timeout(TL_LCD_INIT_TIMEOUT),
         ]
     }
 
@@ -354,6 +355,10 @@ impl Protocol for TlLcdProtocol {
     fn encode_frame(&self, _colors: &[[u8; 3]]) -> Vec<ProtocolCommand> {
         // The panel is a display; it carries no addressable LEDs.
         Vec::new()
+    }
+
+    fn encode_display_backlight(&self, percent: u8) -> Option<Vec<ProtocolCommand>> {
+        Some(vec![Self::control_command(TlLcdMode::LcdSetting, percent)])
     }
 
     fn encode_display_payload_into(
@@ -435,7 +440,10 @@ impl Protocol for TlLcdProtocol {
             display_resolution: Some((TL_LCD_RESOLUTION, TL_LCD_RESOLUTION)),
             max_fps: u32::from(TL_LCD_MAX_FPS),
             color_space: hypercolor_types::device::DeviceColorSpace::default(),
-            features: DeviceFeatures::default(),
+            features: DeviceFeatures {
+                display_backlight: true,
+                ..DeviceFeatures::default()
+            },
         }
     }
 

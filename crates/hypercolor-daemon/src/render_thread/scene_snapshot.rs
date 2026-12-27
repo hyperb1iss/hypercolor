@@ -19,7 +19,9 @@ use crate::output_power::{OutputOverride, OutputPowerState};
 use super::RenderThreadState;
 use super::scene_dependency::SceneDependencyKey;
 use super::scene_state::{RenderSceneState, TransitionFrame};
-use crate::display_output::{DISPLAY_FACE_DEFAULT_FPS, capped_zone_direct_display_target_fps};
+use crate::display_output::{
+    DISPLAY_FACE_DEFAULT_FPS, capped_zone_direct_display_target_fps, pixel_brightness,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct SceneTransitionSnapshot {
@@ -488,7 +490,10 @@ pub(super) async fn snapshot_display_zone_target_metadata(
                     tracked.info.capabilities.max_fps,
                     display_zone_output_route_for_device(
                         &tracked.info,
-                        tracked.user_settings.brightness,
+                        pixel_brightness(
+                            tracked.user_settings.brightness,
+                            tracked.info.capabilities.features.display_backlight,
+                        ),
                     ),
                 ),
             )
@@ -1182,6 +1187,44 @@ mod tests {
         assert!(route.circular);
         assert_eq!(route.frame_format, DisplayFrameFormat::Rgb);
         assert!((route.brightness - 1.0).abs() < f32::EPSILON);
+    }
+
+    /// A backlight dims its screen by itself, so a face drawn before
+    /// display output has routed the screen must not be dimmed as well.
+    #[tokio::test]
+    async fn a_face_is_dimmed_in_pixels_only_without_a_backlight() {
+        for (has_backlight, dimmed) in [(true, 1.0), (false, 0.25)] {
+            let state = minimal_render_thread_state(EffectRegistry::default());
+            let device_id = DeviceId::new();
+            let mut info = sample_display_device_info(device_id);
+            info.capabilities.features.display_backlight = has_backlight;
+            state.device_registry.add(info).await;
+            state
+                .device_registry
+                .set_state(&device_id, DeviceState::Connected)
+                .await;
+            let _ = state
+                .device_registry
+                .update_user_settings(&device_id, None, None, Some(0.25), None)
+                .await;
+            let mut zone = sample_zone(EffectId::from(Uuid::now_v7()));
+            zone.role = ZoneRole::Display;
+            zone.display_target = Some(DisplayFaceTarget::new(device_id));
+
+            let (_, output_routes) = snapshot_display_zone_target_metadata(
+                &state.device_registry,
+                &mut SceneSnapshotCache::new(),
+                11,
+                std::slice::from_ref(&zone),
+                30,
+            )
+            .await;
+            let brightness = output_routes[&zone.id].brightness;
+            assert!(
+                (brightness - dimmed).abs() < f32::EPSILON,
+                "backlight {has_backlight}: the face is drawn at {brightness}"
+            );
+        }
     }
 
     #[test]

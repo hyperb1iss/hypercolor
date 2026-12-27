@@ -292,9 +292,10 @@ impl ZoneRuntime {
             .map(|retained| (&retained.screen, &retained.frame))
     }
 
-    /// Output went off, and every placed screen shows `color`. No fade and
-    /// no backdrop from before is what a screen shows any more, so none of
-    /// them is kept for the frames after output is back to start from.
+    /// Output went off, and every placed screen shows `color`. No fade, no
+    /// backdrop and no face from before is what a screen shows any more, so
+    /// none of them is kept for the frames after output is back to start
+    /// from.
     pub(crate) fn retire_screens_for_off_output(
         &mut self,
         screens: Vec<PlacedScreen>,
@@ -302,6 +303,8 @@ impl ZoneRuntime {
     ) {
         self.screen_fades.retire_for_off_output(screens, color);
         self.retained_backdrop_frames.clear();
+        self.retained_direct_zone_frames.clear();
+        self.retained_materialized_zone_frames.clear();
     }
 
     /// Forget the backdrop frames of screens that no longer show one.

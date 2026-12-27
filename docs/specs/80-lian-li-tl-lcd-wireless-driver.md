@@ -192,11 +192,12 @@ All three ids share the `lianli` prefix so they stay inside the existing
 
 ```
 daemon display_output worker
-  canvas RGBA → brightness LUT → TurboJPEG (400x400, Sub2x2)
+  canvas RGBA at full range → TurboJPEG (400x400, Sub2x2)
   → [size-budget check, bounded quality step-down — §10]
-  → Arc<OwnedDisplayFramePayload{ format: Jpeg, 400, 400 }>
+  → Arc<OwnedDisplayFramePayload{ format: Jpeg, 400, 400, backlight }>
   → DisplayOutputLane.write() → UsbDisplaySink → usb actor
   → Protocol::encode_display_payload_into()        ← this spec's seam
+  → Protocol::encode_display_backlight()           ← when the level changes
   → ProtocolCommands → transport
 ```
 
@@ -348,10 +349,12 @@ fn encode_display_setting(&self, _setting: DisplaySetting)
     -> Option<Vec<ProtocolCommand>> { None }
 ```
 
-v1 uses this only from init sequences (each LCD protocol sets its own
-defaults). Software brightness via the daemon's byte-space LUT remains
-authoritative. Surfacing hardware brightness/rotation through the displays
-API is future work; the hook exists so it lands without another trait change.
+v1 used this only from init sequences (each LCD protocol sets its own
+defaults), with software brightness authoritative. Brightness has since become
+a runtime control: `Protocol::encode_display_backlight(percent)` replaces the
+`Brightness` setting above, the daemon sends it with display frames, and a
+screen that reports `features.display_backlight` no longer has its pixels
+dimmed. Rotation is still init only.
 
 ### 4.5 Protocol plumbing: responses, timeouts, read sizing
 
@@ -512,8 +515,9 @@ ReadSerial (`0x3E`) reply payload:
 - **Init sequence** (order per the reference; all reads at the 3000 ms init
   timeout): ReadSerial → GetHandshake → GetProductInfo (2 responses) →
   LcdControl(mode=**LcdSetting**, brightness, fps=30, rotation=0). Hardware
-  brightness is set to 100 at init; the daemon's software brightness LUT is
-  the sole runtime brightness authority.
+  brightness is set to 100 at init. At runtime the daemon sends pictures at
+  full range and drives the backlight through `encode_display_backlight`
+  (§4.4), which sends the same LcdSetting packet with the new level.
 - **Live streaming:** `encode_display_payload_into(Jpeg)` → chunk engine
   (§4.2) with the §5.2 layout, all chunks `WriteSyncJpg`, no acks, no
   explicit mode switch — the panel displays synced frames as they stream.
@@ -1274,10 +1278,11 @@ every L-Connect install and multiple public repos.
   read. Max JPEG payload: **101,888 bytes**; larger frames are a
   `PayloadTooLarge` error, prevented upstream by the daemon's encoded-size
   budget (§10). 400x400 at quality ~85 lands ~30–60 KB, comfortably inside.
-- **Settings:** Brightness/Rotate map to the §4.4 `DisplaySetting` hook, with
-  the firmware brightness LUT owned by this protocol. Init sets brightness
-  100 (hardware) and rotation 0; the daemon's software LUT stays the runtime
-  brightness authority.
+- **Settings:** the firmware brightness LUT is owned by this protocol. Init
+  sets brightness 100 (hardware) and rotation 0. At runtime the daemon drives
+  the backlight through `encode_display_backlight` (§4.4), and level 0 turns it
+  off. The panel has no picture of its own to return to, so shutdown leaves the
+  level where it is.
 - **Capabilities:** as §5.6 but the panel refreshes at 60 Hz; frame delivery
   stays daemon-capped (`max_fps: 30`, revisit upward after hardware
   measurement — never downward).

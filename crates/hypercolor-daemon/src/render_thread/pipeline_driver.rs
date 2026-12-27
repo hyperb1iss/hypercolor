@@ -7,7 +7,10 @@ use crate::deadline::{FrameDeadline, wait_until_deadline};
 use crate::output_power::OutputPowerState;
 use hypercolor_core::engine::RenderLoopState;
 
-use super::frame_executor::{execute_frame, service_scene_transactions};
+use super::frame_executor::{
+    execute_frame, hold_screens_off_while_paused, retire_screens_after_unseen_pause,
+    service_scene_transactions,
+};
 use super::frame_policy::{NextWake, SkipDecision};
 use super::output_gate::{RenderWakeReason, wait_for_output_demand};
 use super::pipeline_runtime::PipelineRuntime;
@@ -48,6 +51,7 @@ pub(crate) async fn run_pipeline(
         #[cfg(feature = "persistence-test-hooks")]
         raise_injected_fault(&supervision, &mut runtime);
 
+        let mut resumed = false;
         let (tick, timing) = {
             let mut render_loop = state.render_loop.write().await;
             let tick = RenderTickSnapshot {
@@ -65,12 +69,18 @@ pub(crate) async fn run_pipeline(
                 deadline = FrameDeadline::new(Instant::now());
                 runtime.frame_loop.clock.rebase(deadline.at);
                 runtime.frame_loop.publication_cadence.resume_previews();
+                resumed = true;
             }
             (
                 tick,
                 RenderLoopSnapshot::capture(&render_loop, deadline, Instant::now()),
             )
         };
+        if resumed {
+            // Reusing the last canvas would show the one from before the pause.
+            skip_decision = SkipDecision::None;
+            retire_screens_after_unseen_pause(&state, &runtime.frame_loop, &mut runtime.render);
+        }
 
         if !tick.should_render {
             if let Some(execution) =
@@ -285,6 +295,7 @@ async fn handle_inactive_render_loop(
     }
     runtime.frame_loop.clear_input_demands();
     clear_inactive_render_zones(state, runtime);
+    hold_screens_off_while_paused(state, &mut runtime.frame_loop, &mut runtime.render);
     runtime.frame_policy.inactive_loop_execution(loop_state)
 }
 

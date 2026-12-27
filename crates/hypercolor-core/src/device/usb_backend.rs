@@ -1,6 +1,7 @@
 //! USB backend that bridges HAL protocols to the core `DeviceBackend` trait.
 
 mod actor;
+mod backlight;
 mod input;
 
 use std::cmp::min;

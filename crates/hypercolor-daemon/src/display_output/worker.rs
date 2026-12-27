@@ -119,6 +119,7 @@ enum CapturedDisplayFrameSource {
 struct DisplayFrameInputState {
     source: CapturedDisplayFrameSource,
     brightness_factor: u16,
+    backlight: Option<u8>,
     geometry: DisplayGeometry,
     /// The viewport the worker applies, and whether the backdrop under it
     /// arrived already cropped.
@@ -188,7 +189,8 @@ impl CapturedDisplayFrameSource {
 impl DisplayFrameInputState {
     fn matches(&self, frames: &DisplayWorkerFrameSet, target: &DisplayTarget) -> bool {
         self.source.matches(&frames.source)
-            && self.brightness_factor == display_brightness_factor(target.brightness)
+            && self.brightness_factor == display_brightness_factor(target.pixel_brightness())
+            && self.backlight == target.backlight_level(frames)
             && self.geometry == target.geometry
             && self.viewport == source_viewport_signature(&frames.source)
     }
@@ -196,7 +198,8 @@ impl DisplayFrameInputState {
     fn capture(frames: &DisplayWorkerFrameSet, target: &DisplayTarget) -> Self {
         Self {
             source: CapturedDisplayFrameSource::capture(&frames.source),
-            brightness_factor: display_brightness_factor(target.brightness),
+            brightness_factor: display_brightness_factor(target.pixel_brightness()),
+            backlight: target.backlight_level(frames),
             geometry: target.geometry,
             viewport: source_viewport_signature(&frames.source),
         }
@@ -223,7 +226,9 @@ fn source_viewport_signature(
                 display_viewport_signature(&backdrop.viewport),
                 backdrop.cropped,
             )),
-            DisplayZoneFrame::Canvas(_) | DisplayZoneFrame::Yuv420(_) => None,
+            DisplayZoneFrame::Canvas(_)
+            | DisplayZoneFrame::Yuv420(_)
+            | DisplayZoneFrame::Dark(_) => None,
         },
     }
 }
@@ -292,7 +297,9 @@ pub(super) fn display_source_identity(source: &CanvasFrame) -> DisplaySourceIden
 
 pub(super) fn display_zone_source_identity(source: &DisplayZoneFrame) -> DisplaySourceIdentity {
     match source {
-        DisplayZoneFrame::Canvas(source) => display_source_identity(source),
+        DisplayZoneFrame::Canvas(source) | DisplayZoneFrame::Dark(source) => {
+            display_source_identity(source)
+        }
         DisplayZoneFrame::Backdrop(source) => display_source_identity(&source.frame),
         DisplayZoneFrame::Yuv420(source) => DisplaySourceIdentity::Yuv420 {
             storage: source.storage_identity(),
@@ -321,7 +328,9 @@ fn display_zone_source_content_matches(
     source: &DisplayZoneFrame,
 ) -> bool {
     match source {
-        DisplayZoneFrame::Canvas(source) => display_source_content_matches(captured, source),
+        DisplayZoneFrame::Canvas(source) | DisplayZoneFrame::Dark(source) => {
+            display_source_content_matches(captured, source)
+        }
         DisplayZoneFrame::Backdrop(source) => {
             display_source_content_matches(captured, &source.frame)
         }
@@ -346,7 +355,9 @@ fn display_source_content_hash(source: &CanvasFrame) -> u64 {
 
 fn display_zone_source_content_hash(source: &DisplayZoneFrame) -> u64 {
     match source {
-        DisplayZoneFrame::Canvas(source) => display_source_content_hash(source),
+        DisplayZoneFrame::Canvas(source) | DisplayZoneFrame::Dark(source) => {
+            display_source_content_hash(source)
+        }
         DisplayZoneFrame::Backdrop(source) => display_source_content_hash(&source.frame),
         DisplayZoneFrame::Yuv420(source) => source.storage_identity().id,
     }
@@ -363,12 +374,13 @@ impl DisplayWorkerHandle {
         power_state: watch::Receiver<OutputPowerState>,
         static_hold_refresh_interval: Duration,
         display_frames: Arc<RwLock<DisplayFrameRuntime>>,
+        predecessor: Option<JoinHandle<()>>,
     ) -> Self {
         let (tx, rx) = watch::channel(None::<DisplayWorkerFrameSet>);
         let worker_backend_id = target.backend_id.clone();
         let worker_device_id = target.device_id;
         let config_signature = target.worker_config_signature();
-        let join_handle = tokio::spawn(run_display_worker(
+        let worker = run_display_worker(
             output_lane.clone(),
             worker_backend_id,
             worker_device_id,
@@ -377,7 +389,16 @@ impl DisplayWorkerHandle {
             power_state,
             static_hold_refresh_interval,
             display_frames,
-        ));
+        );
+        let join_handle = tokio::spawn(async move {
+            // The worker this one replaces may still be encoding a frame.
+            // Written after this one's first, it would leave the panel on
+            // the old settings, or lit when it was just turned off.
+            if let Some(predecessor) = predecessor {
+                let _ = predecessor.await;
+            }
+            worker.await;
+        });
 
         Self {
             tx,
@@ -456,9 +477,12 @@ async fn run_display_worker(
     let mut delivered_frame_number = 0_u64;
     let mut last_delivered_payload = None::<Arc<OwnedDisplayFramePayload>>;
     let mut last_delivered_preview_jpeg = None::<Arc<Vec<u8>>>;
-    // Whether a screen at zero brightness has been sent its black frame.
+    // Whether a screen that shows nothing has been sent its black frame.
     // Until it has, nothing is skipped: the panel may still be lit.
     let mut dark_delivered = false;
+    // Whether the panel refused a black frame. No later frame need come
+    // from a screen that shows nothing, so it goes out at the next refresh.
+    let mut dark_owed = false;
 
     loop {
         if pending.is_none() {
@@ -477,7 +501,9 @@ async fn run_display_worker(
                         let _ = power_state.borrow_and_update();
                     }
                         () = tokio::time::sleep_until(tokio::time::Instant::from_std(wake_deadline)) => {
-                        if should_refresh_static_hold(&power_state) && last_delivered_payload.is_some() {
+                        if (dark_owed || should_refresh_static_hold(&power_state))
+                            && last_delivered_payload.is_some()
+                        {
                             pending = Some(DisplayWake::StaticHold);
                         }
                     }
@@ -502,7 +528,7 @@ async fn run_display_worker(
             // They must not keep pushing a static refresh into the future.
             if !matches!(pending, Some(DisplayWake::Fresh)) {
                 next_hold_refresh_at = static_hold_refresh_deadline(
-                    &power_state,
+                    dark_owed || should_refresh_static_hold(&power_state),
                     last_delivered_payload.is_some(),
                     static_hold_refresh_interval,
                 );
@@ -531,38 +557,42 @@ async fn run_display_worker(
                     .await;
                 }
                 record_display_write_attempt(&display_frames).await;
-                let write_result = output_lane.write(Arc::clone(payload)).await;
-                if let Err(error) = write_result {
-                    record_display_write_failure(&display_frames).await;
-                    maybe_warn_display_error(&mut last_warned_at, &target, &error);
-                    continue;
+                match output_lane.write(Arc::clone(payload)).await {
+                    Ok(()) => {
+                        record_display_write_success(&display_frames).await;
+                        delivered_frame_number = delivered_frame_number.saturating_add(1);
+                        dark_delivered |= dark_owed;
+                        dark_owed = false;
+                    }
+                    Err(error) => {
+                        record_display_write_failure(&display_frames).await;
+                        maybe_warn_display_error(&mut last_warned_at, &target, &error);
+                    }
                 }
-                record_display_write_success(&display_frames).await;
-                delivered_frame_number = delivered_frame_number.saturating_add(1);
             }
             next_hold_refresh_at = static_hold_refresh_deadline(
-                &power_state,
+                dark_owed || should_refresh_static_hold(&power_state),
                 last_delivered_payload.is_some(),
                 static_hold_refresh_interval,
             );
             continue;
         };
 
-        let zero_brightness_output = display_brightness_factor(target.brightness) == 0;
+        let shows_nothing = target.shows_nothing(&frames);
         let input_matches = last_delivered_input
             .as_ref()
             .is_some_and(|previous| previous.matches(&frames, &target));
-        if zero_brightness_output && dark_delivered {
+        if shows_nothing && dark_delivered {
             trace!(
                 device = %target.name,
                 backend_id = %backend_key,
                 device_id = %device_id,
                 target_fps,
-                "skipping zero-brightness display frame"
+                "skipping dark display frame"
             );
             continue;
         }
-        if input_matches && (!zero_brightness_output || dark_delivered) {
+        if input_matches && !shows_nothing {
             trace!(
                 device = %target.name,
                 backend_id = %backend_key,
@@ -574,7 +604,7 @@ async fn run_display_worker(
         }
         let encode_source = frames.source.clone();
         let geometry = target.geometry;
-        let brightness = target.brightness;
+        let brightness = target.pixel_brightness();
         let frame_format = target.frame_format;
         let include_preview_jpeg = target.frame_format == DisplayFrameFormat::Jpeg
             || display_frames.read().await.has_subscriber(device_id);
@@ -583,9 +613,9 @@ async fn run_display_worker(
             let mut encode_state = encode_state;
             // A frame finalized for the panel carries the brightness it was
             // finalized at, and a lane can still hold one from before the
-            // panel was turned down. At zero brightness the answer is black
+            // panel was turned down. A screen that shows nothing gets black
             // whatever arrived.
-            let encoded = if zero_brightness_output {
+            let encoded = if shows_nothing {
                 super::encode::encode_black_frame(
                     &geometry,
                     frame_format,
@@ -654,6 +684,7 @@ async fn run_display_worker(
             width: target.geometry.width,
             height: target.geometry.height,
             data: Arc::clone(&payload_data),
+            backlight: target.backlight_level(&frames),
         });
         let preview_jpeg = match payload.format {
             DisplayFrameFormat::Jpeg => Some(Arc::clone(&payload_data)),
@@ -679,19 +710,24 @@ async fn run_display_worker(
         let previous_preview_jpeg =
             std::mem::replace(&mut last_delivered_preview_jpeg, preview_jpeg);
         recycle_display_payload_buffers(previous_payload, previous_preview_jpeg, &mut encode_state);
-        if let Err(error) = write_result {
-            record_display_write_failure(&display_frames).await;
-            maybe_warn_display_error(&mut last_warned_at, &target, &error);
-            continue;
-        }
-        record_display_write_success(&display_frames).await;
-        dark_delivered = zero_brightness_output;
-        last_delivered_input = Some(DisplayFrameInputState::capture(&frames, &target));
+        dark_owed = shows_nothing && write_result.is_err();
         next_hold_refresh_at = static_hold_refresh_deadline(
-            &power_state,
+            dark_owed || should_refresh_static_hold(&power_state),
             last_delivered_payload.is_some(),
             static_hold_refresh_interval,
         );
+        if let Err(error) = write_result {
+            record_display_write_failure(&display_frames).await;
+            maybe_warn_display_error(&mut last_warned_at, &target, &error);
+            // Part of the frame may have reached the panel, so nothing is
+            // known to be on it.
+            dark_delivered = false;
+            last_delivered_input = None;
+            continue;
+        }
+        record_display_write_success(&display_frames).await;
+        dark_delivered = shows_nothing;
+        last_delivered_input = Some(DisplayFrameInputState::capture(&frames, &target));
         delivered_frame_number = delivered_frame_number.saturating_add(1);
 
         trace!(
@@ -743,13 +779,15 @@ fn encode_source_frame(
             }
         }
         DisplayWorkerFrameSource::Direct(frame) => match frame.as_ref() {
-            DisplayZoneFrame::Canvas(frame) => encode_finalized_canvas_frame(
-                frame,
-                geometry,
-                frame_format,
-                include_preview_jpeg,
-                encode_state,
-            ),
+            DisplayZoneFrame::Canvas(frame) | DisplayZoneFrame::Dark(frame) => {
+                encode_finalized_canvas_frame(
+                    frame,
+                    geometry,
+                    frame_format,
+                    include_preview_jpeg,
+                    encode_state,
+                )
+            }
             DisplayZoneFrame::Yuv420(frame) => encode_finalized_yuv420_frame(
                 frame,
                 frame_format,
@@ -875,11 +913,11 @@ fn should_refresh_static_hold(power_state: &watch::Receiver<OutputPowerState>) -
 }
 
 fn static_hold_refresh_deadline(
-    power_state: &watch::Receiver<OutputPowerState>,
+    refreshes: bool,
     has_cached_payload: bool,
     refresh_interval: Duration,
 ) -> Option<Instant> {
-    if !should_refresh_static_hold(power_state) || !has_cached_payload {
+    if !refreshes || !has_cached_payload {
         return None;
     }
 

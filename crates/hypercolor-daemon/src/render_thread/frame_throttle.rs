@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use tracing::{debug, trace, warn};
 
-use hypercolor_core::bus::CanvasFrame;
+use hypercolor_core::bus::{CanvasFrame, DisplayZoneFrame};
 use hypercolor_types::audio::AudioData;
 use hypercolor_types::canvas::{Canvas, PublishedSurface};
 use hypercolor_types::event::FrameTiming;
@@ -115,7 +115,7 @@ pub(crate) async fn sleep_throttle(
         let dark_lanes = static_backdrop_lanes(
             &state.event_bus,
             &scene_snapshot.scene_runtime.resolved_zones,
-            &surface,
+            &DisplayZoneFrame::Dark(CanvasFrame::from_surface(surface.clone())),
         );
         let publish_stats = publish_frame_updates(
             state,

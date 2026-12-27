@@ -429,7 +429,7 @@ async fn parallel_transfer_lanes_do_not_wait_for_pending_led_frame_before_displa
             .with_parallel_transfer_lanes()
             .with_primary_send_delay(Duration::from_millis(200)),
     );
-    let actor_protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol);
+    let actor_protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol::default());
     let actor_transport: Arc<dyn Transport> = transport.clone();
 
     let actor = tokio::spawn(UsbBackend::test_run_parallel_device_actor(
@@ -485,7 +485,7 @@ async fn display_write_failure_does_not_stop_single_lane_led_actor() {
 
     let transport =
         Arc::new(RecordingTransport::default().with_failed_transfer_type(TransferType::Bulk));
-    let actor_protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol);
+    let actor_protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol::default());
     let actor_transport: Arc<dyn Transport> = transport.clone();
 
     let actor = tokio::spawn(UsbBackend::test_run_device_actor(
@@ -535,7 +535,7 @@ async fn parallel_display_write_failure_does_not_stop_control_lane() {
             .with_parallel_transfer_lanes()
             .with_failed_transfer_type(TransferType::Bulk),
     );
-    let actor_protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol);
+    let actor_protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol::default());
     let actor_transport: Arc<dyn Transport> = transport.clone();
 
     let actor = tokio::spawn(UsbBackend::test_run_parallel_device_actor(
@@ -568,6 +568,279 @@ async fn parallel_display_write_failure_does_not_stop_control_lane() {
         .await
         .expect("actor task should join")
         .expect("actor should exit cleanly");
+}
+
+/// A running device actor with a display lane.
+struct RunningDisplay {
+    _frame_tx: watch::Sender<Option<PendingFrame>>,
+    display_tx: watch::Sender<Option<Arc<UsbDisplayPayload>>>,
+    command_tx: mpsc::UnboundedSender<UsbDeviceCommand>,
+    actor: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+impl RunningDisplay {
+    fn start(
+        parallel: bool,
+        transport: &Arc<RecordingTransport>,
+        protocol: ParallelFairnessProtocol,
+    ) -> Self {
+        let (frame_tx, frame_rx) = watch::channel(None::<PendingFrame>);
+        let (display_tx, display_rx) = watch::channel(None::<Arc<UsbDisplayPayload>>);
+        let (command_tx, command_rx) = mpsc::unbounded_channel();
+        let protocol: Arc<dyn Protocol> = Arc::new(protocol);
+        let lane: Arc<dyn Transport> = transport.clone();
+        let device_id = DeviceId::new();
+        let name = "backlight-test-device";
+        let actor = if parallel {
+            tokio::spawn(UsbBackend::test_run_parallel_device_actor(
+                device_id, name, protocol, lane, frame_rx, display_rx, command_rx,
+            ))
+        } else {
+            tokio::spawn(UsbBackend::test_run_device_actor(
+                device_id, name, protocol, lane, frame_rx, display_rx, command_rx,
+            ))
+        };
+        Self {
+            _frame_tx: frame_tx,
+            display_tx,
+            command_tx,
+            actor,
+        }
+    }
+
+    fn show(&self, picture: u8, backlight: Option<u8>) {
+        self.display_tx
+            .send_replace(Some(Arc::new(UsbDisplayPayload::untracked(Arc::new(
+                OwnedDisplayFramePayload {
+                    backlight,
+                    ..OwnedDisplayFramePayload::jpeg(0, 0, Arc::new(vec![picture]))
+                },
+            )))));
+    }
+
+    async fn shut_down(self) {
+        let (response_tx, response_rx) = oneshot::channel();
+        self.command_tx
+            .send(UsbDeviceCommand::Shutdown {
+                led_count: 0,
+                response_tx,
+            })
+            .expect("the actor is still running");
+        response_rx
+            .await
+            .expect("shutdown response should be delivered")
+            .expect("shutdown should succeed");
+        self.actor
+            .await
+            .expect("actor task should join")
+            .expect("actor should exit cleanly");
+    }
+}
+
+/// Run a display lane, feed it one picture at a time, and return what each
+/// picture put on the wire.
+async fn write_pictures(
+    parallel: bool,
+    transport: Arc<RecordingTransport>,
+    pictures: &[(u8, Option<u8>, usize)],
+) -> Vec<Vec<u8>> {
+    let display = RunningDisplay::start(parallel, &transport, ParallelFairnessProtocol::default());
+    let mut written = 0;
+    let mut by_picture = Vec::new();
+    for &(picture, backlight, expected_writes) in pictures {
+        display.show(picture, backlight);
+        let writes = wait_for_writes(&transport, written + expected_writes).await;
+        by_picture.push(writes[written..].concat());
+        written = writes.len();
+    }
+    display.shut_down().await;
+    by_picture
+}
+
+#[tokio::test]
+async fn a_backlight_level_follows_the_picture_it_came_with() {
+    for parallel in [false, true] {
+        let transport =
+            Arc::new(RecordingTransport::default().with_parallel_transfer_lanes_if(parallel));
+        let written = write_pictures(
+            parallel,
+            transport,
+            &[
+                (0xD1, Some(100), 2),
+                (0xD2, Some(100), 1),
+                (0xD3, Some(0), 2),
+                // A held dark picture sent again puts the panel out again.
+                (0xD3, Some(0), 2),
+                (0xD4, Some(40), 2),
+                (0xD5, None, 1),
+                (0xD6, Some(40), 1),
+            ],
+        )
+        .await;
+
+        assert_eq!(
+            written,
+            vec![
+                vec![0xD1, 100],
+                vec![0xD2],
+                vec![0xD3, 0],
+                vec![0xD3, 0],
+                vec![0xD4, 40],
+                vec![0xD5],
+                vec![0xD6],
+            ],
+            "parallel lanes: {parallel}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_backlight_level_does_not_stop_the_pictures() {
+    for parallel in [false, true] {
+        let transport = Arc::new(
+            RecordingTransport::default()
+                .with_parallel_transfer_lanes_if(parallel)
+                .with_failed_transfer_type(TransferType::HidReport),
+        );
+        let written = write_pictures(
+            parallel,
+            transport,
+            &[(0xD1, Some(0), 1), (0xD2, Some(0), 1), (0xD3, Some(100), 1)],
+        )
+        .await;
+        assert_eq!(written, vec![vec![0xD1], vec![0xD2], vec![0xD3]]);
+    }
+}
+
+/// A still picture is sent once, so nothing but the lane itself can bring
+/// the level it came with to a device that refused it.
+#[tokio::test(start_paused = true)]
+async fn a_refused_backlight_level_is_retried_until_the_device_takes_it() {
+    for parallel in [false, true] {
+        let transport = Arc::new(
+            RecordingTransport::default()
+                .with_parallel_transfer_lanes_if(parallel)
+                .with_failed_transfer_type(TransferType::HidReport)
+                .with_failed_transfer_limit(2),
+        );
+        let written = write_pictures(parallel, transport, &[(0xD1, Some(0), 2)]).await;
+        assert_eq!(written, vec![vec![0xD1, 0]], "parallel lanes: {parallel}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_newer_picture_replaces_the_backlight_level_still_being_retried() {
+    for parallel in [false, true] {
+        let transport = Arc::new(
+            RecordingTransport::default()
+                .with_parallel_transfer_lanes_if(parallel)
+                .with_failed_transfer_type(TransferType::HidReport)
+                .with_failed_transfer_limit(1),
+        );
+        let written = write_pictures(
+            parallel,
+            transport,
+            &[(0xD1, Some(0), 1), (0xD2, Some(100), 2), (0xD3, None, 1)],
+        )
+        .await;
+        assert_eq!(
+            written,
+            vec![vec![0xD1], vec![0xD2, 100], vec![0xD3]],
+            "parallel lanes: {parallel}"
+        );
+    }
+}
+
+/// The screen refused to light, and then the black picture that followed
+/// never arrived. The light it still owes must not come on over it.
+#[tokio::test(start_paused = true)]
+async fn a_failed_black_picture_still_turns_the_backlight_off() {
+    for parallel in [false, true] {
+        let transport = Arc::new(
+            RecordingTransport::default()
+                .with_parallel_transfer_lanes_if(parallel)
+                .with_failed_transfer_type(TransferType::HidReport)
+                .with_failed_transfer_limit(1)
+                .with_failed_bulk_send_attempt(2),
+        );
+        let written = write_pictures(
+            parallel,
+            transport,
+            &[(0xD1, Some(100), 1), (0xD2, Some(0), 1), (0xD3, None, 1)],
+        )
+        .await;
+        assert_eq!(
+            written,
+            vec![vec![0xD1], vec![0], vec![0xD3]],
+            "parallel lanes: {parallel}"
+        );
+    }
+}
+
+/// A panel slower than its pictures always has the next one waiting. The
+/// level it refused still gets its turn once the wait is over, and no sooner.
+#[tokio::test(start_paused = true)]
+async fn a_refused_backlight_level_is_retried_while_pictures_keep_coming() {
+    for parallel in [false, true] {
+        let transport = Arc::new(
+            RecordingTransport::default()
+                .with_parallel_transfer_lanes_if(parallel)
+                .with_bulk_send_delay(Duration::from_millis(50))
+                .with_failed_transfer_type(TransferType::HidReport)
+                .with_failed_transfer_limit(2),
+        );
+        let display =
+            RunningDisplay::start(parallel, &transport, ParallelFairnessProtocol::default());
+        for _ in 0..200 {
+            display.show(0xD1, Some(40));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let writes = transport.writes();
+        let lit = writes
+            .iter()
+            .position(|write| *write == [40])
+            .unwrap_or_else(|| panic!("the screen never lit, parallel lanes: {parallel}"));
+        assert!(
+            (15..=20).contains(&lit),
+            "two refusals wait 250 and 500 ms, and it went out behind {lit} pictures"
+        );
+        assert_eq!(writes.iter().filter(|write| **write == [40]).count(), 1);
+        display.shut_down().await;
+    }
+}
+
+/// The screen would not go dark, and the session ends while that is still
+/// owed. What the shutdown sequence leaves the backlight at stands.
+#[tokio::test(start_paused = true)]
+async fn a_backlight_level_still_being_retried_does_not_outlive_the_shutdown() {
+    for parallel in [false, true] {
+        let transport = Arc::new(
+            RecordingTransport::default()
+                .with_parallel_transfer_lanes_if(parallel)
+                .with_failed_transfer_type(TransferType::HidReport)
+                .with_failed_transfer_limit(1),
+        );
+        let protocol = ParallelFairnessProtocol {
+            shutdown: vec![
+                ProtocolCommand {
+                    post_delay: Duration::from_secs(1),
+                    ..test_command_with_transfer(100, TransferType::HidReport)
+                },
+                test_command(0xEE),
+            ],
+        };
+        let display = RunningDisplay::start(parallel, &transport, protocol);
+        display.show(0xD1, Some(0));
+        wait_for_writes(&transport, 1).await;
+        display.shut_down().await;
+
+        assert_eq!(
+            transport.writes(),
+            vec![vec![0xD1], vec![100], vec![0xEE]],
+            "parallel lanes: {parallel}"
+        );
+    }
 }
 
 #[test]
@@ -827,7 +1100,7 @@ async fn fatal_control_exit_rejects_pending_tracked_frame() {
 #[tokio::test]
 async fn brightness_actor_response_preserves_timeout_duration() {
     let device_id = DeviceId::new();
-    let protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol);
+    let protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol::default());
     let transport: Arc<dyn Transport> = Arc::new(
         RecordingTransport::default()
             .with_failed_primary_send_attempt(1, InjectedPrimaryFailure::Timeout),
@@ -939,7 +1212,7 @@ async fn backend_with_stored_actor_error(device_id: DeviceId, error: DeviceError
     info.segments.push(test_display_segment());
     info.sync_display_capabilities();
     info.capabilities.supports_brightness = true;
-    let protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol);
+    let protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol::default());
     let (frame_tx, _frame_rx) = watch::channel(None::<PendingFrame>);
     let (display_tx, _display_rx) = watch::channel(None::<Arc<UsbDisplayPayload>>);
     let (command_tx, _command_rx) = mpsc::unbounded_channel();
@@ -1014,7 +1287,7 @@ async fn backend_with_display_actor(
     info.id = device_id;
     info.segments.push(test_display_segment());
     info.sync_display_capabilities();
-    let protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol);
+    let protocol: Arc<dyn Protocol> = Arc::new(ParallelFairnessProtocol::default());
     let actor_transport: Arc<dyn Transport> = transport;
     let (frame_tx, frame_rx) = watch::channel(None::<PendingFrame>);
     let (display_tx, display_rx) = watch::channel(None::<Arc<UsbDisplayPayload>>);
@@ -3324,7 +3597,10 @@ async fn a_held_batch_reaches_the_transport_and_settles_as_not_written() {
     assert!(result.is_ok(), "{result:?}");
 }
 
-struct ParallelFairnessProtocol;
+#[derive(Default)]
+struct ParallelFairnessProtocol {
+    shutdown: Vec<ProtocolCommand>,
+}
 
 impl Protocol for ParallelFairnessProtocol {
     fn name(&self) -> &'static str {
@@ -3336,7 +3612,7 @@ impl Protocol for ParallelFairnessProtocol {
     }
 
     fn shutdown_sequence(&self) -> Vec<ProtocolCommand> {
-        Vec::new()
+        self.shutdown.clone()
     }
 
     fn encode_frame(&self, colors: &[[u8; 3]]) -> Vec<ProtocolCommand> {
@@ -3348,6 +3624,13 @@ impl Protocol for ParallelFairnessProtocol {
 
     fn encode_brightness(&self, brightness: u8) -> Option<Vec<ProtocolCommand>> {
         Some(vec![test_command(brightness)])
+    }
+
+    fn encode_display_backlight(&self, percent: u8) -> Option<Vec<ProtocolCommand>> {
+        Some(vec![test_command_with_transfer(
+            percent,
+            TransferType::HidReport,
+        )])
     }
 
     fn encode_display_payload_into(
@@ -3403,9 +3686,14 @@ struct RecordingTransport {
     failed_transfer_type: Option<TransferType>,
     panicked_transfer_type: Option<TransferType>,
     failed_transfer_delay: Duration,
+    /// How many sends of the failed type fail before the rest go through.
+    /// Without it every one fails.
+    failed_transfer_limit: Option<usize>,
+    failed_transfer_attempts: AtomicUsize,
     bulk_send_release: Option<Arc<Notify>>,
     primary_send_attempts: AtomicUsize,
     bulk_send_attempts: AtomicUsize,
+    failed_bulk_send_attempt: Option<usize>,
     failed_primary_send_attempt: Option<usize>,
     failed_primary_send_error: Option<InjectedPrimaryFailure>,
 }
@@ -3443,6 +3731,16 @@ impl RecordingTransport {
 
     const fn with_failed_transfer_type(mut self, transfer_type: TransferType) -> Self {
         self.failed_transfer_type = Some(transfer_type);
+        self
+    }
+
+    const fn with_failed_transfer_limit(mut self, sends: usize) -> Self {
+        self.failed_transfer_limit = Some(sends);
+        self
+    }
+
+    const fn with_failed_bulk_send_attempt(mut self, attempt: usize) -> Self {
+        self.failed_bulk_send_attempt = Some(attempt);
         self
     }
 
@@ -3521,9 +3819,14 @@ impl Transport for RecordingTransport {
         transfer_type: TransferType,
     ) -> std::result::Result<(), TransportError> {
         if transfer_type == TransferType::Bulk {
-            self.bulk_send_attempts.fetch_add(1, Ordering::Relaxed);
+            let attempt = self.bulk_send_attempts.fetch_add(1, Ordering::Relaxed) + 1;
             if let Some(release) = &self.bulk_send_release {
                 release.notified().await;
+            }
+            if self.failed_bulk_send_attempt == Some(attempt) {
+                return Err(TransportError::IoError {
+                    detail: format!("injected bulk send failure on attempt {attempt}"),
+                });
             }
         }
         assert_ne!(
@@ -3531,7 +3834,13 @@ impl Transport for RecordingTransport {
             Some(transfer_type),
             "injected {transfer_type:?} transport panic"
         );
-        if self.failed_transfer_type == Some(transfer_type) {
+        if self.failed_transfer_type == Some(transfer_type)
+            && self.failed_transfer_limit.is_none_or(|limit| {
+                self.failed_transfer_attempts
+                    .fetch_add(1, Ordering::Relaxed)
+                    < limit
+            })
+        {
             if !self.failed_transfer_delay.is_zero() {
                 tokio::time::sleep(self.failed_transfer_delay).await;
             }
