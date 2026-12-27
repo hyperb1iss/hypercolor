@@ -533,18 +533,17 @@ impl From<&DisplayFaceResponse> for FaceReport {
     }
 }
 
-/// The saved face's row for a screen, when its saved face is what shows:
-/// the scene gives the screen nothing of its own that draws.
+/// The saved face's row for a screen, when its saved face is what it has
+/// to show: the scene gives the screen nothing of its own that draws. The
+/// row stays while the screen's zone is off, which only hides the face.
 #[must_use]
 pub fn kept_face_row(face: Option<&FaceReport>) -> Option<KeptFaceRow> {
     let face = face.filter(|face| face.live_scope == DisplayFaceScope::Default)?;
     // A daemon from before it said what is on the panel reports only
     // where the assignment lives, and showed a saved face whenever the
     // scene had none.
-    let showing = face
-        .rendering
-        .is_none_or(|rendering| rendering == DisplayFaceRendering::Default);
-    showing.then(|| KeptFaceRow {
+    let covered = face.rendering == Some(DisplayFaceRendering::Scene);
+    (!covered).then(|| KeptFaceRow {
         name: face.name.clone(),
         effect_id: face.effect_id.clone(),
     })

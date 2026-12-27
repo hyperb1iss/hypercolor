@@ -747,18 +747,19 @@ pub struct DisplayFaceLayers {
     /// The active scene's stack draws on the screen: at least one enabled
     /// layer in an enabled zone.
     pub scene_rendering: bool,
+    /// The active scene leaves the screen to its kept face.
+    pub leaves_kept_face: bool,
     /// The preference store carries a default face.
     pub default_assigned: bool,
 }
 
 impl DisplayFaceLayers {
-    /// What is on the panel over its backdrop. The kept face shows only
-    /// when the scene's stack is neither assigned nor rendering.
+    /// What is on the panel over its backdrop.
     #[must_use]
     pub const fn rendering(self) -> DisplayFaceRendering {
         if self.scene_rendering {
             DisplayFaceRendering::Scene
-        } else if !self.scene_assigned && self.default_assigned {
+        } else if self.leaves_kept_face && self.default_assigned {
             DisplayFaceRendering::Default
         } else {
             DisplayFaceRendering::Nothing
@@ -895,17 +896,22 @@ impl DisplayContext {
 
     /// Resolve both assignment layers for a display.
     pub async fn face_layers(&self, device_id: DeviceId) -> DisplayFaceLayers {
-        let (scene_assigned, scene_rendering) = {
+        let (scene_assigned, scene_rendering, leaves_kept_face) = {
             let scenes = self.authorities.scene.snapshot().await;
             scenes
                 .active_screen_stack(device_id)
-                .map_or((false, false), |stack| {
-                    (stack.assigned(), stack.rendering())
+                .map_or((false, false, true), |stack| {
+                    (
+                        stack.assigned(),
+                        stack.rendering(),
+                        stack.leaves_kept_face(),
+                    )
                 })
         };
         DisplayFaceLayers {
             scene_assigned,
             scene_rendering,
+            leaves_kept_face,
             default_assigned: self.has_default_face(device_id).await,
         }
     }

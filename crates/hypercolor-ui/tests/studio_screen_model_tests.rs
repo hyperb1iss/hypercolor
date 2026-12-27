@@ -763,7 +763,7 @@ fn report(scope: DisplayFaceScope, rendering: Option<DisplayFaceRendering>) -> F
 }
 
 #[test]
-fn a_saved_face_gets_a_row_only_while_it_is_what_the_screen_shows() {
+fn a_saved_face_gets_a_row_unless_the_scene_covers_it() {
     let showing = report(
         DisplayFaceScope::Default,
         Some(DisplayFaceRendering::Default),
@@ -771,6 +771,13 @@ fn a_saved_face_gets_a_row_only_while_it_is_what_the_screen_shows() {
     let row = kept_face_row(Some(&showing)).expect("the saved face is showing");
     assert_eq!(row.name, "Neon Clock");
     assert_eq!(row.effect_id, "effect-1");
+
+    // The screen's zone is off, which hides the face and keeps its row.
+    let zone_off = report(
+        DisplayFaceScope::Default,
+        Some(DisplayFaceRendering::Nothing),
+    );
+    assert!(kept_face_row(Some(&zone_off)).is_some());
 
     // The scene's own media or color covers it: no row.
     let covered = report(DisplayFaceScope::Default, Some(DisplayFaceRendering::Scene));

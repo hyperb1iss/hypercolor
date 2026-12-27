@@ -582,9 +582,8 @@ impl SceneManager {
                 .iter()
                 .filter(|face| {
                     face.display_target.as_ref().is_some_and(|target| {
-                        !self
-                            .active_screen_stack(target.device_id)
-                            .is_some_and(|stack| stack.assigned() || stack.rendering())
+                        self.active_screen_stack(target.device_id)
+                            .is_none_or(screens::ScreenStack::leaves_kept_face)
                     })
                 })
                 .cloned(),
