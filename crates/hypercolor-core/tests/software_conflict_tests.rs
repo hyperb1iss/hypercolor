@@ -506,6 +506,10 @@ fn the_builtin_catalog_recognizes_the_real_spellings() {
         ["thermalright_trcc"],
         "the Linux port's daemon runs as a Python script"
     );
+    assert_eq!(
+        detect(HostProcess::named("RGBFusion.exe"), &[]),
+        ["gigabyte_rgb_fusion"]
+    );
     assert!(
         detect(HostProcess::named("gcc.exe"), &[]).is_empty(),
         "generic names stay out of the catalog"

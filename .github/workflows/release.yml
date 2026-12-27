@@ -4,7 +4,8 @@ name: Release
 #   1. validates the version and proves the signing key at verify-release,
 #   2. stamps every version-bearing file (scripts/set-version.ts),
 #   3. refreshes Cargo/bun/uv lockfiles,
-#   4. generates the changelog entry and release notes with git-iris,
+#   4. generates the changelog entry and release notes with git-iris, and
+#      thanks outside contributors (scripts/release-contributors.mjs),
 #   5. makes one atomic release commit on main and tags it,
 #   6. pushes and dispatches ci.yml on the tag to build and publish.
 #
@@ -14,7 +15,7 @@ name: Release
 #
 # The protected verify-release tag must point to the audited signing selftest.
 # Required secrets: ANTHROPIC_API_KEY (git-iris release notes).
-# Optional repo variable: GIT_IRIS_MODEL to override the default model.
+# Optional repo variable: GIT_IRIS_MODEL to override the model set below.
 
 on:
   workflow_dispatch:
@@ -32,11 +33,13 @@ permissions:
   contents: write
   actions: write
   checks: read # gh run watch reads check annotations
+  pull-requests: read # release-contributors.mjs reads who wrote each change
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   RUST_TOOLCHAIN: "1.99.1"
   GIT_IRIS_VERSION: "2.1.0"
+  GIT_IRIS_MODEL: ${{ vars.GIT_IRIS_MODEL || 'claude-opus-5-6' }}
 
 jobs:
   release:
@@ -302,7 +305,6 @@ jobs:
       - name: Generate changelog and release notes with git-iris
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GIT_IRIS_MODEL: ${{ vars.GIT_IRIS_MODEL }}
           VERSION: ${{ steps.version.outputs.version }}
           FROM_REF: ${{ steps.version.outputs.from_ref }}
         run: |
@@ -311,15 +313,14 @@ jobs:
             echo "ANTHROPIC_API_KEY secret is required to generate release notes" >&2
             exit 1
           fi
-          git-iris config --provider anthropic --api-key "${ANTHROPIC_API_KEY}"
-          if [[ -n "${GIT_IRIS_MODEL}" ]]; then
-            git-iris config --provider anthropic --model "${GIT_IRIS_MODEL}"
-          fi
+          git-iris config --provider anthropic --api-key "${ANTHROPIC_API_KEY}" \
+            --model "${GIT_IRIS_MODEL}"
 
           mkdir -p .github/release-notes
           git-iris release-notes --quiet \
             --from "${FROM_REF}" \
             --version-name "${VERSION}" \
+            --instructions "Leave out contributors and thanks. The workflow adds them." \
             --update --file ".github/release-notes/v${VERSION}.md"
           if [[ ! -s ".github/release-notes/v${VERSION}.md" ]]; then
             echo "git-iris produced empty release notes" >&2
@@ -330,6 +331,20 @@ jobs:
             --from "${FROM_REF}" \
             --version-name "${VERSION}" \
             --update --file CHANGELOG.md
+
+      # The names and links come from GitHub, never from the model. A failed
+      # lookup stops the release, so nobody goes unthanked by accident.
+      - name: Credit outside contributors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          FROM_REF: ${{ steps.version.outputs.from_ref }}
+        run: |
+          set -euo pipefail
+          node scripts/release-contributors.mjs \
+            --repo "${GITHUB_REPOSITORY}" \
+            --from "${FROM_REF}" \
+            --notes ".github/release-notes/v${VERSION}.md"
 
       - name: Create atomic release commit and tag
         id: commit
@@ -373,6 +388,7 @@ jobs:
             echo "- Version: ${VERSION}"
             echo "- Prerelease: ${PRERELEASE}"
             echo "- Dry run: ${DRY_RUN}"
+            echo "- Notes written by: ${GIT_IRIS_MODEL}"
             echo
             if [[ "${DRY_RUN}" == "true" ]]; then
               echo "Dry run: the release commit, tag, and notes were prepared but NOT pushed."

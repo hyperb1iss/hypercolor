@@ -26,6 +26,9 @@ enabled = false
 [drivers.hue]
 enabled = false
 
+[drivers.ite]
+enabled = false
+
 [drivers.lianli]
 enabled = false
 

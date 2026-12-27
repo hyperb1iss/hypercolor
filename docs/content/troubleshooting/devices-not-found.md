@@ -94,7 +94,7 @@ If the computer sees it but Hypercolor lists it nowhere, scan again with `hyperc
 
 ## Motherboard, graphics card, and memory
 
-Some motherboards have a USB lighting controller, including many from ASUS and the NZXT N5 and N7. Those show up in `devices list` or `devices unclaimed` like any other USB device, so use the sections above and skip the setup below.
+Some motherboards have a USB lighting controller, including many from ASUS and Gigabyte, and the NZXT N5 and N7. Those show up in `devices list` or `devices unclaimed` like any other USB device, so use the sections above and skip the setup below.
 
 Memory, graphics cards, and the other motherboards are not USB devices, so they never appear in `lsusb` or `devices unclaimed`. Hypercolor reaches ASUS Aura hardware of this kind over SMBus. For another brand, use the [OpenRGB fallback](@/hardware/openrgb-fallback.md).
 

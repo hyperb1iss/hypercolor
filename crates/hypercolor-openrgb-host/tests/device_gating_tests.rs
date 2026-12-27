@@ -458,3 +458,36 @@ fn native_wooting_withholds_the_boards_it_claims() {
         "a mapped Wooting detector the catalog cannot claim goes back to OpenRGB"
     );
 }
+
+/// OpenRGB drives five controllers through one Gigabyte detector, and the
+/// native driver supports two of them.
+#[test]
+fn native_gigabyte_takes_the_shared_detector_only_on_a_board_it_drives() {
+    const DETECTOR: &str = "Gigabyte RGB Fusion 2 USB";
+    const IT5702: UsbDeviceId = UsbDeviceId::new(0x048d, 0x5702);
+    const IT8297: UsbDeviceId = UsbDeviceId::new(0x048d, 0x8297);
+    let rules = |devices: &[DeviceFacts]| {
+        partition_driver_ids(
+            &[
+                driver("ite", true, &[IT5702, IT8297]),
+                driver("openrgb", true, &[]),
+            ],
+            devices,
+            &known_detector_driver_ids(),
+        )
+        .detector_rules()
+    };
+
+    let supported = rules(&[device("ite"), device("openrgb")]);
+    assert!(!supported.detector_enabled(DETECTOR, Some(true)));
+    assert!(
+        supported.detector_enabled("Gigabyte RGB Fusion 2 SMBus", None),
+        "the SMBus detectors stay with OpenRGB"
+    );
+
+    let unsupported = rules(&[device("openrgb")]);
+    assert!(
+        unsupported.detector_enabled(DETECTOR, Some(false)),
+        "a board with an IT5711 keeps its OpenRGB lighting"
+    );
+}
