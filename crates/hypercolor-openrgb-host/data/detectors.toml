@@ -67,6 +67,13 @@ detectors = [
   "Razer Tartarus V2",
 ]
 
+# Gigabyte's graphics card and SMBus detectors carry other names, so only the
+# USB motherboard detector is withheld.
+[[family]]
+driver_id = "ite"
+prefixes = ["Gigabyte RGB Fusion 2 USB"]
+detectors = ["Gigabyte RGB Fusion 2 USB"]
+
 [[family]]
 driver_id = "lianli"
 prefixes = ["Lian Li "]

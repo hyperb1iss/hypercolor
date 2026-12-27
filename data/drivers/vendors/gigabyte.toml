@@ -4,17 +4,21 @@ vid = [0x048D, 0x1044, 0x0414]
 
 [[devices]]
 pid = 0x5702
-name = "RGB Fusion Motherboard Controller"
+name = "RGB Fusion 2 Motherboard Controller (IT5702)"
 type = "motherboard"
-status = "researched"
-notes = "VID 0x048D, zone addresses 0x20-0x27, ARGB at 0x58-0x59, 240 LED max"
+status = "supported"
+driver = "ite"
+transport = "usb_hid"
+notes = "VID 0x048D. Six onboard zones and two addressable headers of up to 120 LEDs each. Spec 97."
 
 [[devices]]
 pid = 0x8297
-name = "RGB Fusion Motherboard Controller (Alt)"
+name = "RGB Fusion 2 Motherboard Controller (IT8297)"
 type = "motherboard"
-status = "researched"
-notes = "VID 0x048D"
+status = "supported"
+driver = "ite"
+transport = "usb_hid"
+notes = "VID 0x048D. Same protocol as the IT5702. Spec 97."
 
 [[devices]]
 pid = 0x5711

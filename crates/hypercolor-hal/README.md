@@ -43,6 +43,7 @@ rebranded product can appear under another name.
 | `asus` | Aura over USB (motherboards, addressable headers, terminals) and over SMBus (DRAM, motherboard, GPU) |
 | `corsair` | Lighting Node, iCUE LINK, LCD panels, and Bragi and NXP/CUE peripherals |
 | `dygma` | Defy keyboards over serial; off by default because stock firmware has no live lighting path |
+| `ite` | Gigabyte RGB Fusion 2 motherboards with an IT5702 or IT8297 controller |
 | `lianli` | ENE hubs, the TL hub, early hubs, the wireless controller, and wired and wireless LCDs |
 | `nollie` | Nollie multi-channel controllers over HID and serial |
 | `nzxt` | RGB and fan controllers, motherboards, and Kraken coolers |

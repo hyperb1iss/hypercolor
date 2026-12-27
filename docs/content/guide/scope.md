@@ -13,7 +13,7 @@ Hypercolor drives RGB lighting and the small screens on PC hardware. This page g
 | Keyboards, mice, headsets, speakers | Razer, Corsair, Wooting, and QMK keyboards such as Keychron and ZSA | [USB](@/hardware/usb-devices.md) |
 | Fan hubs, strip controllers, coolers | Corsair, Lian Li, NZXT, Nollie, PrismRGB | [USB](@/hardware/usb-devices.md) |
 | Screens on coolers and fans | Corsair, Lian Li, Thermalright | [USB](@/hardware/usb-devices.md) |
-| Motherboards, graphics cards, memory | ASUS Aura | USB or [SMBus](@/hardware/smbus-i2c.md), a bus inside the PC |
+| Motherboards, graphics cards, memory | ASUS Aura, Gigabyte RGB Fusion 2 motherboards | USB or [SMBus](@/hardware/smbus-i2c.md), a bus inside the PC |
 | Smart lights | Philips Hue, Nanoleaf, WLED, Govee, LIFX, Twinkly, WiZ, Yeelight | [Your network](@/hardware/network-devices.md) |
 | Pixel controllers | Anything that speaks sACN (E1.31), Art-Net, or DDP | [Your network](@/hardware/pixel-controllers.md) |
 | Home-built LED boards | Adalight and HyperSerial firmware | [A serial port](@/hardware/adalight.md) |

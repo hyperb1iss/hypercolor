@@ -130,8 +130,9 @@ remedy = "Quit MSI Center, then stop the MSI Center Service (MSI Central Service
 id = "gigabyte_rgb_fusion"
 name = "Gigabyte RGB Fusion"
 processes = ["RGBFusion.exe"]
+drivers = ["ite"]
 smbus = true
-remedy = "Quit RGB Fusion. It reaches RGB memory over SMBus."
+remedy = "Quit RGB Fusion. It drives the motherboard's lighting controller and reaches RGB memory over SMBus."
 
 # Sources: steamcommunity.com app 581320 discussion 2646360117218982192.
 [[software]]
