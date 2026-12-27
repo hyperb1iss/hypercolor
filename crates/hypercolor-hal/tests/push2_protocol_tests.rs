@@ -419,6 +419,7 @@ fn push2_backlight_changes_the_screen_and_leaves_the_leds() {
         assert_eq!(commands.len(), 1, "no LED brightness command goes with it");
         assert!(!commands[0].expects_response);
         assert_eq!(commands[0].transfer_type, TransferType::Primary);
+        assert_eq!(commands[0].post_delay, Duration::ZERO);
         assert_eq!(
             commands[0].data,
             vec![0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01, 0x08, lsb, msb, 0xF7],

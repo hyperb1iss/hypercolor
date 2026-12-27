@@ -404,6 +404,7 @@ fn a_backlight_change_is_one_header_at_the_steady_timeout() {
             .expect("the panel has a backlight");
         assert_eq!(commands.len(), 1);
         assert_status_read(&commands[0], Duration::from_millis(200), "backlight");
+        assert_eq!(commands[0].post_delay, Duration::ZERO);
         let plain = plaintext(&commands[0].data);
         assert_eq!(plain[0], UniversalScreenCommand::Brightness as u8);
         assert_eq!(plain[8], level, "{percent} percent");

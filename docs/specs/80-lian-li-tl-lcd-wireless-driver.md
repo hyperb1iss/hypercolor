@@ -192,11 +192,12 @@ All three ids share the `lianli` prefix so they stay inside the existing
 
 ```
 daemon display_output worker
-  canvas RGBA → brightness LUT → TurboJPEG (400x400, Sub2x2)
+  canvas RGBA at full range → TurboJPEG (400x400, Sub2x2)
   → [size-budget check, bounded quality step-down — §10]
-  → Arc<OwnedDisplayFramePayload{ format: Jpeg, 400, 400 }>
+  → Arc<OwnedDisplayFramePayload{ format: Jpeg, 400, 400, backlight }>
   → DisplayOutputLane.write() → UsbDisplaySink → usb actor
   → Protocol::encode_display_payload_into()        ← this spec's seam
+  → Protocol::encode_display_backlight()           ← when the level changes
   → ProtocolCommands → transport
 ```
 
@@ -514,8 +515,9 @@ ReadSerial (`0x3E`) reply payload:
 - **Init sequence** (order per the reference; all reads at the 3000 ms init
   timeout): ReadSerial → GetHandshake → GetProductInfo (2 responses) →
   LcdControl(mode=**LcdSetting**, brightness, fps=30, rotation=0). Hardware
-  brightness is set to 100 at init; the daemon's software brightness LUT is
-  the sole runtime brightness authority.
+  brightness is set to 100 at init. At runtime the daemon sends pictures at
+  full range and drives the backlight through `encode_display_backlight`
+  (§4.4), which sends the same LcdSetting packet with the new level.
 - **Live streaming:** `encode_display_payload_into(Jpeg)` → chunk engine
   (§4.2) with the §5.2 layout, all chunks `WriteSyncJpg`, no acks, no
   explicit mode switch — the panel displays synced frames as they stream.

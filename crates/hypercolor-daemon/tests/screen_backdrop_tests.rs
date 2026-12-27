@@ -105,25 +105,29 @@ impl PanelWrites {
     /// and hold it there: nothing that follows may bring another level.
     async fn wait_for_backlight(&self, device_id: DeviceId, level: u8) -> PanelWrite {
         let started = Instant::now();
-        loop {
-            let latest = self.of(device_id).pop();
-            if latest
-                .as_ref()
-                .is_some_and(|write| write.backlight == Some(level))
-            {
-                break;
+        let reached = loop {
+            let writes = self.of(device_id);
+            let latest = writes.last().map(|write| write.backlight);
+            if latest == Some(Some(level)) {
+                break writes.len();
             }
             assert!(
                 started.elapsed() < WAIT,
-                "the backlight never went to {level}; its latest level was {:?}",
-                latest.map(|write| write.backlight)
+                "the backlight never went to {level}; its latest level was {latest:?}"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        };
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let settled = self.of(device_id).pop().expect("the panel was written");
-        assert_eq!(settled.backlight, Some(level), "the backlight moved on");
-        settled
+        let mut writes = self.of(device_id);
+        let since = writes[reached..]
+            .iter()
+            .map(|write| write.backlight)
+            .collect::<Vec<_>>();
+        assert!(
+            since.iter().all(|sent| *sent == Some(level)),
+            "the backlight moved on from {level}: {since:?}"
+        );
+        writes.pop().expect("the panel was written")
     }
 
     fn of(&self, device_id: DeviceId) -> Vec<PanelWrite> {

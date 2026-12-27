@@ -437,6 +437,7 @@ fn lcd_backlight_follows_each_panels_own_scale() {
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].transfer_type, TransferType::HidReport);
         assert!(!commands[0].expects_response);
+        assert_eq!(commands[0].post_delay, Duration::ZERO);
         assert_eq!(&commands[0].data[..2], &[0x03, 0x0B]);
         assert_eq!(&commands[0].data[3..8], &[0x01, 0, 0, 0, 0]);
         commands[0].data[2]

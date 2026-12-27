@@ -107,6 +107,9 @@ fn a_backlight_change_is_one_header_through_the_curve_at_the_steady_timeout() {
             .expect("the receiver has a backlight");
         assert_eq!(commands.len(), 1);
         let command = &commands[0];
+        assert_eq!(command.transfer_type, TransferType::Primary);
+        assert_eq!(command.post_delay, Duration::ZERO);
+        assert!(command.expects_response, "the receiver answers each header");
         assert_eq!(command.response.tolerance, ResponseTolerance::Optional);
         assert_eq!(
             command.response.timeout,

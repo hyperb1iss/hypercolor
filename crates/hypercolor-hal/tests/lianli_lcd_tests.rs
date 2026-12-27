@@ -291,6 +291,9 @@ fn a_backlight_change_keeps_the_streaming_settings_and_moves_only_the_level() {
         let mut expected = init[3].data.clone();
         expected[TL_LCD_HEADER_LEN + 4] = level;
         assert_eq!(commands[0].data, expected, "{percent} percent");
+        assert_eq!(commands[0].transfer_type, init[3].transfer_type);
+        assert_eq!(commands[0].expects_response, init[3].expects_response);
+        assert_eq!(commands[0].post_delay, Duration::ZERO);
     }
 }
 
