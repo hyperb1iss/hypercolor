@@ -5,6 +5,58 @@ All notable changes to Hypercolor will be documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-27
+
+HTML effects now run **without network access** until you allow the sites they name, and no effect page can reach your home network. This release also adds an experimental driver for Gigabyte RGB Fusion 2 motherboards, turns LCD backlights off when screens go dark, and lets MCP agents on other computers connect with the control key.
+
+### Added
+
+- ✨ Ask before an effect uses the network. An effect names its sites in a `network-access` meta tag or the SDK's `network` option, and stays offline until you allow that list in the app or through `PUT /api/v1/effects/{id}/network-access`. It asks again if it names another site or starts reading keys, the screen or media (2c2ddd9, #747)
+- ✨ Add an experimental `ite` driver for Gigabyte motherboards with an IT5702 or IT8297 controller, covering six onboard zones and two addressable headers. Only `D_LED1` on an IT5702 board had been confirmed when the driver was added, and boards with an IT5711 still need the OpenRGB fallback (f53b1d4, #757)
+- ✨ Turn LCD backlights off when output is off on black, a screen's zone shows nothing, or its brightness is 0. This covers Corsair iCUE LINK, Nautilus and XD6 screens, Lian Li TL LCDs and Universal Screen, and Ableton Push 2. The Corsair Elite Capellix drops to its lowest level instead. The off commands are not yet confirmed on hardware (28c1eb6, #759)
+- ✨ Let MCP agents on other computers connect directly with the control key once Hypercolor accepts network connections. Agents on the same computer, SSH tunnels included, still need no key (6163220, #748)
+- ✨ Serve Hypercolor's agent skills over MCP, so agents that support MCP skills load them without an install. Each `SKILL.md` is also readable as a `skill://` resource (955637b, #742)
+
+### Changed
+
+- 🔄 Set brightness through the backlight on the supported LCD screens, so pictures keep their full range instead of being darkened (28c1eb6, #759)
+- 🔄 Shorten the default MCP `list_effects` answer from about 165,000 to 13,000 characters for a page of 20 effects (955637b, #742)
+- 👷 Move the web UI to Leptos 0.8.23 and drop the vendored `tachys` copy (820d0aa, #740)
+- 👷 Credit outside contributors in the release notes using GitHub data (7d1cd51, #758)
+
+### Fixed
+
+- 🐛 Fix the Windows desktop app missing sleep and wake. Lights now turn off for sleep, and devices are set up again after waking (713fe55, #760, fixes #726)
+- 🐛 Fix fans, coolers and rings not being offered on every open ARGB header, including ASUS motherboards, the Aura Terminal, the Corsair Lighting Node family and the NZXT Kraken Z3 (0c716a9, #761)
+- 🐛 Fix a face saved with a screen staying lit after the screen's zone is switched off (b68680e, #762)
+- 🐛 Fix the web app stopping when you leave Effects or Studio while presets are still loading (caedcc9, #756)
+- 🐛 Fix effect controls named `location` navigating the page. Controls named `document`, `location`, `top` or `window` are no longer passed to effect pages (2c2ddd9, #747)
+
+### Security
+
+- 🔒 Block effect pages from reaching home network addresses or files outside their own folder, even when you have allowed them network access. Addresses are checked again as each connection opens, so a public hostname cannot point a page at your network (2c2ddd9, #747)
+- 🔒 Isolate effects installed by agents from outside your network. They get their own folder and cannot ask for network access or read keys, the screen or media. Those agents can read console output only from such effects (2c2ddd9, #747)
+- 🔒 Require the control key for MCP requests from other computers in every network mode, `lan_trusted` included, and for requests relayed by a local proxy (6163220, #748)
+- 🔒 Update `zbus` to 6.9 to fix RUSTSEC-2026-0724, a D-Bus denial of service that could cut off the Linux session monitor. `tauri-plugin-single-instance` still uses `zbus` 5 on the user's own session bus (b55581b, #763)
+
+### Breaking Changes
+
+- **Effects that use the network stop connecting until they declare it** (2c2ddd9, #747)
+  - Upgrade: add `<meta network-access="api.example.com" />` to the page, or set `network` in the SDK options, then allow the sites in the app. Only `https` and `wss` connections work
+- **Web viewports refuse hostnames that resolve to a home network address** (2c2ddd9, #747)
+  - Private IP addresses, `localhost` and `.local` names were already refused. Viewports now also refuse any other hostname that resolves to a home address, and the pages they load cannot make requests to home addresses
+  - Upgrade: if a viewport reached a local device or service through such a hostname, replace it. Other viewport addresses need no migration
+- **MCP `list_effects` no longer returns controls and presets by default** (955637b, #742)
+  - Upgrade: pass `include` with `controls`, `presets` or both
+
+### Metrics
+
+- Total Commits: 13
+- Files Changed: 392
+- Insertions: +35,852
+- Deletions: -27,411
+<!-- -------------------------------------------------------------- -->
+
 ## [0.12.1] - 2026-12-24
 
 A patch release focused on reliability fixes across the daemon, desktop app, TUI, web UI, and Linux packaging. It also closes a script-execution hole in effect cover serving, stops the CLI from sending API keys to the wrong hosts, and makes the TUI follow the selected theme on every screen.
