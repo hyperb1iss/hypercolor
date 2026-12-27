@@ -1446,7 +1446,7 @@ in for:
   screen in an enabled zone.
 
 The kept face renders when the scene's stack is neither assigned nor
-rendering. Row by row:
+rendering, and the zone the screen is in is not paused. Row by row:
 
 | Scene's stack for the screen | Today | After | Change |
 | --- | --- | --- | --- |
@@ -1456,6 +1456,7 @@ rendering. Row by row:
 | Media, color, or web layers only, enabled, and a default exists | Both the scene's display zone and the default's zone reach the render list; the output picks one binding, preferring a finalized zone and then the newer zone id (`display_output/mod.rs:897-943`) | The scene's stack renders; the kept face is suppressed | **Changed.** Today's outcome depends on zone ids. The new one is defined |
 | Media, color, or web layers only, all disabled, and a default exists | Default renders | Same | None |
 | No screen layers, and a default exists | Default renders | Same | None |
+| No enabled screen layers, in a paused zone, and a default exists | Default renders | Nothing renders | **Changed.** Pausing a zone pauses its screens' faces, wherever they are stored |
 | No screen layers, no default | The screen shows its backdrop | Same | None |
 
 Disabling a face does not reveal the kept face. That holds today and it holds
@@ -1466,8 +1467,9 @@ What changes for people is that the kept face stops being a place they manage:
 - **Studio never creates a kept face.** Adding or changing a face in Studio
   writes a screen layer in the scene.
 - **An existing kept face stays visible and editable.** When it is what a
-  screen is showing, Studio lists it in that screen's layers as a row with its
-  controls, as it does today through the default-face card
+  screen is showing, or would show with its zone on, Studio lists it in that
+  screen's layers as a row with its controls, as it does today through the
+  default-face card
   (`face_composition.rs:409-413`). Its controls write the store through the
   face routes, so a change shows in every scene that leaves this screen to it,
   and Studio says so beside the controls (§7.5).
@@ -1699,14 +1701,14 @@ source; "other layers" means screen layers of any other source.
 | Face layer, disabled or in a paused zone | Any | The same, with `rendering: none` |
 | Other layers only, enabled | Stored | The kept assignment: `effect` and `zone` of the kept face, `live_scope: default`, `scene_assigned: false`, `default_assigned: true`, `rendering: scene` |
 | Other layers only, enabled | None | `data: null`, as today (`api/displays.rs:165-179`) |
-| Other layers only, disabled; or no screen layers | Stored | The kept assignment, with `rendering: default` |
+| Other layers only, disabled; or no screen layers | Stored | The kept assignment, with `rendering: default`, or `rendering: none` in a paused zone |
 | No screen layers | None | `data: null` |
 | Face layer whose effect is not installed | Any | Not found, effect, as today (`:640-642`) |
 
 Every row but the third returns exactly the fields today's handler returns for
-the same state (`:156-180`, `:616-699`). The third is the changed row of §6.5,
+the same state (`:156-180`, `:616-699`). The third is a changed row of §6.5,
 and its fields are also today's; only `rendering` says the kept face is
-covered.
+covered. The same goes for a kept face in a paused zone.
 
 **`PUT /displays/{id}/face`.** Request fields and their defaults are unchanged
 (`hypercolor-types/src/api/displays.rs:84-96`): `effect_id` required;
@@ -2495,10 +2497,11 @@ are decided in the text. Three more decisions follow from the reviews.
    (§4.4). Clear removes lighting and keeps faces, as it does today.
 4. **Pausing a zone pauses its screens' faces** (§6.3). Today a face keeps
    running when the zone that places its screen is paused. A single screen is
-   paused by disabling its layer.
+   paused by disabling its layer. A kept face pauses with the zone too.
 5. **A screen's media, color, or web layers cover the kept face** (§6.5).
-   Today that case is decided by zone ids. Every other precedence case is
-   unchanged, including that disabling a face does not reveal the kept one.
+   Today that case is decided by zone ids. Apart from the paused zone above,
+   every other precedence case is unchanged, including that disabling a face
+   does not reveal the kept one.
 6. **A stored display zone converts only when the result is exact** (§6.6).
    The rest stay in the legacy spelling indefinitely and keep working.
 

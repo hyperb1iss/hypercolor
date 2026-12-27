@@ -274,6 +274,15 @@ impl<'a> ScreenStack<'a> {
         self.zone_enabled() && self.layers().iter().any(|layer| layer.enabled)
     }
 
+    /// Whether the scene leaves the screen to its kept face: it holds no
+    /// face for it, draws nothing on it, and has not paused the zone the
+    /// screen is in. Pausing a zone pauses whatever its screens show.
+    #[must_use]
+    pub fn leaves_kept_face(self) -> bool {
+        let paused = !matches!(self, Self::Unplaced) && !self.zone_enabled();
+        !paused && !self.assigned() && !self.rendering()
+    }
+
     /// How the stack meets its backdrop: the stored target of a legacy
     /// zone, or the blend and opacity of the bottom enabled layer. An
     /// empty stack reads as a fresh target.

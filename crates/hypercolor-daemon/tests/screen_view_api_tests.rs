@@ -2817,6 +2817,20 @@ async fn reading_a_face_answers_row_by_row() {
         "default",
     );
 
+    // No screen layers in a paused zone, kept face stored.
+    rig.rewrite(|scene| scene.primary_zone_mut().expect("primary").enabled = false)
+        .await;
+    assert_face(
+        &rig.get_face(&screen).await,
+        kept,
+        &kept_zone,
+        "default",
+        (false, true),
+        "none",
+    );
+    rig.rewrite(|scene| scene.primary_zone_mut().expect("primary").enabled = true)
+        .await;
+
     // Face layer, enabled.
     let face = layer_ids(
         &rig.ok(Method::POST, &layers, Some(effect_body(clock)))

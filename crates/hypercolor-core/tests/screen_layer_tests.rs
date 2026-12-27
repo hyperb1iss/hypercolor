@@ -674,6 +674,37 @@ fn a_screen_with_no_layers_shows_the_kept_face() {
 }
 
 #[test]
+fn a_paused_zone_shows_no_kept_face_on_its_screens() {
+    let mut fill = scoped(color_layer(), &[PUMP_SCREEN]);
+    fill.enabled = false;
+    for layers in [vec![effect_layer()], vec![effect_layer(), fill]] {
+        let (manager, rig, _) = with_kept_face(false, layers);
+
+        assert!(
+            display_zones(&manager).is_empty(),
+            "pausing a zone pauses what its screens show"
+        );
+        let stack = manager.active_screen_stack(rig.pump).expect("stack");
+        assert!(!stack.assigned());
+        assert!(!stack.leaves_kept_face());
+    }
+}
+
+#[test]
+fn a_paused_zone_leaves_the_kept_face_of_a_screen_it_does_not_place() {
+    let rig = rig();
+    let mut zone = primary(vec![screen(PUMP_SCREEN, PUMP)], vec![effect_layer()]);
+    zone.enabled = false;
+    let mut manager = active(&rig, scene(vec![zone]));
+    let kept = kept_face(rig.fan);
+    manager.set_default_display_zone(kept.clone());
+
+    let zones = display_zones(&manager);
+    assert_eq!(zones.len(), 1);
+    assert_eq!(zones[0].id, kept.id);
+}
+
+#[test]
 fn a_screen_with_no_layers_and_no_kept_face_shows_its_backdrop() {
     let rig = rig();
     let zone = primary(vec![screen(PUMP_SCREEN, PUMP)], vec![effect_layer()]);

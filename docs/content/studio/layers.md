@@ -137,7 +137,7 @@ A face belongs to the scene you add it in. To have it everywhere, use the **Copy
 
 ### A face saved with the screen
 
-A screen can also have a face of its own, outside any scene. It shows whenever the scene gives the screen nothing, and is marked **Saved with this screen**. Changing its settings changes it in every scene that shows it. **Use in this scene** makes the current scene its own copy. **Remove** takes the saved face away everywhere; it asks first, and it cannot be undone.
+A screen can also have a face of its own, outside any scene. It shows whenever the scene gives the screen nothing, goes dark when the screen's zone is switched off, and is marked **Saved with this screen**. Changing its settings changes it in every scene that shows it. **Use in this scene** makes the current scene its own copy. **Remove** takes the saved face away everywhere; it asks first, and it cannot be undone.
 
 ### A screen that is not on the canvas
 

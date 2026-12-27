@@ -2122,6 +2122,56 @@ async fn gpu_dark_screen_lights_up_on_its_zones_new_picture() {
     dark_screen_lights_up_on_its_zones_new_picture(RenderAccelerationMode::Gpu).await;
 }
 
+/// A face kept with the screen goes dark with the zone the screen is in,
+/// and comes back with it. A screen in no zone keeps its own.
+async fn kept_face_goes_dark_with_its_zone(mode: RenderAccelerationMode) {
+    let mut rig = Rig::new(mode);
+    let placed = rig.add_screen("placed").await;
+    let loose = rig.add_screen("loose").await;
+    for screen in [&placed, &loose] {
+        let mut face = blending_face_zone(screen, vec![rig.effects.solid(BLUE)]);
+        face.display_target = Some(DisplayFaceTarget::new(screen.device_id));
+        rig.kept_faces.push(face);
+    }
+    rig.surfaces = known_screens(&[(&placed, (PANEL, PANEL)), (&loose, (PANEL, PANEL))]);
+    let on = lit_scene(&rig.effects, &placed, "On", RED, 0, false);
+    let mut zones = on.zones.clone();
+    zones[0].enabled = false;
+    let off = test_scene("Off", zones, 0);
+
+    let running = rig.run_scene(on.clone()).await;
+    for _ in 0..2 {
+        for screen in [&placed, &loose] {
+            rig.writes
+                .wait_for(screen.device_id, "its kept face", |panel| {
+                    near(panel.center(), [0, 0, 255])
+                })
+                .await;
+            rig.writes.wait_for_backlight(screen.device_id, 100).await;
+        }
+
+        rig.activate(&off).await;
+        let dark = rig.writes.wait_for_backlight(placed.device_id, 0).await;
+        assert_eq!(Panel(&dark.data).center(), [0, 0, 0]);
+        let kept = rig.writes.wait_for_backlight(loose.device_id, 100).await;
+        assert!(near(Panel(&kept.data).center(), [0, 0, 255]));
+
+        rig.activate(&on).await;
+    }
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cpu_kept_face_goes_dark_with_its_zone() {
+    kept_face_goes_dark_with_its_zone(RenderAccelerationMode::Cpu).await;
+}
+
+#[cfg(feature = "wgpu")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gpu_kept_face_goes_dark_with_its_zone() {
+    kept_face_goes_dark_with_its_zone(RenderAccelerationMode::Gpu).await;
+}
+
 /// How a test takes output off before bringing it back.
 #[derive(Debug, Clone, Copy)]
 enum OffFor {

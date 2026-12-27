@@ -2180,12 +2180,14 @@ the screen's layers in the active scene. `scope: default`, the default, is
 deprecated in favor of screen layers and keeps working through 1.x: it
 addresses the kept face, one stored assignment per display that shows whenever
 the active scene has no face layer for the screen and no enabled layer on it.
+It goes dark with the zone that places the screen, as a face layer does.
 
 Every face answer carries `rendering`, which says what is on the panel: `scene`
 for the scene's layers, `default` for the kept face, `none` for neither.
 `live_scope` says where the returned assignment lives, which is not always what
 is showing: a screen with only a color layer in the scene answers with its kept
-face and `rendering: scene`, and a disabled face answers `rendering: none`.
+face and `rendering: scene`. A disabled face, and any face whose zone is
+switched off, answers `rendering: none`.
 
 **Path parameters**: `id` (string).
 
