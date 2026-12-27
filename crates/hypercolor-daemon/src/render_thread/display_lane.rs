@@ -537,7 +537,9 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
             .reuse_retained_backdrop_frame(self.context.elapsed_ms, screen, content)
             .filter(|retained| {
                 let (RetainedBackdrop::Unchanged(frame) | RetainedBackdrop::Held(frame)) = retained;
+                // A dark frame carries no viewport to place a face by.
                 frame.display_target.finalized == finalizes
+                    && !(faced && matches!(frame.frame, DisplayZoneFrame::Dark(_)))
             });
         if !finalizes {
             let frame = match (pixel_fade, retained) {
@@ -1616,6 +1618,38 @@ mod tests {
         harness.transition(None);
         let ended = harness.materialize(50_000, &screens, &green, Vec::new());
         assert_eq!(backdrop(&ended), (false, [0, 255, 0, 255], 2));
+    }
+
+    /// A dark frame says nothing about where its zone places the screen, so
+    /// a face that arrives while one is held gets a backdrop to be placed by
+    /// at once, in a fade as much as outside one.
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn cpu_face_over_a_dark_screen_is_placed_from_its_first_frame() {
+        for fading in [false, true] {
+            let mut harness = DisplayLaneHarness::new();
+            let screen = DeviceId::new();
+            let mut placed = placed_screen(screen, ZoneId::new(), 15);
+            placed.output.viewport.rotation = 0.5;
+            let viewport = placed.output.viewport;
+            let screens = HashMap::from([(screen, placed)]);
+            let lane = screen_backdrop_lane_id(screen);
+
+            let dark = harness.materialize(100, &screens, &[], Vec::new());
+            let frame = lane_frame(&dark, lane).expect("the screen's backdrop lane");
+            assert!(matches!(frame.frame, DisplayZoneFrame::Dark(_)));
+
+            if fading {
+                harness.transition(Some((1, 0.0)));
+            }
+            let face = display_face(screen, BlendMode::Replace, [0, 255, 0]);
+            let faced = harness.materialize(110, &screens, &[], vec![(ZoneId::new(), face)]);
+            let frame = lane_frame(&faced, lane).expect("the face's backdrop lane");
+            let DisplayZoneFrame::Backdrop(backdrop) = &frame.frame else {
+                panic!("the face has no viewport to be placed by, fading: {fading}");
+            };
+            assert_eq!(backdrop.viewport, viewport);
+        }
     }
 
     /// A screen fades with the zone that places it. The desk's screen shows

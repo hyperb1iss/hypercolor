@@ -346,7 +346,18 @@ impl DisplayTarget {
     /// Whether `frames` leaves the screen with nothing to show: it was
     /// handed a dark frame, or it is turned all the way down.
     fn shows_nothing(&self, frames: &DisplayWorkerFrameSet) -> bool {
-        frames.is_dark() || encode::display_brightness_factor(self.brightness) == 0
+        frames.is_dark() || self.is_turned_down()
+    }
+
+    /// Whether the brightness setting alone leaves the screen black. Dimmed
+    /// pixels round to black a little above zero, where a backlight is still
+    /// on.
+    fn is_turned_down(&self) -> bool {
+        if self.has_backlight {
+            self.brightness.is_nan() || self.brightness <= 0.0
+        } else {
+            encode::display_brightness_factor(self.brightness) == 0
+        }
     }
 
     /// The backlight level that goes with `frames`, in percent, or `None`
@@ -1305,11 +1316,16 @@ mod tests {
             assert_eq!(target.backlight_level(&dark), Some(0));
             assert!((target.pixel_brightness() - 1.0).abs() < f32::EPSILON);
         }
-        // A setting too low for a whole percent is still a lit screen.
-        target.brightness = 0.003;
-        assert_eq!(target.backlight_level(&lit), Some(1));
+        // A setting too low for a whole percent is still a lit screen, even
+        // one that would round dimmed pixels to black.
+        for brightness in [0.003, 0.001] {
+            target.brightness = brightness;
+            assert!(!target.shows_nothing(&lit));
+            assert_eq!(target.backlight_level(&lit), Some(1), "{brightness}");
+        }
 
         target.has_backlight = false;
+        assert!(target.shows_nothing(&lit), "its pixels round to black");
         target.brightness = 0.4;
         assert_eq!(target.backlight_level(&lit), None);
         assert_eq!(target.backlight_level(&dark), None);
