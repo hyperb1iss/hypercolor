@@ -176,6 +176,15 @@ pub const DURABLE_STORES: &[DurableStore] = &[
         StoreRoot::Data,
         StoreLocation::File(crate::domain::effect::NETWORK_APPROVALS_FILE),
     ),
+    // Which addresses at home the owner lets web viewports show. A release
+    // that does not read it shows none, and so does one that cannot parse it.
+    unversioned(
+        "web-viewport-home-addresses",
+        "json",
+        StoreOwner::Daemon,
+        StoreRoot::Data,
+        StoreLocation::File(crate::domain::effect::HOME_ADDRESSES_FILE),
+    ),
     // Every layout record carries a required `version`, which every writer
     // sets to 1 (hypercolor_types::spatial::SpatialLayout has no constant).
     DurableStore {

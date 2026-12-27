@@ -59,7 +59,7 @@ device route is `/api/v1/devices/{id}`, not `:id`.
   `hypercolor-run-epoch` header that changes when the daemon restarts. See
   [the run epoch header](@/api/rest-envelope-and-errors.md#the-run-epoch-header).
 
-This reference covers 136 operations on 99 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
+This reference covers 138 operations on 100 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
 
 ## Shared error responses
 
@@ -1703,6 +1703,93 @@ Unknown fields are rejected.
 | `output` | [`SideEffectOutcome`](@/api/rest-schemas.md#SideEffectOutcome) | yes | The post-commit power-wake outcome. |
 | `transition` | [`TransitionType`](@/api/rest-schemas.md#TransitionType) | yes |  |
 | `zone` | [`ZoneResource`](@/api/rest-schemas.md#ZoneResource) | yes |  |
+
+</details>
+{% </api_endpoint> %}
+
+{% <api_endpoint method="GET" path="/api/v1/web-viewport/home-addresses" id="get_web_viewport_home_addresses" summary="List the home addresses web viewports may show"> %}
+Pages cannot reach the home network. A web viewport can show an address there
+once the owner allows that exact host and port. Without `url`, this lists every
+address the owner allowed.
+
+With `url`, the text of one viewport's URL control, `allowed` holds the
+addresses on that host, and `refused` names the one the viewport is kept from.
+A host name that leads home is only known once a viewport has tried it. Its
+layer then fails, and `layer_health_changed` is the event to read this again
+on. Leave out the path and query of the URL, which can hold secrets and make
+no difference here.
+
+`can_allow` is `false` for Hypercolor's own API, which nobody can allow.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `url` | query | string | no | The URL of one web viewport. The part up to the port is enough. |
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | `data`: [`WebViewportHomeAddresses`](@/api/rest-schemas.md#WebViewportHomeAddresses) | Success |
+
+<details>
+<summary>Fields: <code>WebViewportHomeAddresses</code></summary>
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allowed` | array of string | yes | Addresses the owner allowed, sorted. For one viewport these are the ones on the host its URL names. |
+| `refused` | [`RefusedHomeAddress`](@/api/rest-schemas.md#RefusedHomeAddress) or null | no |  |
+
+</details>
+{% </api_endpoint> %}
+
+{% <api_endpoint method="PUT" path="/api/v1/web-viewport/home-addresses" id="set_web_viewport_home_address" summary="Answer whether web viewports may show a home address"> %}
+Allows web viewports to show one address on the home network, or stops them.
+Any page at that address can then be shown on the lights and seen by whoever
+can control them.
+
+This needs protected control, the same authority as screen capture. See
+[auth & security](@/api/auth-and-security.md).
+
+```json
+{
+  "address": "homeassistant.lan:8123",
+  "allowed": true
+}
+```
+
+The `address` is a host and a port, with no scheme or path. It covers viewports
+whose own URL names that host, for as long as the page stays there. Effects and
+pages on other sites stay out. The answer takes effect at once: allowing loads
+the page, and stopping closes it along with every connection it had open.
+Clients hear of it through `effect_registry_updated`.
+
+Port 9420 is always refused, and so is the port this installation listens on at
+any of its own addresses.
+
+**Request body** (`application/json`, required): [`SetWebViewportHomeAddressRequest`](@/api/rest-schemas.md#SetWebViewportHomeAddressRequest).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `address` | string | yes | The host and port the owner was shown. |
+| `allowed` | boolean | yes | Whether web viewports opened for this host may show it. |
+
+Unknown fields are rejected.
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | `data`: [`WebViewportHomeAddresses`](@/api/rest-schemas.md#WebViewportHomeAddresses) | Success |
+
+<details>
+<summary>Fields: <code>WebViewportHomeAddresses</code></summary>
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allowed` | array of string | yes | Addresses the owner allowed, sorted. For one viewport these are the ones on the host its URL names. |
+| `refused` | [`RefusedHomeAddress`](@/api/rest-schemas.md#RefusedHomeAddress) or null | no |  |
 
 </details>
 {% </api_endpoint> %}

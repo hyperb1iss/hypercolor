@@ -9,8 +9,8 @@ use hypercolor_types::library::{EffectPlaylist, PlaylistItemTarget};
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
 
 use super::{
-    EffectContext, EffectRegistryPublication, EffectRegistryUpdate, InstalledEffect,
-    NetworkApprovalFile,
+    EffectContext, EffectRegistryPublication, EffectRegistryUpdate, HomeAddressAnswers,
+    InstalledEffect, NetworkApprovalFile,
 };
 use crate::display_preferences::{
     AdmittedDisplayPreferencesEffectIdMigration, DisplayPreferencesEffectIdMigrationPublication,
@@ -33,6 +33,7 @@ pub(crate) struct EffectIdentityResources {
     library_identity: Arc<dyn LibraryIdentityMigration>,
     playlist_runtime: Arc<tokio::sync::Mutex<PlaylistRuntimeState>>,
     pub(super) network_approvals: NetworkApprovalFile,
+    pub(super) home_addresses: HomeAddressAnswers,
 }
 
 impl EffectIdentityResources {
@@ -41,12 +42,14 @@ impl EffectIdentityResources {
         library_identity: Arc<dyn LibraryIdentityMigration>,
         playlist_runtime: Arc<tokio::sync::Mutex<PlaylistRuntimeState>>,
         network_approvals: NetworkApprovalFile,
+        home_addresses: HomeAddressAnswers,
     ) -> Self {
         Self {
             display_preferences,
             library_identity,
             playlist_runtime,
             network_approvals,
+            home_addresses,
         }
     }
 }

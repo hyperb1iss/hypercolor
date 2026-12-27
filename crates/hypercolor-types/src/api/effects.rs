@@ -10,6 +10,7 @@ use crate::control::ControlValue;
 pub use crate::effect::EffectCategory;
 use crate::effect::{ControlDefinition, EffectSource, PresetTemplate};
 use crate::effect_network::{PrivateInput, SiteName};
+use crate::home_address::HomeAddress;
 
 /// Rendering implementation used by an effect.
 ///
@@ -154,6 +155,47 @@ pub struct SetEffectNetworkAccessRequest {
     /// The private inputs the owner was shown.
     #[serde(default)]
     pub private_inputs: Vec<PrivateInput>,
+}
+
+/// Addresses at home that web viewports may show.
+///
+/// Pages cannot reach the home network. A web viewport can show an address
+/// there once the owner allows that exact host and port.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct WebViewportHomeAddresses {
+    /// Addresses the owner allowed, sorted. For one viewport these are the
+    /// ones on the host its URL names.
+    #[cfg_attr(feature = "schema", schema(value_type = Vec<String>, example = json!(["homeassistant.lan:8123"])))]
+    pub allowed: Vec<HomeAddress>,
+    /// The address a viewport with this URL is refused. A host name is only
+    /// known to lead home once a viewport has tried it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<RefusedHomeAddress>,
+}
+
+/// An address at home that a web viewport was kept from showing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct RefusedHomeAddress {
+    /// Its host and port.
+    #[cfg_attr(feature = "schema", schema(value_type = String, example = "homeassistant.lan:8123"))]
+    pub address: HomeAddress,
+    /// Whether the owner can allow it. Hypercolor's own API stays out of
+    /// reach.
+    pub can_allow: bool,
+}
+
+/// Body of `PUT /api/v1/web-viewport/home-addresses`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetWebViewportHomeAddressRequest {
+    /// The host and port the owner was shown.
+    #[cfg_attr(feature = "schema", schema(value_type = String, example = "homeassistant.lan:8123"))]
+    pub address: HomeAddress,
+    /// Whether web viewports opened for this host may show it.
+    pub allowed: bool,
 }
 
 /// Typed source requirements declared by an effect.

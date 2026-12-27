@@ -9,10 +9,12 @@
 
 pub mod console;
 pub mod guest;
+mod home_addresses;
 mod identity;
 mod network_access;
 pub(crate) mod portable;
 
+pub(crate) use home_addresses::{HOME_ADDRESSES_FILE, HomeAddressAnswers};
 pub(crate) use identity::{
     EffectIdMigrations, EffectIdentityResources, remap_effect_id, remap_layers,
 };

@@ -84,6 +84,25 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
             ],
         ))
         .routes(openapi::documented_route(
+            "/web-viewport/home-addresses",
+            axum::routing::get(effects::get_web_viewport_home_addresses)
+                .put(effects::set_web_viewport_home_address),
+            [
+                OperationDoc::get::<hypercolor_types::api::effects::WebViewportHomeAddresses>(
+                    "get_web_viewport_home_addresses",
+                    "effects",
+                    "List the home addresses web viewports may show",
+                )
+                .query::<effects::WebViewportHomeAddressesQuery>(),
+                OperationDoc::put::<hypercolor_types::api::effects::WebViewportHomeAddresses>(
+                    "set_web_viewport_home_address",
+                    "effects",
+                    "Answer whether web viewports may show a home address",
+                )
+                .body::<hypercolor_types::api::effects::SetWebViewportHomeAddressRequest>(),
+            ],
+        ))
+        .routes(openapi::documented_route(
             "/effects/{id}/apply",
             axum::routing::post(effects::apply_effect),
             [

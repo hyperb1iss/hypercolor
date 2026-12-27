@@ -52,6 +52,7 @@ pub use hypercolor_types::api::effects::{
     EffectDetailResponse, EffectListResponse, EffectNetworkAccess, EffectPresetListResponse,
     EffectPresetOrigin, EffectPresetSummary, EffectSourceKind, EffectSummary,
     InstalledEffectResponse, RescanResponse, SetEffectNetworkAccessRequest,
+    SetWebViewportHomeAddressRequest, WebViewportHomeAddresses,
 };
 
 struct ResolvedEffectPreset {
@@ -196,6 +197,55 @@ pub async fn set_effect_network_access(
     }
     match state.domains.effects.set_network_access(&id, &answer).await {
         Ok(metadata) => envelope::ok(effect_network_access(&metadata).unwrap_or_default()),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// Which viewport to answer about.
+#[derive(Debug, Clone, Default, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct WebViewportHomeAddressesQuery {
+    /// The URL of one web viewport. The part up to the port is enough.
+    pub url: Option<String>,
+}
+
+/// `GET /api/v1/web-viewport/home-addresses` lists the addresses at home
+/// that web viewports may show.
+pub async fn get_web_viewport_home_addresses(
+    State(state): State<Arc<AppState>>,
+    ApiQuery(query): ApiQuery<WebViewportHomeAddressesQuery>,
+) -> Response {
+    envelope::ok(
+        state
+            .domains
+            .effects
+            .web_viewport_home_addresses(query.url.as_deref()),
+    )
+}
+
+/// `PUT /api/v1/web-viewport/home-addresses` saves the owner's answer about
+/// one address at home.
+///
+/// Any page at that address can then be shown on the lights, so this takes
+/// the credential that lets an effect onto the network.
+pub async fn set_web_viewport_home_address(
+    State(state): State<Arc<AppState>>,
+    ApiRequestExtension(auth_context): ApiRequestExtension<RequestAuthContext>,
+    ApiJson(answer): ApiJson<SetWebViewportHomeAddressRequest>,
+) -> Response {
+    if !auth_context.can_protected_control() {
+        return DomainError::forbidden(
+            "Allowing a web viewport to show an address at home requires a control credential",
+        )
+        .into_response();
+    }
+    match state
+        .domains
+        .effects
+        .set_web_viewport_home_address(answer)
+        .await
+    {
+        Ok(addresses) => envelope::ok(addresses),
         Err(error) => error.into_response(),
     }
 }

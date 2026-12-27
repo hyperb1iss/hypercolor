@@ -2259,6 +2259,17 @@ Something private an effect reads, which network access would let it send.
 
 One of `keyboard`, `screen`, `audio`, `media`.
 
+<div class="schema-anchor" id="RefusedHomeAddress"></div>
+
+### RefusedHomeAddress
+
+An address at home that a web viewport was kept from showing.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `address` | string | yes | Its host and port. |
+| `can_allow` | boolean | yes | Whether the owner can allow it. Hypercolor's own API stays out of reach. |
+
 <div class="schema-anchor" id="RescanResponse"></div>
 
 ### RescanResponse
@@ -2295,6 +2306,21 @@ Unknown fields are rejected.
 
 Used by [`PUT /api/v1/effects/{id}/network-access`](@/api/rest.md#set_effect_network_access) request.
 
+<div class="schema-anchor" id="SetWebViewportHomeAddressRequest"></div>
+
+### SetWebViewportHomeAddressRequest
+
+Body of `PUT /api/v1/web-viewport/home-addresses`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `address` | string | yes | The host and port the owner was shown. |
+| `allowed` | boolean | yes | Whether web viewports opened for this host may show it. |
+
+Unknown fields are rejected.
+
+Used by [`PUT /api/v1/web-viewport/home-addresses`](@/api/rest.md#set_web_viewport_home_address) request.
+
 <div class="schema-anchor" id="TransitionType"></div>
 
 ### TransitionType
@@ -2309,6 +2335,22 @@ One of these variants, told apart by `type`:
 | `type` | Fields |
 | --- | --- |
 | `"cut"` | none |
+
+<div class="schema-anchor" id="WebViewportHomeAddresses"></div>
+
+### WebViewportHomeAddresses
+
+Addresses at home that web viewports may show.
+
+Pages cannot reach the home network. A web viewport can show an address
+there once the owner allows that exact host and port.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allowed` | array of string | yes | Addresses the owner allowed, sorted. For one viewport these are the ones on the host its URL names. |
+| `refused` | [`RefusedHomeAddress`](@/api/rest-schemas.md#RefusedHomeAddress) or null | no |  |
+
+Used by [`GET /api/v1/web-viewport/home-addresses`](@/api/rest.md#get_web_viewport_home_addresses) response, [`PUT /api/v1/web-viewport/home-addresses`](@/api/rest.md#set_web_viewport_home_address) response.
 
 ## Assets
 

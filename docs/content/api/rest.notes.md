@@ -509,6 +509,46 @@ has started asking for something else since, the answer is refused with `409`
 and nothing changes. An allowed effect that later names another site, or reads
 something new, goes back to no network access until the owner answers again.
 
+# GET /api/v1/web-viewport/home-addresses
+
+Pages cannot reach the home network. A web viewport can show an address there
+once the owner allows that exact host and port. Without `url`, this lists every
+address the owner allowed.
+
+With `url`, the text of one viewport's URL control, `allowed` holds the
+addresses on that host, and `refused` names the one the viewport is kept from.
+A host name that leads home is only known once a viewport has tried it. Its
+layer then fails, and `layer_health_changed` is the event to read this again
+on. Leave out the path and query of the URL, which can hold secrets and make
+no difference here.
+
+`can_allow` is `false` for Hypercolor's own API, which nobody can allow.
+
+# PUT /api/v1/web-viewport/home-addresses
+
+Allows web viewports to show one address on the home network, or stops them.
+Any page at that address can then be shown on the lights and seen by whoever
+can control them.
+
+This needs protected control, the same authority as screen capture. See
+[auth & security](@/api/auth-and-security.md).
+
+```json
+{
+  "address": "homeassistant.lan:8123",
+  "allowed": true
+}
+```
+
+The `address` is a host and a port, with no scheme or path. It covers viewports
+whose own URL names that host, for as long as the page stays there. Effects and
+pages on other sites stay out. The answer takes effect at once: allowing loads
+the page, and stopping closes it along with every connection it had open.
+Clients hear of it through `effect_registry_updated`.
+
+Port 9420 is always refused, and so is the port this installation listens on at
+any of its own addresses.
+
 # POST /api/v1/effects/{id}/apply
 
 Replaces the target zone's whole-zone layers with one new layer running this

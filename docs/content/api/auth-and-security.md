@@ -175,6 +175,8 @@ control authority even when the TCP peer is loopback:
 - `PUT /api/v1/capture/source`
 - `PUT /api/v1/effects/{id}/network-access`, which lets an effect use the
   sites it names
+- `PUT /api/v1/web-viewport/home-addresses`, which lets a web viewport show an
+  address on the home network
 - `GET /api/v1/capture/monitors`
 - `POST /api/v1/config/reset`, and writes to the config keys that start or
   redirect a capture: everything under `capture`, plus `audio.enabled`,

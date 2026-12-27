@@ -357,24 +357,34 @@ async fn protected_capture_routes_reject_unauthenticated_loopback_clients() {
 }
 
 /// A page open in a browser on this computer must not be able to let an
-/// effect onto the network.
+/// effect onto the network, or a web viewport into the home.
 #[tokio::test]
-async fn only_the_owner_answers_an_effect_that_wants_the_network() {
+async fn only_the_owner_opens_the_network_to_a_page() {
     let app = test_app();
-    for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::new(203, 0, 113, 9)] {
-        let mut request =
-            request_from(ip, Method::PUT, "/api/v1/effects/any-effect/network-access");
-        *request.body_mut() = Body::from(r#"{"allowed":true,"sites":["api.example.com"]}"#);
-        request.headers_mut().insert(
-            header::CONTENT_TYPE,
-            "application/json".parse().expect("header should parse"),
-        );
-        let response = app
-            .clone()
-            .oneshot(request)
-            .await
-            .expect("request should complete");
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{ip}");
+    for (path, answer) in [
+        (
+            "/api/v1/effects/any-effect/network-access",
+            r#"{"allowed":true,"sites":["api.example.com"]}"#,
+        ),
+        (
+            "/api/v1/web-viewport/home-addresses",
+            r#"{"allowed":true,"address":"homeassistant.lan:8123"}"#,
+        ),
+    ] {
+        for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::new(203, 0, 113, 9)] {
+            let mut request = request_from(ip, Method::PUT, path);
+            *request.body_mut() = Body::from(answer);
+            request.headers_mut().insert(
+                header::CONTENT_TYPE,
+                "application/json".parse().expect("header should parse"),
+            );
+            let response = app
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("request should complete");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path} from {ip}");
+        }
     }
 }
 
