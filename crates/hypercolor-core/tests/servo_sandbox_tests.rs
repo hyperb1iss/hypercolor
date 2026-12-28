@@ -870,11 +870,11 @@ impl Browser {
     }
 
     /// Render until the page shows, and return that picture.
-    fn show(&mut self) -> hypercolor_types::canvas::Canvas {
+    fn show(&mut self) -> Canvas {
         let deadline = Instant::now() + PAGE_DEADLINE;
         loop {
             let picture = self.render();
-            if picture.pixels().any(|[.., alpha]| alpha > 0) {
+            if shows(&picture) {
                 return picture;
             }
             assert!(Instant::now() < deadline, "no page: {:?}", self.failure());
@@ -898,6 +898,11 @@ impl Browser {
     fn failure(&self) -> Option<String> {
         self.renderer.failure().map(std::borrow::Cow::into_owned)
     }
+}
+
+/// Whether there is anything to see.
+fn shows(picture: &Canvas) -> bool {
+    picture.pixels().any(|[.., alpha]| alpha > 0)
 }
 
 impl Drop for Browser {
@@ -1423,12 +1428,37 @@ fn an_answer_takes_effect_at_once_both_ways() {
     });
     HOME_PLACE.forget();
     assert!(
-        browser.render().pixels().all(|pixel| pixel[3] == 0),
+        !shows(&browser.render()),
         "the page is gone from the first frame on"
     );
     let failure = browser.fail();
     assert!(failure.contains("home network"), "{failure}");
     assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+}
+
+/// An answer is for pages opened after it. The page that shows gets nothing
+/// from it, and stays until a new one can take its place.
+fn a_running_page_cannot_use_a_newer_answer() {
+    let neighbor = HomeAddress::new("page.home.test", HOME_NEIGHBOR.port()).expect("test address");
+    serve(
+        "/looks-again",
+        &format!(
+            "setInterval(() => \
+             fetch('http://{neighbor}/dialed', {{ mode: 'no-cors' }}).catch(() => {{}}), 5);"
+        ),
+    );
+    let _answers = Answers::allow(&[&dashboard()]);
+    let mut browser = Browser::open(&format!("http://{}/looks-again", dashboard()));
+    browser.show();
+
+    let _answers = Answers::allow(&[&dashboard(), &neighbor]);
+    // Nothing renders here, so no new page opens yet.
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(HOME_NEIGHBOR.paths(), Vec::<String>::new());
+    wait_until("no page was opened for the new answer", || {
+        assert!(shows(&browser.render()), "the page before it has gone");
+        !HOME_NEIGHBOR.paths().is_empty()
+    });
 }
 
 /// An IP address at home is refused by its text alone, before anything asks
@@ -1479,6 +1509,113 @@ fn allowing_again_right_after_stopping_loads_a_new_page() {
             HOME_PLACE.open_sockets() == 1
         });
     }
+    assert_eq!(browser.failure(), None);
+}
+
+/// A page has connections home long before it has loaded. This one waits for
+/// a script that never ends.
+fn a_page_still_opening_ends_with_its_answer() {
+    serve(
+        "/never-done",
+        &format!(
+            "new WebSocket('ws://{}{HELD_SOCKET}');
+const script = document.createElement('script');
+script.src = '{HELD_STREAM}';
+document.body.append(script);",
+            dashboard()
+        ),
+    );
+    let mut answers = Answers::allow(&[&dashboard()]);
+    let mut browser = Browser::open(&format!("http://{}/never-done", dashboard()));
+    for _ in 0..10 {
+        wait_until("the page did not start to load", || {
+            browser.render();
+            HOME_PLACE.open_sockets() == 2
+        });
+        drop(answers);
+        let stopped = Instant::now();
+        answers = Answers::allow(&[&dashboard()]);
+        wait_until("the page kept its connections home", || {
+            HOME_PLACE.open_sockets() == 0
+        });
+        // Servo gives up on the page by itself in the end.
+        assert!(
+            stopped.elapsed() < Duration::from_secs(2),
+            "the page kept its connections for {:?}",
+            stopped.elapsed()
+        );
+    }
+    assert_eq!(browser.failure(), None);
+}
+
+/// A page can be ready before the viewport draws again, and the owner change
+/// their mind twice by then.
+fn a_page_from_before_stopping_never_shows() {
+    let paint = |color: &str| {
+        serve(
+            "/painted",
+            &format!("document.body.style.background = '{color}';"),
+        );
+    };
+    paint("rgb(255, 0, 0)");
+    let answers = Answers::allow(&[&dashboard()]);
+    let mut browser = Browser::open(&format!("http://{}/painted", dashboard()));
+    wait_until("the page was not asked for", || {
+        browser.render();
+        !HOME_PLACE.paths().is_empty()
+    });
+    thread::sleep(Duration::from_millis(500));
+
+    paint("rgb(0, 255, 0)");
+    drop(answers);
+    let _answers = Answers::allow(&[&dashboard()]);
+    let picture = browser.show();
+    assert!(
+        picture.pixels().all(|pixel| pixel == [0, 255, 0, 255]),
+        "the page from before shows"
+    );
+    assert_eq!(HOME_PLACE.paths(), ["/painted", "/painted"]);
+}
+
+/// The page of the last URL shows until the next one is ready.
+fn stopping_ends_a_page_that_is_about_to_be_replaced() {
+    serve(
+        "/outgoing",
+        &format!("new WebSocket('ws://{}{HELD_SOCKET}');", dashboard()),
+    );
+    serve("/slow-next", "");
+    let answers = Answers::allow(&[&dashboard()]);
+    let mut browser = Browser::open(&format!("http://{}/outgoing", dashboard()));
+    browser.show();
+    browser.go_to(&format!(
+        "http://page.open.test:{}/slow-next",
+        INTERNET_PLACE.port()
+    ));
+    assert!(shows(&browser.render()), "the page still shows");
+
+    drop(answers);
+    wait_until("the page kept its connection home", || {
+        HOME_PLACE.open_sockets() == 0
+    });
+    assert!(!shows(&browser.render()), "the page is gone");
+    browser.show();
+    assert_eq!(browser.failure(), None);
+}
+
+/// Nothing loads such a page again by itself. Its owner can.
+fn an_answer_is_a_new_attempt_after_a_script_that_never_paused() {
+    serve("/endless-at-home", "for (;;) {}");
+    let answers = Answers::allow(&[&dashboard()]);
+    let mut browser = Browser::open(&format!("http://{}/endless-at-home", dashboard()));
+    browser.set("refresh_interval", ControlValue::Float(0.1));
+    browser.fail();
+    browser.render_for(Duration::from_millis(500));
+    assert_eq!(HOME_PLACE.paths(), ["/endless-at-home"]);
+
+    serve("/endless-at-home", "");
+    drop(answers);
+    let _answers = Answers::allow(&[&dashboard()]);
+    browser.show();
     assert_eq!(browser.failure(), None);
 }
 
@@ -1662,12 +1799,32 @@ const CASES: &[(&str, fn())] = &[
         an_ip_address_at_home_can_be_allowed_too,
     ),
     (
+        "a_running_page_cannot_use_a_newer_answer",
+        a_running_page_cannot_use_a_newer_answer,
+    ),
+    (
+        "a_page_still_opening_ends_with_its_answer",
+        a_page_still_opening_ends_with_its_answer,
+    ),
+    (
+        "a_page_from_before_stopping_never_shows",
+        a_page_from_before_stopping_never_shows,
+    ),
+    (
+        "stopping_ends_a_page_that_is_about_to_be_replaced",
+        stopping_ends_a_page_that_is_about_to_be_replaced,
+    ),
+    (
         "a_refresh_ends_the_page_before_it",
         a_refresh_ends_the_page_before_it,
     ),
     (
         "a_withdrawn_answer_leaves_no_connection_to_reuse",
         a_withdrawn_answer_leaves_no_connection_to_reuse,
+    ),
+    (
+        "an_answer_is_a_new_attempt_after_a_script_that_never_paused",
+        an_answer_is_a_new_attempt_after_a_script_that_never_paused,
     ),
 ];
 
