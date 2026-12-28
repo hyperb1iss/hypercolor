@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use hypercolor_core::effect::RescanReport;
 use hypercolor_core::effect::home_access::{self, DEFAULT_API_PORT, HomeRefusal};
@@ -26,8 +26,10 @@ pub(crate) const HOME_ADDRESSES_FILE: &str = "web-viewport-home-addresses.json";
 /// One installation's answers, and the file they are kept in.
 #[derive(Debug, Clone)]
 pub(crate) struct HomeAddressAnswers {
-    file: PathBuf,
-    allowed: Arc<Mutex<BTreeSet<HomeAddress>>>,
+    /// Locked while an answer is given and saved, so that answers follow one
+    /// another. A disk can take its time, and reading them never waits for it.
+    file: Arc<Mutex<PathBuf>>,
+    allowed: Arc<RwLock<BTreeSet<HomeAddress>>>,
 }
 
 impl HomeAddressAnswers {
@@ -35,8 +37,11 @@ impl HomeAddressAnswers {
     /// [`Self::put_in_force`].
     pub(crate) fn load(data_dir: &Path) -> Self {
         let file = data_dir.join(HOME_ADDRESSES_FILE);
-        let allowed = Arc::new(Mutex::new(answers::read(&file)));
-        Self { file, allowed }
+        let allowed = Arc::new(RwLock::new(answers::read(&file)));
+        Self {
+            file: Arc::new(Mutex::new(file)),
+            allowed,
+        }
     }
 
     /// Hold every page in this process to these answers.
@@ -46,9 +51,17 @@ impl HomeAddressAnswers {
 
     fn allowed(&self) -> BTreeSet<HomeAddress> {
         self.allowed
-            .lock()
+            .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    fn change(&self, allowed: &BTreeSet<HomeAddress>) {
+        home_access::set_allowed(allowed.clone());
+        self.allowed
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(allowed);
     }
 
     /// Save an answer and hold pages to it. This writes a file.
@@ -56,19 +69,18 @@ impl HomeAddressAnswers {
     /// A yes counts once it is saved. A no counts even if saving it fails,
     /// and the error says that it may not survive a restart.
     fn set(&self, address: HomeAddress, allow: bool) -> Result<(), DomainError> {
-        let mut allowed = self.allowed.lock().unwrap_or_else(PoisonError::into_inner);
+        let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let allowed = self.allowed();
         let mut next = allowed.clone();
         if allow {
             next.insert(address);
-            answers::save(&self.file, &next, Some(&allowed))?;
-            home_access::set_allowed(next.clone());
-            *allowed = next;
+            answers::save(&file, &next, Some(&allowed))?;
+            self.change(&next);
             Ok(())
         } else {
             next.remove(&address);
-            home_access::set_allowed(next.clone());
-            *allowed = next;
-            answers::save(&self.file, &*allowed, None).map_err(|error| {
+            self.change(&next);
+            answers::save(&file, &next, None).map_err(|error| {
                 tracing::warn!(%address, %error, "Could not save a withdrawn answer");
                 DomainError::service_unavailable(format!(
                     "Web viewports can no longer show {address}, but that could not be saved. \
@@ -184,7 +196,8 @@ mod tests {
         let answers = HomeAddressAnswers::load(dir.path());
         answers.set(address(), true).expect("the answer saves");
 
-        let writer = crate::persistence::AtomicFileWriter::new(&answers.file).expect("writer");
+        let file = answers.file.lock().expect("file").clone();
+        let writer = crate::persistence::AtomicFileWriter::new(&file).expect("writer");
         // The second failure is the one of putting the old answers back.
         for failures in [1, 2] {
             writer.set_injected_replace_failures(failures);
@@ -201,10 +214,24 @@ mod tests {
         }
     }
 
+    /// The interface reads them on a thread that has other work to do.
+    #[test]
+    fn reading_the_answers_does_not_wait_for_the_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let answers = HomeAddressAnswers::load(dir.path());
+        answers.set(address(), true).expect("the answer saves");
+        let _saving = answers.file.lock().expect("file");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let reader = answers.clone();
+        std::thread::spawn(move || sender.send(reader.allowed()));
+        let read = receiver.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(read, Ok(BTreeSet::from([address()])));
+    }
+
     #[test]
     fn only_a_yes_waits_to_be_saved() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut answers = HomeAddressAnswers::load(dir.path());
+        let answers = HomeAddressAnswers::load(dir.path());
         answers.set(address(), true).expect("the answer saves");
         assert_eq!(
             HomeAddressAnswers::load(dir.path()).allowed(),
@@ -212,7 +239,7 @@ mod tests {
         );
 
         // Nothing can be written below a file.
-        answers.file = answers.file.join("answers.json");
+        answers.file.lock().expect("file").push("answers.json");
         answers
             .set("nas.lan:5000".parse().expect("address"), true)
             .expect_err("the answer cannot be saved");
