@@ -40,6 +40,7 @@ use hypercolor_core::effect::{
     servo_runtime_poison_reason, shutdown_servo_runtime,
 };
 use hypercolor_types::audio::AudioData;
+use hypercolor_types::canvas::Canvas;
 use hypercolor_types::control::{ControlDeltaBatch, ControlId, ControlValue, SetRevision};
 use hypercolor_types::effect::{EffectCategory, EffectId, EffectMetadata, EffectSource};
 use hypercolor_types::effect_network::EffectNetwork;
@@ -97,6 +98,9 @@ struct Place {
 
 /// The path that answers a WebSocket and keeps it.
 const HELD_SOCKET: &str = "/held-socket";
+
+/// An event stream that lasts as long as its page does.
+const HELD_STREAM: &str = "/held-stream";
 
 impl Place {
     /// Listen on `ip` and answer plain HTTP requests with `answer`.
@@ -230,22 +234,33 @@ fn greet(
         return;
     }
     let read = stream.read(&mut buffer).unwrap_or(0);
-    if buffer.starts_with(b"GET ") || buffer.starts_with(b"POST ") {
-        let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-        let mut response = answer(&request);
-        let _ = stream.write_all(response.as_bytes());
-        // A kept connection takes more requests. Each is a greeting too.
-        let _ = stream.set_read_timeout(None);
-        while !response.contains(CLOSE) {
-            let read = stream.read(&mut buffer).unwrap_or(0);
-            if read == 0 {
-                break;
+    let mut request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+    // A kept connection takes more requests. Each is a greeting too.
+    while request.starts_with("GET ") || request.starts_with("POST ") {
+        if asked_path(&request) == HELD_STREAM {
+            held.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
+            while stream.write_all(b"data: tick\n\n").is_ok() {
+                thread::sleep(Duration::from_millis(20));
             }
-            let request = buffer[..read].to_vec();
-            response = answer(&String::from_utf8_lossy(&request));
-            recorded.lock().expect("greetings").push(request);
-            let _ = stream.write_all(response.as_bytes());
+            held.fetch_sub(1, Ordering::SeqCst);
+            return;
         }
+        let response = answer(&request);
+        let _ = stream.write_all(response.as_bytes());
+        if response.contains(CLOSE) {
+            return;
+        }
+        let _ = stream.set_read_timeout(None);
+        let read = stream.read(&mut buffer).unwrap_or(0);
+        if read == 0 {
+            return;
+        }
+        recorded
+            .lock()
+            .expect("greetings")
+            .push(buffer[..read].to_vec());
+        request = String::from_utf8_lossy(&buffer[..read]).into_owned();
     }
 }
 
@@ -821,10 +836,14 @@ impl Browser {
     }
 
     fn go_to(&mut self, url: &str) {
-        let changes = [(ControlId::from("url"), ControlValue::Text(url.to_owned()))];
+        self.set("url", ControlValue::Text(url.to_owned()));
+    }
+
+    fn set(&mut self, control: &str, value: ControlValue) {
+        let changes = [(ControlId::from(control), value)];
         self.renderer
             .apply_controls(&ControlDeltaBatch::new(SetRevision::default(), 0, &changes))
-            .expect("the browser effect should take a URL");
+            .expect("the browser effect should take the control");
     }
 
     fn render_until(&mut self, done: impl FnMut() -> bool) {
@@ -839,9 +858,14 @@ impl Browser {
         }
     }
 
-    fn render(&mut self) -> hypercolor_types::canvas::Canvas {
+    fn render(&mut self) -> Canvas {
+        self.render_after(1.0 / 60.0)
+    }
+
+    /// The next frame, `seconds` after the last one by the effect's clock.
+    fn render_after(&mut self, seconds: f32) -> Canvas {
         self.frames
-            .render(&mut self.renderer, 1.0 / 60.0, &AudioData::silence())
+            .render(&mut self.renderer, seconds, &AudioData::silence())
             .expect("the browser effect should render")
     }
 
@@ -1451,6 +1475,51 @@ fn allowing_again_right_after_stopping_loads_a_new_page() {
     assert_eq!(browser.failure(), None);
 }
 
+/// Servo keeps a page it navigated away from, with its scripts and streams. A
+/// refresh has to end that page, and still show the same picture throughout
+/// and keep the page signed in.
+fn a_refresh_ends_the_page_before_it() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    serve(
+        "/refreshed",
+        &format!(
+            "document.body.style.background = 'rgb(200, 40, 120)';
+fetch(`/signed-in/${{document.cookie.includes('signedIn')}}/${{'signedIn' in localStorage}}`);
+document.cookie = 'signedIn=1; path=/';
+localStorage.signedIn = 1;
+new EventSource('{HELD_STREAM}');"
+        ),
+    );
+    let mut browser = Browser::open(&format!("http://{}/refreshed", dashboard()));
+    browser.render_until(|| HOME_PLACE.open_sockets() == 1);
+    let picture = browser.render();
+    assert!(
+        picture.pixels().all(|pixel| pixel[3] == 255),
+        "the page shows"
+    );
+
+    browser.set("refresh_interval", ControlValue::Float(1.0));
+    HOME_PLACE.forget();
+    for _ in 0..5 {
+        let mut frame = browser.render_after(1.1);
+        for _ in 0..20 {
+            assert!(
+                frame.as_rgba_bytes() == picture.as_rgba_bytes(),
+                "the picture changed during a refresh"
+            );
+            thread::sleep(Duration::from_millis(16));
+            frame = browser.render();
+        }
+    }
+    let paths = HOME_PLACE.paths();
+    let times = |path: &str| paths.iter().filter(|asked| *asked == path).count();
+    assert_eq!(times("/refreshed"), 5, "{paths:?}");
+    assert_eq!(times("/signed-in/true/true"), 5, "{paths:?}");
+    wait_until("a page outlived its refresh", || {
+        HOME_PLACE.open_sockets() == 1
+    });
+}
+
 /// Every connection to home was opened for a page that may have it. None is
 /// kept for a page that asks after the answer is gone.
 fn a_withdrawn_answer_leaves_no_connection_to_reuse() {
@@ -1584,6 +1653,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "an_ip_address_at_home_can_be_allowed_too",
         an_ip_address_at_home_can_be_allowed_too,
+    ),
+    (
+        "a_refresh_ends_the_page_before_it",
+        a_refresh_ends_the_page_before_it,
     ),
     (
         "a_withdrawn_answer_leaves_no_connection_to_reuse",
