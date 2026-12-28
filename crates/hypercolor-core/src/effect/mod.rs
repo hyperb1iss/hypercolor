@@ -9,6 +9,7 @@ pub mod builtin;
 mod bundle;
 pub mod console;
 mod factory;
+pub mod home_access;
 mod lightscript;
 mod loader;
 pub mod media;
@@ -53,10 +54,10 @@ pub use pool::{EffectPool, PreparedEffectPoolReconcile};
 pub use registry::{EffectEntry, EffectRegistry, RescanReport};
 #[cfg(feature = "servo")]
 pub use servo::{
-    ConsoleMessage, HypercolorWebViewDelegate, ServoMemoryReport, ServoMemoryReportKind,
-    ServoMemoryReportSnapshot, ServoMemoryReportTotals, ServoProcessMemoryReport, ServoRenderer,
-    ServoTelemetrySnapshot, servo_memory_report_snapshot, servo_runtime_poison_reason,
-    servo_telemetry_snapshot, shutdown_servo_runtime,
+    CONNECTION_POLICY, ConsoleMessage, HypercolorWebViewDelegate, ServoMemoryReport,
+    ServoMemoryReportKind, ServoMemoryReportSnapshot, ServoMemoryReportTotals,
+    ServoProcessMemoryReport, ServoRenderer, ServoTelemetrySnapshot, servo_memory_report_snapshot,
+    servo_runtime_poison_reason, servo_telemetry_snapshot, shutdown_servo_runtime,
 };
 #[cfg(feature = "servo-gpu-import")]
 pub use servo::{

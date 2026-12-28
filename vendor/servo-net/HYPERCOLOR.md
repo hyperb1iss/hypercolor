@@ -32,19 +32,37 @@ connection knows the address, and Servo gives embedders no say there.
 ### 1. Ask the embedder about every address before connecting to it
 
 Files: `guarded_connect.rs` (new), `lib.rs`, `connector.rs`
-(`ServoHttpConnector`), and `websocket_loader.rs`.
+(`ServoHttpConnector` and `create_http_client`), `http_loader.rs`
+(`HttpState.home_client` and `http_network_fetch`), `resource_thread.rs`,
+`websocket_loader.rs`, and `tests/main.rs`.
 
 `servo-net` opens TCP connections in two places, the HTTP connector and the
 WebSocket loader, and no other Servo 0.9.0 crate this build enables opens
 one. Both now call `guarded_connect::connect`, which resolves the name, asks
-the filter set through `set_address_filter` about each address, and dials
+the policy set through `set_connection_policy` about each address, and dials
 the address it asked about. There is no second lookup to answer
-differently. Until a filter is set, every connection is refused.
+differently. Until a policy is set, every connection is refused.
+
+An owner may let one page reach one host and port at home. So the policy is
+told the host and port a connection is for, and whether the page that asked
+may use such an answer: `may_reach_home` is asked with the webview of the
+request, before the connection opens. The host and port alone would not do.
+A connection another page has on its way could arrive just after the owner
+answers.
+
+Servo pools HTTP connections by host and port, whoever opened them. Pages
+that `may_reach_home` said yes to therefore get a client of their own, and
+no other page is ever handed a connection from its pool. That client is
+otherwise the same.
+
+`document_failed` tells the embedder which address kept a webview's main
+frame from loading. Servo shows an error page for it and reports the load as
+finished.
 
 The connect timeout still follows `network_connection_timeout`. Addresses
 are still tried one after another: upstream turned Happy Eyeballs off.
 
-A proxy would hide the real address from the filter, so Hypercolor starts
+A proxy would hide the real address from the policy, so Hypercolor starts
 Servo without one.
 
 ### 2. Report the URL a redirect leads to

@@ -30,7 +30,7 @@ use servo::{
 };
 #[cfg(feature = "servo-gpu-import")]
 use tracing::warn;
-use tracing::{debug, trace};
+use tracing::{debug, info, trace};
 
 use super::delegate::{HypercolorWebViewDelegate, PagelessLoads};
 #[cfg(feature = "servo-gpu-import")]
@@ -42,6 +42,7 @@ use super::gpu_import_backend::{
     failure_should_clear_importer as servo_gpu_import_failure_should_clear_importer,
     record_imported_frame,
 };
+use super::home_page::{CONNECTION_POLICY, ChosenPage};
 use super::memory::ServoMemoryReportSnapshot;
 use super::page_access::PageAccess;
 #[cfg(feature = "servo-gpu-import")]
@@ -55,6 +56,7 @@ use super::worker_client::{
     ServoWorkerClientSharedState, WORKER_READY_TIMEOUT, WorkerCommand,
 };
 use crate::effect::console::EffectConsoleSource;
+use crate::effect::home_access::Answers;
 use crate::effect::servo_bootstrap::{ServoPlatformHost, ServoRenderingContextHandle};
 use crate::effect::traits::EffectRenderOutput;
 #[cfg(feature = "servo-gpu-import")]
@@ -80,6 +82,7 @@ pub(super) use runtime_html::{
     cleanup_runtime_html_path, effect_is_audio_reactive, prepare_runtime_html_source,
 };
 use scheduler::{PendingRenderCommand, ScheduledServoWork, ServoWorkerScheduler};
+pub(crate) use shared::home_answers_changed;
 #[cfg(test)]
 use shared::shared_worker_acquisition_allowed;
 #[cfg(test)]
@@ -93,7 +96,8 @@ pub(super) use shared::{
 pub use shared::{
     servo_memory_report_snapshot, servo_runtime_poison_reason, shutdown_servo_runtime,
 };
-use wake::{ServoEventLoopWaker, ServoWakeSignal, WakingSender};
+pub(super) use wake::ServoWakeSignal;
+use wake::{ServoEventLoopWaker, WakingSender};
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// A web page's share of the one worker. Every other page waits meanwhile.
@@ -342,6 +346,8 @@ struct ServoSession {
     animation_frame_misses: u32,
     delegate: Rc<HypercolorWebViewDelegate>,
     loaded_html_path: Option<PathBuf>,
+    /// The web page in the webview. `None` for an effect.
+    chosen_page: Option<Arc<ChosenPage>>,
     script_buffer: String,
     readback_buffers: ServoReadbackBuffers,
     #[cfg(feature = "servo-gpu-import")]
@@ -412,7 +418,7 @@ impl ServoWorkerRuntime {
         install_rustls_provider();
 
         // Servo refuses every connection until this is set.
-        net::guarded_connect::set_address_filter(crate::internet_address::is_outside_home);
+        net::guarded_connect::set_connection_policy(CONNECTION_POLICY);
 
         let wake_signal = Arc::new(ServoWakeSignal::default());
         let servo = ServoBuilder::default()
@@ -434,6 +440,7 @@ impl ServoWorkerRuntime {
         client_state: Arc<ServoWorkerClientSharedState>,
     ) {
         let mut scheduler = ServoWorkerScheduler::default();
+        client_state.set_wake_signal(Arc::clone(&self.wake_signal));
 
         loop {
             if scheduler.is_empty() {
@@ -470,6 +477,8 @@ impl ServoWorkerRuntime {
                 }
             }
 
+            self.close_withdrawn_pages();
+
             let Some(work) = scheduler.next() else {
                 continue;
             };
@@ -502,6 +511,7 @@ impl ServoWorkerRuntime {
                 ScheduledServoWork::Command(WorkerCommand::LoadUrl {
                     session_id,
                     url,
+                    answers,
                     wanted,
                     width,
                     height,
@@ -510,7 +520,7 @@ impl ServoWorkerRuntime {
                     let result = if wanted.strong_count() == 0 {
                         Err(anyhow!("nobody waits for this page any more"))
                     } else {
-                        self.load_url(session_id, &url, width, height)
+                        self.load_url(session_id, &url, answers, width, height)
                     };
                     let _ = response_tx.send(result);
                 }
@@ -572,6 +582,7 @@ impl ServoWorkerRuntime {
                         self.servo.spin_event_loop();
                     }
                 }
+                ScheduledServoWork::Command(WorkerCommand::HomeAnswersChanged) => {}
                 ScheduledServoWork::Command(WorkerCommand::MemoryReport { response_tx }) => {
                     let result = self.memory_report();
                     let _ = response_tx.send(result);
@@ -643,6 +654,7 @@ impl ServoWorkerRuntime {
                 animation_frame_misses: 0,
                 delegate,
                 loaded_html_path: None,
+                chosen_page: None,
                 script_buffer: String::new(),
                 readback_buffers: ServoReadbackBuffers::default(),
                 #[cfg(feature = "servo-gpu-import")]
@@ -739,6 +751,29 @@ impl ServoWorkerRuntime {
         Ok(())
     }
 
+    /// Close every page that was opened with an answer the owner has taken
+    /// back since. Its viewport finds that out by itself.
+    fn close_withdrawn_pages(&mut self) {
+        let withdrawn: Vec<ServoSessionId> = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| {
+                session
+                    .chosen_page
+                    .as_ref()
+                    .is_some_and(|page| page.lost_an_answer())
+            })
+            .map(|(session_id, _)| *session_id)
+            .collect();
+        for session_id in withdrawn {
+            info!(
+                ?session_id,
+                "Closing a web page the owner no longer allows from home"
+            );
+            let _ = self.destroy_session(session_id);
+        }
+    }
+
     fn navigate_webview(
         &mut self,
         session_id: ServoSessionId,
@@ -827,20 +862,30 @@ impl ServoWorkerRuntime {
         &mut self,
         session_id: ServoSessionId,
         url: &str,
+        answers: Answers,
         width: u32,
         height: u32,
     ) -> Result<()> {
         self.resize_if_needed(session_id, width, height)?;
         let parsed_url = Url::parse(url).with_context(|| format!("failed to parse URL '{url}'"))?;
+        let page = ChosenPage::open(self.active_webview(session_id)?.id(), &parsed_url, answers);
         let session = self.session_mut(session_id)?;
         session.loaded_html_path = None;
+        session.chosen_page = Some(Arc::clone(&page));
         // Arbitrary web pages are not effects; their console stays out of
         // the effect journal.
         session.delegate.set_console_source(None);
-        session.delegate.set_access(PageAccess::Web);
+        session
+            .delegate
+            .set_access(PageAccess::Web(Arc::clone(&page)));
         debug!(url = %parsed_url, "Loading Servo URL");
-        if let Err(error) = self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT)
-        {
+        let loaded = self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT);
+        // Servo shows an error page of its own for an address it could not
+        // reach, and calls that loaded.
+        if let Some(refusal) = page.home_refusal() {
+            return Err(refusal.into());
+        }
+        if let Err(error) = loaded {
             let error = match self.check_page_busy(session_id) {
                 Err(busy) if busy.is::<PageBusy>() => error.context(PageBusy),
                 _ => error,
@@ -1341,7 +1386,12 @@ impl ServoWorkerRuntime {
 
         loop {
             self.servo.spin_event_loop();
-            let delegate = self.session(session_id)?.delegate.clone();
+            self.close_withdrawn_pages();
+            let delegate = self
+                .session(session_id)
+                .context("the page was closed while it was loading")?
+                .delegate
+                .clone();
             let loaded = delegate.is_page_loaded();
             let last_url = delegate.last_url();
             let url_matches = load_completion_url_matches(expected_url, last_url.as_deref());
@@ -1353,6 +1403,9 @@ impl ServoWorkerRuntime {
                     "Servo page load completed"
                 );
                 return Ok(());
+            }
+            if let Some(refusal) = delegate.refused_redirect() {
+                bail!("the page redirects to an address it may not open: {refusal}");
             }
 
             if Instant::now() >= deadline {

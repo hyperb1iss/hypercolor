@@ -130,6 +130,9 @@ pub struct HttpState {
     pub cors_cache: RwLock<CorsCache>,
     pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
     pub client: ServoClient,
+    /// Serves pages that may reach the home network. Its connections stay in
+    /// a pool of their own, so no other page is handed one.
+    pub home_client: ServoClient,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 }
@@ -2280,9 +2283,10 @@ async fn http_network_fetch(
         // Let connection be the result of obtaining a connection, given networkPartitionKey,
         // request’s current URL, includeCredentials, and newConnection.
         _ => {
+            let home = crate::guarded_connect::may_reach_home(&fetch_params.request, &url);
             let response_future = obtain_response(
                 fetch_params,
-                &context.state.client,
+                if home { &context.state.home_client } else { &context.state.client },
                 &url,
                 body,
                 Some(&request_id),
@@ -2293,7 +2297,10 @@ async fn http_network_fetch(
             // This will only get the headers, the body is read later
             let (response_stream, msg) = match response_future.await {
                 Ok(wrapped_response) => wrapped_response,
-                Err(error) => return Response::network_error(error),
+                Err(error) => {
+                    crate::guarded_connect::note_failed_load(&fetch_params.request, &url);
+                    return Response::network_error(error);
+                },
             };
             (response_stream, msg)
         },

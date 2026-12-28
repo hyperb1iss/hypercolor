@@ -28,7 +28,9 @@ use std::time::{Duration, Instant};
 
 use super::memory::ServoMemoryReportSnapshot;
 use super::page_access::PageAccess;
+use super::worker::ServoWakeSignal;
 use crate::effect::console::EffectConsoleSource;
+use crate::effect::home_access::Answers;
 use crate::effect::traits::EffectRenderOutput;
 use anyhow::{Context, Result, bail};
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
@@ -186,6 +188,8 @@ pub(super) enum WorkerCommand {
     LoadUrl {
         session_id: ServoSessionId,
         url: String,
+        /// The owner's answers the page may use, from when its load started.
+        answers: Answers,
         wanted: Weak<()>,
         width: u32,
         height: u32,
@@ -218,6 +222,9 @@ pub(super) enum WorkerCommand {
         session_id: ServoSessionId,
         throttled: bool,
     },
+    /// The owner changed which addresses at home viewports may show. The
+    /// worker looks for that between commands, so this only wakes it.
+    HomeAnswersChanged,
     MemoryReport {
         response_tx: SyncSender<Result<ServoMemoryReportSnapshot>>,
     },
@@ -409,6 +416,8 @@ pub(super) struct ServoWorkerClientSharedState {
     started_commands: AtomicU64,
     deferred_destroys: Mutex<HashSet<ServoSessionId>>,
     deferred_shutdown: Mutex<Option<SyncSender<()>>>,
+    /// Interrupts the worker while it waits for a page.
+    wake_signal: OnceLock<Arc<ServoWakeSignal>>,
 }
 
 impl ServoWorkerClientSharedState {
@@ -422,6 +431,17 @@ impl ServoWorkerClientSharedState {
             started_commands: AtomicU64::new(0),
             deferred_destroys: Mutex::new(HashSet::new()),
             deferred_shutdown: Mutex::new(None),
+            wake_signal: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn set_wake_signal(&self, signal: Arc<ServoWakeSignal>) {
+        let _ = self.wake_signal.set(signal);
+    }
+
+    fn interrupt_wait(&self) {
+        if let Some(signal) = self.wake_signal.get() {
+            signal.wake();
         }
     }
 
@@ -669,6 +689,7 @@ impl ServoWorkerClient {
         &self,
         session_id: ServoSessionId,
         url: &str,
+        answers: Answers,
         wanted: Weak<()>,
         width: u32,
         height: u32,
@@ -680,6 +701,7 @@ impl ServoWorkerClient {
             WorkerCommand::LoadUrl {
                 session_id,
                 url: url.to_owned(),
+                answers,
                 wanted,
                 width,
                 height,
@@ -857,6 +879,17 @@ impl ServoWorkerClient {
             },
             "set-throttled",
         )
+    }
+
+    /// Make the worker look at the owner's answers now, also in the middle of
+    /// a page load. A full queue means it is awake and will.
+    pub(super) fn home_answers_changed(&self) {
+        if let Err(error) =
+            self.try_send_command(WorkerCommand::HomeAnswersChanged, "home-answers-changed")
+        {
+            tracing::debug!(%error, "Servo worker is busy and will find the new answers itself");
+        }
+        self.shared.interrupt_wait();
     }
 
     pub(super) fn memory_report(&self) -> Result<ServoMemoryReportSnapshot> {

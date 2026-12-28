@@ -14,28 +14,94 @@ use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use net_traits::request::Request;
+use servo_base::id::WebViewId;
 use servo_config::pref;
+use servo_url::ServoUrl;
 use tokio::net::TcpStream;
 
-/// Whether a page may connect to an address.
-pub type AddressFilter = fn(IpAddr) -> bool;
+use crate::request_interceptor::is_for_main_frame;
 
-static ADDRESS_FILTER: OnceLock<AddressFilter> = OnceLock::new();
-
-/// Set the filter for every connection this process opens for a page. The
-/// first call wins. Until there is one, every connection is refused.
-pub fn set_address_filter(filter: AddressFilter) {
-    let _ = ADDRESS_FILTER.set(filter);
+/// Where a page asks to connect to.
+#[derive(Clone, Copy, Debug)]
+pub struct Destination<'a> {
+    /// The host as the page's URL names it.
+    pub host: &'a str,
+    pub port: u16,
+    /// Whether [`ConnectionPolicy::may_reach_home`] said yes to the page that
+    /// asks.
+    pub home: bool,
 }
 
-/// Resolve `host` and connect to the first address that is allowed and
+/// What the embedder decides about the connections pages open.
+#[derive(Clone, Copy)]
+pub struct ConnectionPolicy {
+    /// Whether a page may connect to an address its destination resolved to.
+    pub allows: fn(Destination<'_>, IpAddr) -> bool,
+    /// Whether the page in a webview may reach this host and port on the home
+    /// network.
+    pub may_reach_home: fn(WebViewId, &str, u16) -> bool,
+    /// Told when the document of a webview's main frame could not be fetched
+    /// from a host and port.
+    pub document_failed: fn(WebViewId, &str, u16),
+}
+
+static CONNECTION_POLICY: OnceLock<ConnectionPolicy> = OnceLock::new();
+
+/// Set the policy for every connection this process opens for a page. The
+/// first call wins. Until there is one, every connection is refused.
+pub fn set_connection_policy(policy: ConnectionPolicy) {
+    let _ = CONNECTION_POLICY.set(policy);
+}
+
+/// Whether the page behind `request` may reach `url` on the home network.
+pub(crate) fn may_reach_home(request: &Request, url: &ServoUrl) -> bool {
+    match (
+        CONNECTION_POLICY.get(),
+        request.target_webview_id,
+        url.host_str(),
+        url.port_or_known_default(),
+    ) {
+        (Some(policy), Some(webview), Some(host), Some(port)) => {
+            (policy.may_reach_home)(webview, host, port)
+        },
+        _ => false,
+    }
+}
+
+/// Tell the embedder that `url` could not be fetched, if it is what the main
+/// frame of a webview was about to show.
+pub(crate) fn note_failed_load(request: &Request, url: &ServoUrl) {
+    if !is_for_main_frame(request) {
+        return;
+    }
+    if let (Some(policy), Some(webview), Some(host), Some(port)) = (
+        CONNECTION_POLICY.get(),
+        request.target_webview_id,
+        url.host_str(),
+        url.port_or_known_default(),
+    ) {
+        (policy.document_failed)(webview, host, port);
+    }
+}
+
+/// Resolve `dialed_host` and connect to the first address that is allowed and
 /// answers. The address that was checked is the address that is dialed.
-pub(crate) async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
+///
+/// `dialed_host` differs from the destination's host only when a hosts file
+/// replaces it.
+pub(crate) async fn connect(
+    destination: Destination<'_>,
+    dialed_host: &str,
+) -> io::Result<TcpStream> {
+    let dialed_host = dialed_host.trim_start_matches('[').trim_end_matches(']');
     let timeout = Duration::from_secs(pref!(network_connection_timeout));
     let mut last_error = None;
-    for address in tokio::net::lookup_host((host, port)).await? {
-        if !ADDRESS_FILTER.get().is_some_and(|allows| allows(address.ip())) {
+    for address in tokio::net::lookup_host((dialed_host, destination.port)).await? {
+        if !CONNECTION_POLICY
+            .get()
+            .is_some_and(|policy| (policy.allows)(destination, address.ip()))
+        {
             last_error = Some(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "pages may not connect to this address",

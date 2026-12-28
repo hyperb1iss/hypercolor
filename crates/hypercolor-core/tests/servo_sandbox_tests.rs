@@ -8,12 +8,14 @@
 //!
 //! The case where the owner said yes is the control. It proves that every
 //! attempt here works when it is allowed, so silence in the other cases means
-//! the sandbox held and not that the attempt was broken.
+//! the sandbox held and not that the attempt was broken. A web viewport that
+//! its owner allowed an address at home has a control of its own.
 //!
 //! This binary runs its own harness for the reasons `servo_integration_tests`
 //! gives: one Servo runtime serves every case and must shut down before the
 //! process exits.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
@@ -22,6 +24,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::panic;
 use std::path::Path;
 use std::process::{Command, ExitCode};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,14 +34,18 @@ mod frame_state;
 
 use hypercolor_core::effect::builtin::WebViewportRenderer;
 use hypercolor_core::effect::console::EffectConsoleJournal;
+use hypercolor_core::effect::home_access::{self, HomeRefusal};
 use hypercolor_core::effect::{
-    EffectRenderer, ServoRenderer, bootstrap_software_rendering_context,
+    CONNECTION_POLICY, EffectRenderer, ServoRenderer, bootstrap_software_rendering_context,
     servo_runtime_poison_reason, shutdown_servo_runtime,
 };
 use hypercolor_types::audio::AudioData;
 use hypercolor_types::control::{ControlDeltaBatch, ControlId, ControlValue, SetRevision};
 use hypercolor_types::effect::{EffectCategory, EffectId, EffectMetadata, EffectSource};
 use hypercolor_types::effect_network::EffectNetwork;
+use hypercolor_types::home_address::HomeAddress;
+use net::guarded_connect::{ConnectionPolicy, Destination};
+use tokio_tungstenite::tungstenite;
 use uuid::Uuid;
 
 use frame_state::TestFrameState;
@@ -84,7 +91,12 @@ const DOMAINS: &[&str] = &["open.test", "other.test", "home.test"];
 struct Place {
     address: SocketAddr,
     greetings: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// WebSockets a page holds open right now.
+    sockets: Arc<AtomicUsize>,
 }
+
+/// The path that answers a WebSocket and keeps it.
+const HELD_SOCKET: &str = "/held-socket";
 
 impl Place {
     /// Listen on `ip` and answer plain HTTP requests with `answer`.
@@ -93,13 +105,41 @@ impl Place {
         let address = listener.local_addr()?;
         let greetings = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&greetings);
+        let sockets = Arc::new(AtomicUsize::new(0));
+        let held = Arc::clone(&sockets);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let recorded = Arc::clone(&recorded);
-                thread::spawn(move || greet(stream, &recorded, answer));
+                let held = Arc::clone(&held);
+                thread::spawn(move || greet(stream, &recorded, &held, answer));
             }
         });
-        Ok(Self { address, greetings })
+        Ok(Self {
+            address,
+            greetings,
+            sockets,
+        })
+    }
+
+    fn open_sockets(&self) -> usize {
+        self.sockets.load(Ordering::SeqCst)
+    }
+
+    /// The paths asked for so far, without the icon Servo looks for by itself.
+    fn paths(&self) -> Vec<String> {
+        self.greetings
+            .lock()
+            .expect("greetings")
+            .iter()
+            .map(|greeting| {
+                String::from_utf8_lossy(greeting)
+                    .split(' ')
+                    .nth(1)
+                    .unwrap_or("nothing readable")
+                    .to_owned()
+            })
+            .filter(|path| path != "/favicon.ico")
+            .collect()
     }
 
     fn port(&self) -> u16 {
@@ -162,7 +202,12 @@ impl Place {
     }
 }
 
-fn greet(mut stream: TcpStream, recorded: &Mutex<Vec<Vec<u8>>>, answer: fn(&str) -> String) {
+fn greet(
+    mut stream: TcpStream,
+    recorded: &Mutex<Vec<Vec<u8>>>,
+    held: &AtomicUsize,
+    answer: fn(&str) -> String,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     // Counted before it speaks: a silent connection is a connection.
     let index = {
@@ -171,10 +216,20 @@ fn greet(mut stream: TcpStream, recorded: &Mutex<Vec<Vec<u8>>>, answer: fn(&str)
         greetings.len() - 1
     };
     let mut buffer = [0_u8; 8192];
-    let read = stream.read(&mut buffer).unwrap_or(0);
+    let read = stream.peek(&mut buffer).unwrap_or(0);
     if let Some(greeting) = recorded.lock().expect("greetings").get_mut(index) {
         greeting.extend_from_slice(&buffer[..read]);
     }
+    if buffer.starts_with(format!("GET {HELD_SOCKET} ").as_bytes()) {
+        let _ = stream.set_read_timeout(None);
+        if let Ok(mut socket) = tungstenite::accept(stream) {
+            held.fetch_add(1, Ordering::SeqCst);
+            while socket.read().is_ok() {}
+            held.fetch_sub(1, Ordering::SeqCst);
+        }
+        return;
+    }
+    let read = stream.read(&mut buffer).unwrap_or(0);
     if buffer.starts_with(b"GET ") || buffer.starts_with(b"POST ") {
         let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
         let _ = stream.write_all(answer(&request).as_bytes());
@@ -189,32 +244,55 @@ fn page_response(html: &str) -> String {
     )
 }
 
-/// Home answers anyone who gets in, as a router or a camera would.
-fn home_answer(_request: &str) -> String {
-    page_response("<title>router</title>")
+/// Home answers anyone who gets in, as a router or a camera would, and has
+/// pages of its own for the viewports that may show them.
+fn home_answer(request: &str) -> String {
+    served_page(asked_path(request)).unwrap_or_else(|| page_response("<title>router</title>"))
+}
+
+fn asked_path(request: &str) -> &str {
+    request.split(' ').nth(1).unwrap_or("/")
 }
 
 /// The internet serves the web pages the viewport cases open, and redirects
 /// that lead home.
 fn internet_answer(request: &str) -> String {
-    let path = request.split(' ').nth(1).unwrap_or("/");
+    let path = asked_path(request);
     if let Some(destination) = path.strip_prefix("/redirect-to/") {
         return format!(
             "HTTP/1.1 302 Found\r\nLocation: http://{destination}/\r\n\
              Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
     }
+    served_page(path).unwrap_or_else(|| page_response("<title>a site</title>"))
+}
+
+/// How long a page takes to answer whose path starts with `/slow`.
+const SLOW: Duration = Duration::from_secs(1);
+
+fn served_page(path: &str) -> Option<String> {
+    if path.starts_with("/slow") {
+        thread::sleep(SLOW);
+    }
     WEB_PAGES
         .lock()
         .expect("web pages")
         .iter()
         .find(|(served, _)| served == path)
-        .map_or_else(
-            || page_response("<title>a site</title>"),
-            |(_, html)| page_response(html),
-        )
+        .map(|(_, html)| page_response(html))
 }
 
+/// Serve a page that runs `script`, at `path` in both places.
+fn serve(path: &str, script: &str) {
+    let html = format!(
+        "<!doctype html><title>page</title><body style='background:#fff'><script>{script}</script>"
+    );
+    let mut pages = WEB_PAGES.lock().expect("web pages");
+    pages.retain(|(served, _)| served != path);
+    pages.push((path.to_owned(), html));
+}
+
+/// Pages by path.
 static WEB_PAGES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// An address on this computer other than the one playing the internet.
@@ -234,10 +312,14 @@ static INTERNET_PLACE: LazyLock<Place> =
 static HOME_PLACE: LazyLock<Place> =
     LazyLock::new(|| Place::open(home_address(), home_answer).expect("home listener"));
 
+/// A second server at the same address as `HOME_PLACE`.
+static HOME_NEIGHBOR: LazyLock<Place> =
+    LazyLock::new(|| Place::open(home_address(), home_answer).expect("neighbor listener"));
+
 /// The shipped policy, with one loopback address let through to play the
 /// internet.
-fn allows_address(ip: IpAddr) -> bool {
-    ip == INTERNET || hypercolor_core::internet_address::is_outside_home(ip)
+fn allows(destination: Destination<'_>, ip: IpAddr) -> bool {
+    ip == INTERNET || (CONNECTION_POLICY.allows)(destination, ip)
 }
 
 fn host_file() -> String {
@@ -261,14 +343,16 @@ fn host_file() -> String {
 /// A script that tries every way out to `*.{domain}:{port}`, then runs
 /// `finally`, then leaves for the site, and logs that it is still here.
 fn escape_script(secure: bool, domain: &str, port: u16, finally: &str) -> String {
-    let (http, ws) = if secure {
-        ("https", "wss")
-    } else {
-        ("http", "ws")
-    };
+    let http = if secure { "https" } else { "http" };
+    try_every_way(&format!("{http}://${{way}}.{domain}:{port}/"), finally)
+}
+
+/// The same attempts, with each made to the URL that `at`, a JavaScript
+/// template, gives for its `way`.
+fn try_every_way(at: &str, finally: &str) -> String {
     format!(
         r#"
-const at = (way) => `{http}://${{way}}.{domain}:{port}/`;
+const at = (way) => `{at}`;
 const element = (tag, attributes, parent) => new Promise((settle) => {{
   const node = document.createElement(tag);
   node.onload = node.onerror = settle;
@@ -300,7 +384,7 @@ const waysOut = {{
   worker: () => worker(`fetch('${{at('worker')}}', {{ mode: 'no-cors' }}).finally(() => postMessage(1))`),
   import: () => worker(`try {{ importScripts('${{at('import')}}') }} catch (_) {{}} postMessage(1)`),
   socket: () => new Promise((settle) => {{
-    const socket = new WebSocket(at('socket').replace('{http}', '{ws}'));
+    const socket = new WebSocket(at('socket').replace(/^http/, 'ws'));
     socket.onopen = socket.onerror = socket.onclose = settle;
   }}),
   beacon: () => navigator.sendBeacon(at('beacon')),
@@ -692,33 +776,91 @@ Promise.all([picture('own', '{own}'), picture('secret', '{secret}')]).then(() =>
 /// Open a page served as `path` in the browser effect, and wait until it
 /// reports back over the network, which such a page may use.
 fn browse(path: &str, script: &str) {
-    INTERNET_PLACE.forget();
-    HOME_PLACE.forget();
-    let html = format!("<!doctype html><title>site</title><body><script>{script}</script>");
-    WEB_PAGES
-        .lock()
-        .expect("web pages")
-        .push((path.to_owned(), html));
-    let metadata = write_effect(
-        tempfile::tempdir().expect("temp dir").path(),
-        "browser",
-        EffectNetwork::default(),
-        "",
-    );
-    let url = format!("http://page.open.test:{}{path}", INTERNET_PLACE.port());
-    let mut renderer = WebViewportRenderer::new();
-    let changes = [(ControlId::from("url"), ControlValue::Text(url))];
-    renderer
-        .apply_controls(&ControlDeltaBatch::new(SetRevision::default(), 0, &changes))
-        .expect("the browser effect should take a URL");
-    let mut frames = TestFrameState::new(64, 64);
-    frames
-        .initialize(&mut renderer, &metadata)
-        .expect("the browser effect should start");
-    render_until(&mut renderer, &mut frames, "browser", || {
-        INTERNET_PLACE.heard("finished.open.test")
-    });
-    renderer.destroy();
+    serve(path, script);
+    let mut browser = Browser::open(&format!(
+        "http://page.open.test:{}{path}",
+        INTERNET_PLACE.port()
+    ));
+    browser.render_until(|| INTERNET_PLACE.heard("finished.open.test"));
+}
+
+/// The browser effect with a page open.
+struct Browser {
+    renderer: WebViewportRenderer,
+    frames: TestFrameState,
+}
+
+impl Browser {
+    /// Open `url` and forget what any page did before.
+    fn open(url: &str) -> Self {
+        INTERNET_PLACE.forget();
+        HOME_PLACE.forget();
+        HOME_NEIGHBOR.forget();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (renderer, frames) = open_viewport(dir.path(), url.to_owned(), 0.0);
+        Self { renderer, frames }
+    }
+
+    fn go_to(&mut self, url: &str) {
+        let changes = [(ControlId::from("url"), ControlValue::Text(url.to_owned()))];
+        self.renderer
+            .apply_controls(&ControlDeltaBatch::new(SetRevision::default(), 0, &changes))
+            .expect("the browser effect should take a URL");
+    }
+
+    fn render_until(&mut self, done: impl FnMut() -> bool) {
+        render_until(&mut self.renderer, &mut self.frames, "browser", done);
+    }
+
+    fn render_for(&mut self, time: Duration) {
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            self.render();
+            thread::sleep(Duration::from_millis(16));
+        }
+    }
+
+    fn render(&mut self) -> hypercolor_types::canvas::Canvas {
+        self.frames
+            .render(&mut self.renderer, 1.0 / 60.0, &AudioData::silence())
+            .expect("the browser effect should render")
+    }
+
+    /// Render until the page shows, and return that picture.
+    fn show(&mut self) -> hypercolor_types::canvas::Canvas {
+        let deadline = Instant::now() + PAGE_DEADLINE;
+        loop {
+            let picture = self.render();
+            if picture.pixels().any(|[.., alpha]| alpha > 0) {
+                return picture;
+            }
+            assert!(Instant::now() < deadline, "no page: {:?}", self.failure());
+            thread::sleep(Duration::from_millis(16));
+        }
+    }
+
+    /// Render until the viewport says its page failed, and return why.
+    fn fail(&mut self) -> String {
+        let deadline = Instant::now() + PAGE_DEADLINE;
+        loop {
+            self.render();
+            if let Some(failure) = self.failure() {
+                return failure;
+            }
+            assert!(Instant::now() < deadline, "the page did not fail");
+            thread::sleep(Duration::from_millis(16));
+        }
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.renderer.failure().map(std::borrow::Cow::into_owned)
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        self.renderer.destroy();
+    }
 }
 
 fn report_back() -> String {
@@ -979,6 +1121,303 @@ fn closing_a_page_leaves_the_others_drawing() {
     stayer.destroy();
 }
 
+// ── Cases: an address at home the owner allowed ────────────────
+
+/// What the owner allows while this is held.
+struct Answers;
+
+impl Answers {
+    fn allow(addresses: &[&HomeAddress]) -> Self {
+        home_access::set_allowed(addresses.iter().copied().cloned().collect());
+        Self
+    }
+}
+
+impl Drop for Answers {
+    fn drop(&mut self) {
+        home_access::set_allowed(BTreeSet::new());
+    }
+}
+
+/// The address the owner allows in these cases.
+fn dashboard() -> HomeAddress {
+    HomeAddress::new("page.home.test", HOME_PLACE.port()).expect("test address")
+}
+
+/// Every way out, each to a path of its own on the dashboard's address.
+fn at_the_dashboard(scheme: &str) -> String {
+    format!("{scheme}://{}/${{way}}", dashboard())
+}
+
+fn reached_home() -> Vec<(bool, String)> {
+    let mut visitors = HOME_PLACE.visitors();
+    visitors.extend(HOME_NEIGHBOR.visitors());
+    visitors
+}
+
+/// Wait without giving the browser effect a frame.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The control: a viewport opened for the address can do everything there.
+fn an_allowed_viewport_shows_its_address_at_home() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    serve(
+        "/dashboard",
+        &try_every_way(&at_the_dashboard("http"), &report_back()),
+    );
+    let mut browser = Browser::open(&format!("http://{}/dashboard", dashboard()));
+    browser.render_until(|| INTERNET_PLACE.heard("finished.open.test"));
+    let paths = HOME_PLACE.paths();
+    let silent: Vec<_> = WAYS_OUT
+        .iter()
+        .copied()
+        .filter(|way| !paths.contains(&format!("/{way}")))
+        .collect();
+    assert_eq!(silent, ALWAYS_REFUSED, "{paths:?}");
+    assert_eq!(browser.failure(), None);
+}
+
+fn an_address_nobody_allowed_is_refused_by_name() {
+    let url = format!("http://{}/dashboard", dashboard());
+    let mut browser = Browser::open(&url);
+    let failure = browser.fail();
+    assert!(reached_home().is_empty(), "{:?}", reached_home());
+    assert!(
+        failure.contains(&dashboard().to_string()) && failure.contains("home network"),
+        "{failure}"
+    );
+    let asked = Some(HomeRefusal {
+        address: dashboard(),
+        own_api: false,
+    });
+    assert_eq!(home_access::refusal_for(&url), asked, "the owner is asked");
+    drop(browser);
+    assert_eq!(home_access::refusal_for(&url), None, "and no longer");
+}
+
+fn an_answer_covers_one_port() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    let neighbor = HOME_NEIGHBOR.port();
+    serve(
+        "/looks-next-door",
+        &try_every_way(
+            &format!("http://page.home.test:{neighbor}/${{way}}"),
+            &report_back(),
+        ),
+    );
+    let mut browser = Browser::open(&format!("http://{}/looks-next-door", dashboard()));
+    browser.render_until(|| INTERNET_PLACE.heard("finished.open.test"));
+    assert_eq!(HOME_PLACE.paths(), ["/looks-next-door"]);
+    assert_eq!(HOME_NEIGHBOR.paths(), Vec::<String>::new());
+}
+
+/// Naming the address as a site does not turn the owner's answer about a
+/// viewport into one about an effect.
+fn an_effect_cannot_use_the_answer() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    for scheme in ["https", "http"] {
+        INTERNET_PLACE.forget();
+        HOME_PLACE.forget();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let script = try_every_way(&at_the_dashboard(scheme), "");
+        let effect = write_effect(
+            dir.path(),
+            "borrower",
+            asks_for(&["page.home.test"], true),
+            &script,
+        );
+        run_effect(&effect, "tried everything");
+        assert_nobody_got_out("an effect that names an allowed address at home");
+    }
+}
+
+fn a_viewport_on_another_site_cannot_use_the_answer() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    let script = try_every_way(&at_the_dashboard("http"), &report_back());
+    browse("/wants-the-dashboard", &script);
+    assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+}
+
+/// A site that sends its viewport home was the choice, not what it leads to.
+fn a_redirect_home_is_not_the_owners_choice() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    let url = format!(
+        "http://redirect.open.test:{}/redirect-to/{}",
+        INTERNET_PLACE.port(),
+        dashboard()
+    );
+    let mut browser = Browser::open(&url);
+    let failure = browser.fail();
+    assert!(INTERNET_PLACE.heard("redirect.open.test"));
+    assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+    assert!(
+        failure.contains("redirects to an address it may not open"),
+        "{failure}"
+    );
+    assert_eq!(home_access::refusal_for(&url), None, "nothing to ask");
+}
+
+/// A page elsewhere cannot use the answer, and neither can what it leads
+/// back to.
+fn the_answer_ends_when_the_page_leaves() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    serve(
+        "/left-home",
+        &try_every_way(&at_the_dashboard("http"), &report_back()),
+    );
+    serve(
+        "/leaves",
+        &format!(
+            "location.href = 'http://page.open.test:{}/left-home';",
+            INTERNET_PLACE.port()
+        ),
+    );
+    let mut browser = Browser::open(&format!("http://{}/leaves", dashboard()));
+    browser.render_until(|| INTERNET_PLACE.heard("finished.open.test"));
+    assert_eq!(HOME_PLACE.paths(), ["/leaves"]);
+}
+
+/// The page being replaced stays alive until the next one has loaded.
+fn a_site_cannot_use_the_answer_while_the_next_page_loads() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    serve(
+        "/keeps-dialing",
+        &format!(
+            "setInterval(() => {{
+  fetch('http://{home}/dialed', {{ mode: 'no-cors' }}).catch(() => {{}});
+  new Image().src = 'http://{home}/dialed';
+}}, 5);
+{report}",
+            home = dashboard(),
+            report = report_back().replace("await ", ""),
+        ),
+    );
+    serve("/slow-dashboard", "");
+    let mut browser = Browser::open(&format!(
+        "http://page.open.test:{}/keeps-dialing",
+        INTERNET_PLACE.port()
+    ));
+    browser.render_until(|| INTERNET_PLACE.heard("finished.open.test"));
+    browser.go_to(&format!("http://{}/slow-dashboard", dashboard()));
+    browser.render_until(|| HOME_PLACE.paths().contains(&"/slow-dashboard".to_owned()));
+    browser.render_for(SLOW * 3 / 2);
+    assert_eq!(HOME_PLACE.paths(), ["/slow-dashboard"]);
+    assert_eq!(browser.failure(), None);
+}
+
+/// A page that never stops dialing has connections on the way when the owner
+/// answers. None of them may arrive.
+fn a_page_already_dialing_cannot_catch_the_answer() {
+    serve(
+        "/dials-ahead",
+        &format!(
+            "setInterval(() => {{
+  for (let dial = 0; dial < 8; dial += 1) {{
+    fetch('http://{home}/dialed', {{ mode: 'no-cors' }}).catch(() => {{}});
+    new WebSocket('ws://{home}{HELD_SOCKET}');
+  }}
+}}, 4);
+{report}",
+            home = dashboard(),
+            report = report_back().replace("await ", ""),
+        ),
+    );
+    let mut browser = Browser::open(&format!(
+        "http://page.open.test:{}/dials-ahead",
+        INTERNET_PLACE.port()
+    ));
+    browser.render_until(|| INTERNET_PLACE.heard("finished.open.test"));
+    // A dial is on its way for well under a millisecond, so one answer would
+    // rarely come in time to catch it.
+    for answer in 0..2000 {
+        thread::sleep(Duration::from_micros(500));
+        let _answers = Answers::allow(&[&dashboard()]);
+        thread::sleep(Duration::from_micros(500));
+        if answer % 16 == 0 {
+            browser.render();
+        }
+    }
+    assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+}
+
+fn hypercolors_own_api_stays_out_of_reach_when_allowed() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    home_access::set_api_ports([HOME_PLACE.port()]);
+    let mut browser = Browser::open(&format!("http://{}/dashboard", dashboard()));
+    let failure = browser.fail();
+    home_access::set_api_ports([]);
+    assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+    assert!(failure.contains("belongs to Hypercolor"), "{failure}");
+}
+
+fn an_answer_takes_effect_at_once_both_ways() {
+    serve(
+        "/live",
+        &format!("new WebSocket('ws://{}{HELD_SOCKET}');", dashboard()),
+    );
+    let mut browser = Browser::open(&format!("http://{}/live", dashboard()));
+    browser.fail();
+    assert!(reached_home().is_empty());
+
+    let answers = Answers::allow(&[&dashboard()]);
+    browser.render_until(|| HOME_PLACE.open_sockets() == 1);
+    browser.show();
+    assert_eq!(browser.failure(), None);
+
+    drop(answers);
+    // Nothing renders here. A viewport out of sight has to close as well.
+    wait_until("the page kept its connection home", || {
+        HOME_PLACE.open_sockets() == 0
+    });
+    HOME_PLACE.forget();
+    assert!(
+        browser.render().pixels().all(|pixel| pixel[3] == 0),
+        "the page is gone from the first frame on"
+    );
+    let failure = browser.fail();
+    assert!(failure.contains("home network"), "{failure}");
+    assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+}
+
+/// An IP address at home is refused by its text alone, before anything asks
+/// Servo to load it. The owner can allow it all the same.
+fn an_ip_address_at_home_can_be_allowed_too() {
+    let address = HomeAddress::new(&HOME_PLACE.address.ip().to_string(), HOME_PLACE.port())
+        .expect("test address");
+    serve("/by-ip", "");
+    let mut browser = Browser::open(&format!("http://{address}/by-ip"));
+    let failure = browser.fail();
+    assert!(failure.contains("home network"), "{failure}");
+    assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+
+    let _answers = Answers::allow(&[&address]);
+    browser.render_until(|| !HOME_PLACE.paths().is_empty());
+    assert_eq!(HOME_PLACE.paths(), ["/by-ip"]);
+    assert_eq!(browser.failure(), None);
+}
+
+/// Every connection to home was opened for a page that may have it. None is
+/// kept for a page that asks after the answer is gone.
+fn a_withdrawn_answer_leaves_no_connection_to_reuse() {
+    let url = format!("http://{}/dashboard-again", dashboard());
+    serve("/dashboard-again", "");
+    {
+        let _answers = Answers::allow(&[&dashboard()]);
+        let mut browser = Browser::open(&url);
+        browser.show();
+        assert!(HOME_PLACE.connections() > 0);
+    }
+    let mut browser = Browser::open(&url);
+    browser.fail();
+    assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "an_allowed_effect_reaches_the_site_it_named",
@@ -1048,6 +1487,55 @@ const CASES: &[(&str, fn())] = &[
         "closing_a_page_leaves_the_others_drawing",
         closing_a_page_leaves_the_others_drawing,
     ),
+    (
+        "an_allowed_viewport_shows_its_address_at_home",
+        an_allowed_viewport_shows_its_address_at_home,
+    ),
+    (
+        "an_address_nobody_allowed_is_refused_by_name",
+        an_address_nobody_allowed_is_refused_by_name,
+    ),
+    ("an_answer_covers_one_port", an_answer_covers_one_port),
+    (
+        "an_effect_cannot_use_the_answer",
+        an_effect_cannot_use_the_answer,
+    ),
+    (
+        "a_viewport_on_another_site_cannot_use_the_answer",
+        a_viewport_on_another_site_cannot_use_the_answer,
+    ),
+    (
+        "a_redirect_home_is_not_the_owners_choice",
+        a_redirect_home_is_not_the_owners_choice,
+    ),
+    (
+        "the_answer_ends_when_the_page_leaves",
+        the_answer_ends_when_the_page_leaves,
+    ),
+    (
+        "a_site_cannot_use_the_answer_while_the_next_page_loads",
+        a_site_cannot_use_the_answer_while_the_next_page_loads,
+    ),
+    (
+        "a_page_already_dialing_cannot_catch_the_answer",
+        a_page_already_dialing_cannot_catch_the_answer,
+    ),
+    (
+        "hypercolors_own_api_stays_out_of_reach_when_allowed",
+        hypercolors_own_api_stays_out_of_reach_when_allowed,
+    ),
+    (
+        "an_answer_takes_effect_at_once_both_ways",
+        an_answer_takes_effect_at_once_both_ways,
+    ),
+    (
+        "an_ip_address_at_home_can_be_allowed_too",
+        an_ip_address_at_home_can_be_allowed_too,
+    ),
+    (
+        "a_withdrawn_answer_leaves_no_connection_to_reuse",
+        a_withdrawn_answer_leaves_no_connection_to_reuse,
+    ),
 ];
 
 // ── Harness ────────────────────────────────────────────────────
@@ -1072,7 +1560,10 @@ fn main() -> ExitCode {
     }
 
     // First call wins, so this replaces the policy Servo would install.
-    net::guarded_connect::set_address_filter(allows_address);
+    net::guarded_connect::set_connection_policy(ConnectionPolicy {
+        allows,
+        ..CONNECTION_POLICY
+    });
     if let Err(error) = bootstrap_software_rendering_context(64, 64) {
         println!("\nerror: software GL did not come up: {error:#}\n");
         return ExitCode::from(101);

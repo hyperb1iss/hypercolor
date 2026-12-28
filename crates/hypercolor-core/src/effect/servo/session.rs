@@ -11,6 +11,7 @@ use hypercolor_types::display::DisplayDescriptor;
 use hypercolor_types::effect_network::EffectNetwork;
 
 use crate::effect::console::EffectConsoleSource;
+use crate::effect::home_access::Answers;
 use crate::effect::traits::EffectRenderOutput;
 
 use super::page_access::PageAccess;
@@ -92,11 +93,15 @@ impl ServoSessionHandle {
         })
     }
 
-    /// Load a web page, unless `wanted` is gone by the time its turn comes.
-    pub fn load_url(&mut self, url: &str, wanted: Weak<()>) -> Result<()> {
+    /// Load a web page, unless `wanted` is gone by the time its turn comes. It
+    /// may use the owner's `answers` about addresses at home. Servo keeps
+    /// running a page it navigates away from, so every page needs a session of
+    /// its own.
+    pub fn load_url(&mut self, url: &str, answers: Answers, wanted: Weak<()>) -> Result<()> {
         self.worker.load_url(
             self.session_id,
             url,
+            answers,
             wanted,
             self.render_width,
             self.render_height,

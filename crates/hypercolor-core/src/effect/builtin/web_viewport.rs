@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SendError, TryRecvError};
 use std::sync::{Arc, Weak};
@@ -17,12 +16,14 @@ use hypercolor_types::viewport::{FitMode, ViewportRect};
 use super::common::{
     builtin_effect_id, dropdown_control, rect_control, slider_control, text_control,
 };
+use crate::effect::home_access::{
+    self, Answers, HomeRefusal, RefusedViewport, check_viewport_url, normalize_url_input,
+};
 use crate::effect::servo::{
     PageBusy, PageBusyCheck, ServoProducerRole, ServoRenderStatus, ServoSessionHandle,
     SessionConfig, note_servo_session_error,
 };
 use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
-use crate::internet_address::is_internet;
 use crate::spatial::sample_viewport;
 
 const URL_LOAD_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -51,11 +52,13 @@ impl From<anyhow::Error> for UnopenedPage {
 }
 
 impl OpeningPage {
+    /// The page may use the owner's `answers` about addresses at home.
     /// `refreshed` is the page that an automatic refresh replaces. The new one
     /// opens only if no script keeps that page busy.
     fn start(
         config: SessionConfig,
         url: String,
+        answers: Answers,
         refreshed: Option<PageBusyCheck>,
     ) -> anyhow::Result<Self> {
         // Without a buffer, a page is either taken or handed back here.
@@ -66,7 +69,7 @@ impl OpeningPage {
         thread::Builder::new()
             .name("hypercolor-viewport-load".to_owned())
             .spawn(move || {
-                let page = open_page(config, &address, still_wanted, refreshed);
+                let page = open_page(config, &address, answers, still_wanted, refreshed);
                 if let Err(UnopenedPage { error, .. }) = &page {
                     note_servo_session_error("web viewport page load failed", error);
                 }
@@ -88,6 +91,7 @@ impl OpeningPage {
 fn open_page(
     config: SessionConfig,
     url: &str,
+    answers: Answers,
     wanted: Weak<()>,
     refreshed: Option<PageBusyCheck>,
 ) -> Result<ServoSessionHandle, UnopenedPage> {
@@ -95,7 +99,7 @@ fn open_page(
         page.run()?;
     }
     let mut session = ServoSessionHandle::new_shared(config)?;
-    match session.load_url(url, wanted) {
+    match session.load_url(url, answers, wanted) {
         Ok(()) => Ok(session),
         // Any other page closes here, since it could download for as long as
         // it stays open.
@@ -128,6 +132,9 @@ pub struct WebViewportRenderer {
     /// A page that did not load because a script keeps it busy. A refresh waits
     /// until that is over.
     failed_page: Option<ServoSessionHandle>,
+    /// The owner's answers that the open page may use, whether it shows or
+    /// failed to load.
+    page_answers: Answers,
     opening: Option<OpeningPage>,
     url: String,
     viewport: ViewportRect,
@@ -153,6 +160,11 @@ pub struct WebViewportRenderer {
     /// The newest frame of any page, drawn until a newer one lands.
     last_frame: Option<Canvas>,
     load_failed: Option<String>,
+    /// Held while the page is refused for being at home, so the interface
+    /// can ask its owner about it.
+    refused_at_home: Option<RefusedViewport>,
+    /// The owner's answers for the URL's host when its last load started.
+    answers: Answers,
 }
 
 /// Matches Spec 46 § 8.1 — both axes share the same 0..32768 upper
@@ -166,6 +178,7 @@ impl WebViewportRenderer {
         Self {
             session: None,
             failed_page: None,
+            page_answers: Answers::new(),
             opening: None,
             url: "https://example.com".to_owned(),
             viewport: ViewportRect::full(),
@@ -183,6 +196,8 @@ impl WebViewportRenderer {
             preview_canvas: None,
             last_frame: None,
             load_failed: None,
+            refused_at_home: None,
+            answers: Answers::new(),
         }
     }
 
@@ -223,22 +238,46 @@ impl WebViewportRenderer {
 
     /// Start loading the current URL. An address this refuses fails like a page
     /// that cannot load, so neither is awaited.
-    fn start_load(&mut self, time_secs: f64) {
-        let is_refresh = self.url_dirty_at.take().is_none();
+    fn start_load(&mut self, time_secs: f64, refreshed: Option<PageBusyCheck>) {
+        self.url_dirty_at = None;
         self.opening = None;
-        let refreshed = self
-            .session
-            .as_ref()
-            .or(self.failed_page.as_ref())
-            .filter(|_| is_refresh)
-            .map(ServoSessionHandle::busy_check);
-        let url = normalize_web_url_input(&self.url);
-        match validate_web_url(&url)
-            .and_then(|()| OpeningPage::start(self.session_config(), url, refreshed))
+        let url = normalize_url_input(&self.url);
+        self.answers = home_access::answers_for(&url);
+        let answers = self.answers.clone();
+        match check_viewport_url(&url)
+            .and_then(|()| OpeningPage::start(self.session_config(), url, answers, refreshed))
         {
             Ok(opening) => self.opening = Some(opening),
             Err(error) => self.fail_load(&error, time_secs),
         }
+    }
+
+    /// The open page, if the load that is due is an automatic refresh.
+    fn page_to_refresh(&self) -> Option<PageBusyCheck> {
+        if self.url_dirty_at.is_some() {
+            return None;
+        }
+        self.session
+            .as_ref()
+            .or(self.failed_page.as_ref())
+            .map(ServoSessionHandle::busy_check)
+    }
+
+    /// Follow what the owner answered about addresses at home since the last
+    /// frame. A page keeps to the answers its load started with, so another
+    /// answer takes another page.
+    fn follow_home_answers(&mut self, time_secs: f64) {
+        // The open page can be of an earlier URL than the current one.
+        if home_access::any_withdrawn(&self.page_answers) {
+            self.close_open_page();
+        }
+        // A URL that is about to load asks for its answers then.
+        if self.url_dirty_at.is_some() || home_access::answers_for(&self.url) == self.answers {
+            return;
+        }
+        self.load_failed = None;
+        self.refused_at_home = None;
+        self.start_load(time_secs, None);
     }
 
     /// Show the page that was loading, once it is ready.
@@ -264,7 +303,10 @@ impl WebViewportRenderer {
                 if let Some(page) = &busy {
                     park_page(page);
                 }
-                self.failed_page = busy;
+                if busy.is_some() {
+                    self.failed_page = busy;
+                    self.page_answers.clone_from(&self.answers);
+                }
                 return;
             }
         };
@@ -273,6 +315,7 @@ impl WebViewportRenderer {
         for previous in shown.into_iter().chain(self.failed_page.take()) {
             close_page(previous);
         }
+        self.page_answers.clone_from(&self.answers);
         if self.loaded_url.as_deref() != Some(url.as_str()) {
             // A frame of the old page can have landed since the URL changed.
             self.preview_canvas = None;
@@ -280,6 +323,7 @@ impl WebViewportRenderer {
         self.url.clone_from(&url);
         self.loaded_url = Some(url);
         self.load_failed = None;
+        self.refused_at_home = None;
         self.last_load_time_secs = Some(time_secs);
         // A fresh page starts at its top.
         self.last_applied_scroll = None;
@@ -288,6 +332,9 @@ impl WebViewportRenderer {
     fn fail_load(&mut self, error: &anyhow::Error, time_secs: f64) {
         self.close_pages();
         self.load_failed = Some(format!("{error:#}"));
+        self.refused_at_home = error
+            .downcast_ref::<HomeRefusal>()
+            .map(|refusal| RefusedViewport::new(&self.url, refusal.clone()));
         self.last_load_time_secs = Some(time_secs);
     }
 
@@ -302,6 +349,10 @@ impl WebViewportRenderer {
 
     fn close_pages(&mut self) {
         self.opening = None;
+        self.close_open_page();
+    }
+
+    fn close_open_page(&mut self) {
         for page in self
             .session
             .take()
@@ -310,6 +361,7 @@ impl WebViewportRenderer {
         {
             close_page(page);
         }
+        self.page_answers.clear();
         self.loaded_url = None;
         self.preview_canvas = None;
         self.last_frame = None;
@@ -366,9 +418,11 @@ impl EffectRenderer for WebViewportRenderer {
         // Nothing covers the layers below until there is a page to show.
         canvas.fill(Rgba::TRANSPARENT);
 
+        self.follow_home_answers(input.time_secs);
         self.finish_load(input.time_secs);
         if self.load_is_due(input.time_secs) {
-            self.start_load(input.time_secs);
+            let refreshed = self.page_to_refresh();
+            self.start_load(input.time_secs, refreshed);
         }
         if self.load_failed.is_some() {
             return Ok(());
@@ -453,12 +507,13 @@ impl EffectRenderer for WebViewportRenderer {
             match control_id.as_str() {
                 "url" => {
                     if let ControlValue::Text(url) | ControlValue::Enum(url) = value {
-                        let normalized = normalize_web_url_input(url);
+                        let normalized = normalize_url_input(url);
                         if normalized != self.url {
                             self.url = normalized;
                             self.opening = None;
                             self.loaded_url = None;
                             self.load_failed = None;
+                            self.refused_at_home = None;
                             self.preview_canvas = None;
                             self.url_dirty_at = Some(Instant::now());
                         }
@@ -525,6 +580,7 @@ impl EffectRenderer for WebViewportRenderer {
         self.close_pages();
         self.url_dirty_at = None;
         self.load_failed = None;
+        self.refused_at_home = None;
         self.last_load_time_secs = None;
     }
 }
@@ -534,115 +590,6 @@ fn parse_fit_mode(value: &str) -> FitMode {
         "contain" => FitMode::Contain,
         "stretch" => FitMode::Stretch,
         _ => FitMode::Cover,
-    }
-}
-
-fn normalize_web_url_input(value: &str) -> String {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || has_url_scheme(trimmed) {
-        return trimmed.to_owned();
-    }
-
-    if looks_like_host_input(trimmed) {
-        format!("{}://{trimmed}", default_scheme_for_host_input(trimmed))
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-fn validate_web_url(url: &str) -> anyhow::Result<()> {
-    if url.is_empty() {
-        bail!("web viewport URL is empty");
-    }
-    let parsed = reqwest::Url::parse(url).context("web viewport URL must be an absolute URL")?;
-    let scheme = parsed.scheme().to_ascii_lowercase();
-    if scheme != "http" && scheme != "https" {
-        bail!("web viewport only allows http/https URLs");
-    }
-
-    // Match on the parsed `Host` enum rather than `host_str()`: the string
-    // form brackets IPv6 literals (`[::1]`), and that bracket text never
-    // parses as an `IpAddr`, so a bracketed loopback/ULA host would slip
-    // straight past the SSRF guard.
-    match parsed.host() {
-        None => bail!("web viewport URL host is missing"),
-        Some(url::Host::Domain(domain)) => {
-            // A trailing dot marks a fully-qualified name that resolves
-            // identically, so strip it before the localhost comparison —
-            // `localhost.` must not become a bypass.
-            let domain = domain.strip_suffix('.').unwrap_or(domain);
-            if domain.eq_ignore_ascii_case("localhost")
-                || domain.to_ascii_lowercase().ends_with(".local")
-            {
-                bail!("web viewport rejects local hostnames");
-            }
-        }
-        Some(url::Host::Ipv4(v4)) if !is_internet(IpAddr::V4(v4)) => {
-            bail!("web viewport rejects loopback/private IP addresses");
-        }
-        Some(url::Host::Ipv6(v6)) if !is_internet(IpAddr::V6(v6)) => {
-            bail!("web viewport rejects loopback/private IP addresses");
-        }
-        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => {}
-    }
-
-    Ok(())
-}
-
-fn has_url_scheme(value: &str) -> bool {
-    value.contains("://")
-        || value.starts_with("file:")
-        || value.starts_with("about:")
-        || value.starts_with("data:")
-}
-
-fn looks_like_host_input(value: &str) -> bool {
-    if value.contains(char::is_whitespace) || value.starts_with('/') || value.starts_with('#') {
-        return false;
-    }
-
-    let host = value.split('/').next().unwrap_or(value);
-    let host = host
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .unwrap_or(host);
-    let host_without_port = host.rsplit_once(':').map_or(host, |(left, right)| {
-        if right.chars().all(|ch| ch.is_ascii_digit()) {
-            left
-        } else {
-            host
-        }
-    });
-
-    host_without_port.eq_ignore_ascii_case("localhost")
-        || host_without_port.contains('.')
-        || host_without_port.parse::<IpAddr>().is_ok()
-}
-
-fn default_scheme_for_host_input(value: &str) -> &'static str {
-    let host = value.split('/').next().unwrap_or(value);
-    let host = host
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .unwrap_or(host);
-    let host_without_port = host.rsplit_once(':').map_or(host, |(left, right)| {
-        if right.chars().all(|ch| ch.is_ascii_digit()) {
-            left
-        } else {
-            host
-        }
-    });
-
-    let host_lower = host_without_port.to_ascii_lowercase();
-    #[allow(
-        clippy::case_sensitive_file_extension_comparisons,
-        reason = "matching an mDNS hostname suffix, not a filesystem extension; the lowercase conversion above already normalizes case"
-    )]
-    let is_mdns_local = host_lower.ends_with(".local");
-    if host_lower == "localhost" || is_mdns_local || host_without_port.parse::<IpAddr>().is_ok() {
-        "http"
-    } else {
-        "https"
     }
 }
 
@@ -767,10 +714,7 @@ pub(super) fn metadata() -> EffectMetadata {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        WebViewportRenderer, default_scheme_for_host_input, looks_like_host_input,
-        normalize_web_url_input, validate_web_url,
-    };
+    use super::WebViewportRenderer;
     use crate::effect::servo::PageBusy;
     use crate::effect::traits::EffectRenderer;
     use hypercolor_types::control::{ControlDeltaBatch, ControlId, ControlValue, SetRevision};
@@ -845,7 +789,7 @@ mod tests {
             apply_control(&mut renderer, "url", ControlValue::Text(address.into()));
             assert!(renderer.awaits_page(), "{address:?} has not been tried yet");
 
-            renderer.start_load(0.0);
+            renderer.start_load(0.0, None);
             assert!(!renderer.awaits_page(), "{address:?} never loads");
             assert!(renderer.has_failed(), "{address:?} failed");
 
@@ -920,98 +864,5 @@ mod tests {
         apply_control(&mut renderer, "scroll_y", ControlValue::Float(99_999.0));
         assert_eq!(renderer.scroll_x, 0);
         assert_eq!(renderer.scroll_y, 32_768);
-    }
-
-    #[test]
-    fn normalize_web_url_input_trims_and_preserves_schemed_urls() {
-        assert_eq!(
-            normalize_web_url_input("  https://example.com/path  "),
-            "https://example.com/path"
-        );
-        assert_eq!(
-            normalize_web_url_input("http://example.com"),
-            "http://example.com"
-        );
-    }
-
-    #[test]
-    fn normalize_web_url_input_prepends_https_for_bare_hosts() {
-        assert_eq!(
-            normalize_web_url_input("example.com/widgets"),
-            "https://example.com/widgets"
-        );
-        assert_eq!(
-            normalize_web_url_input("localhost:9430"),
-            "http://localhost:9430"
-        );
-        assert_eq!(
-            normalize_web_url_input("192.168.1.8:8080"),
-            "http://192.168.1.8:8080"
-        );
-    }
-
-    #[test]
-    fn host_detection_skips_relative_and_fragment_inputs() {
-        assert!(looks_like_host_input("127.0.0.1:8080"));
-        assert!(!looks_like_host_input("/dashboard"));
-        assert!(!looks_like_host_input("#anchor"));
-        assert!(!looks_like_host_input("example path"));
-    }
-
-    #[test]
-    fn local_hosts_default_to_http() {
-        assert_eq!(default_scheme_for_host_input("localhost:3000"), "http");
-        assert_eq!(default_scheme_for_host_input("127.0.0.1"), "http");
-        assert_eq!(default_scheme_for_host_input("printer.local"), "http");
-        assert_eq!(default_scheme_for_host_input("example.com"), "https");
-    }
-
-    #[test]
-    fn validate_web_url_rejects_ssrf_targets() {
-        // Bracketed IPv6 literals are the regression that motivated routing
-        // through the parsed `Host` enum — `host_str()` would hand these to
-        // `IpAddr::parse` with brackets still attached and silently allow them.
-        for url in [
-            "http://[::1]/",
-            "http://[::ffff:127.0.0.1]/",
-            "http://[fc00::1]/",
-            "http://[fe80::1]/",
-            "http://[::]/",
-            "http://0.0.0.0:9420/",
-            "http://127.0.0.1/",
-            "http://127.1/dashboard",
-            "http://192.168.1.1/",
-            "http://169.254.169.254/latest/meta-data/",
-            "http://100.64.0.1/",
-            "http://[64:ff9b::c0a8:101]/",
-            "http://2130706433/",
-            "http://localhost/",
-            "http://localhost./",
-            "http://printer.local/",
-            "http://printer.local./",
-            "ftp://example.com/resource",
-            "file:///etc/passwd",
-        ] {
-            assert!(
-                validate_web_url(url).is_err(),
-                "expected SSRF guard to reject {url}"
-            );
-        }
-    }
-
-    #[test]
-    fn validate_web_url_allows_public_destinations() {
-        for url in [
-            "https://example.com/",
-            "https://example.com./path",
-            "http://8.8.8.8/",
-            "http://[2001:4860:4860::8888]/",
-            "http://[::ffff:8.8.8.8]/",
-        ] {
-            assert!(
-                validate_web_url(url).is_ok(),
-                "expected public destination {url} to be allowed"
-            );
-        }
     }
 }

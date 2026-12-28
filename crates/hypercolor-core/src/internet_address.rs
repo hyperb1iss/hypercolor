@@ -88,6 +88,26 @@ pub fn is_outside_home(ip: IpAddr) -> bool {
     }
 }
 
+/// Whether a connection to `ip` stays on this computer. True when its own
+/// addresses cannot be read, since the answer guards Hypercolor's own API.
+#[must_use]
+pub fn is_this_computer(ip: IpAddr) -> bool {
+    let ip = unwrap_v4(ip);
+    // The unspecified address connects to loopback.
+    if ip.is_loopback() || ip.is_unspecified() {
+        return true;
+    }
+    match if_addrs::get_if_addrs() {
+        Ok(interfaces) => interfaces
+            .iter()
+            .any(|interface| unwrap_v4(interface.ip()) == ip),
+        Err(error) => {
+            warn!(%error, "This computer's addresses could not be read; treating one as its own");
+            true
+        }
+    }
+}
+
 fn is_in_own_network(ip: IpAddr, own: &[(IpAddr, u8)]) -> bool {
     let ip = unwrap_v4(ip);
     own.iter().any(|(own_ip, prefix)| match (ip, own_ip) {
@@ -228,6 +248,27 @@ mod tests {
         let own = [(ip("10.8.0.2"), 0), (ip("2a02:8070::1"), 0)];
         assert!(!is_in_own_network(ip("1.1.1.1"), &own));
         assert!(!is_in_own_network(ip("2606:4700:4700::1111"), &own));
+    }
+
+    #[test]
+    fn this_computer_answers_on_every_address_it_has() {
+        for address in [
+            "127.0.0.1",
+            "127.8.9.1",
+            "0.0.0.0",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "64:ff9b::7f00:1",
+        ] {
+            assert!(is_this_computer(ip(address)), "{address}");
+        }
+        for interface in if_addrs::get_if_addrs().expect("interfaces should be readable") {
+            assert!(is_this_computer(interface.ip()), "{}", interface.ip());
+        }
+        for address in ["1.1.1.1", "192.0.2.7", "2001:db8::7"] {
+            assert!(!is_this_computer(ip(address)), "{address}");
+        }
     }
 
     #[test]

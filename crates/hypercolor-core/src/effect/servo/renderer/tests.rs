@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::paths::IsolatedUserDirs;
+use crate::effect::home_access::Answers;
 #[cfg(feature = "servo-gpu-import")]
 use crate::effect::servo::set_servo_gpu_import_mode;
 use crate::effect::servo::worker::{
@@ -1349,7 +1350,7 @@ fn render_queued_behind_a_slow_command_is_not_stalled_until_it_starts() {
         .expect("neighbor session should initialize");
         let wanted = Arc::new(());
         session
-            .load_url("about:blank", Arc::downgrade(&wanted))
+            .load_url("about:blank", Answers::new(), Arc::downgrade(&wanted))
             .expect("neighbor page should load once released");
         session
     });

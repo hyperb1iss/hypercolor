@@ -462,6 +462,10 @@ of ours, and every other page waits meanwhile. If it does not, it stays as it
 is and is asked again at the next refresh. A page that did not load closes at
 once unless its script keeps it busy; then it stays open for that question.
 
+An owner's answer about an address at home (section 11) opens the page anew
+without that question, and closes any page opened with an answer they took
+back, a busy one too.
+
 ### 7.5 No Input Injection
 
 Unlike HTML effects, the web viewport does not inject `window.engine.*`
@@ -649,9 +653,15 @@ rewritten on first load. The migration lives at
 ## 11. Security Posture
 
 Hypercolor is a self-hosted personal tool. Users load URLs they choose
-on their own machines against their own networks. The web viewport
-effect does not attempt to sandbox, restrict, or validate URLs beyond
-basic URL parsing.
+on their own machines. A page may reach anything on the web, and nothing
+on the home network, however its host name or its redirects lead there.
+
+The one exception is an address the owner allowed: one exact host and
+port, for the page of a viewport whose own URL names that host, until the
+page goes to another host. A load takes the owner's answers for its host
+with it, and its page can use no others. A new answer therefore opens the
+page again, and one the owner takes back closes every page that was opened
+with it, also one still loading. Hypercolor's own API cannot be allowed.
 
 The effect description states this plainly:
 
@@ -820,8 +830,8 @@ the interface already fits.
   page renders and the viewport rect crops correctly.
 - Load `https://www.google.com/maps` and pan the viewport over the
   map. Verify smooth interactive preview.
-- Load a local dev server (`http://localhost:3000`) with hot reload.
-  Verify updates propagate.
+- Load a local dev server (`http://localhost:3000`) with hot reload and
+  allow its address when the controls ask. Verify updates propagate.
 - Load an invalid URL. Verify the effect draws nothing, reports the
   failure, and leaves the layers below visible.
 - Open the control panel in the UI. Drag the viewport rect. Verify

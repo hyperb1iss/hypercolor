@@ -7,20 +7,26 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use hypercolor_types::effect_network::EffectNetwork;
+use hypercolor_types::home_address::HomeAddress;
 use url::Url;
 
+use super::home_page::ChosenPage;
+use crate::effect::home_access;
+
 /// What the page in a session may load.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub(super) enum PageAccess {
     /// No page yet: a blank document and nothing else.
     #[default]
     Blank,
     /// An effect or face: its own files, and the sites its owner allowed.
     Effect(EffectAccess),
-    /// A web page the owner chose: anything on the web, no files.
-    Web,
+    /// A web page the owner chose: anything on the web, no files, and the
+    /// addresses at home that the owner allowed on the host they chose.
+    Web(Arc<ChosenPage>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +47,8 @@ pub(super) enum Refusal {
     NotAllowed(String),
     /// A site the effect may reach, over a connection others can read.
     NotEncrypted(String),
+    /// An address at home that the owner allowed for another page.
+    AtHome(HomeAddress),
     /// A file outside the effect's folder.
     OutsideFolder,
     /// A scheme no page may use here.
@@ -63,6 +71,11 @@ impl fmt::Display for Refusal {
             Self::NotEncrypted(host) => write!(
                 formatter,
                 "Blocked an unencrypted connection to {host}. Use https or wss."
+            ),
+            Self::AtHome(address) => write!(
+                formatter,
+                "Blocked a connection to {address}. It is on the home network, and only a web \
+                 viewport opened for that address can show it."
             ),
             Self::OutsideFolder => formatter
                 .write_str("Blocked a file. An effect can load files from its own folder only."),
@@ -90,15 +103,17 @@ impl PageAccess {
     pub(super) fn check(&self, url: &Url) -> Result<(), Refusal> {
         match url.scheme() {
             // Bytes the page already holds.
-            "data" | "blob" if *self != Self::Blank => return Ok(()),
+            "data" | "blob" if !matches!(self, Self::Blank) => return Ok(()),
             "about" if matches!(url.path(), "blank" | "srcdoc") => return Ok(()),
             _ => {}
         }
         match self {
             Self::Blank => Err(Refusal::Scheme(url.scheme().to_owned())),
             Self::Effect(effect) => effect.check(url),
-            Self::Web => match url.scheme() {
-                "http" | "https" | "ws" | "wss" => Ok(()),
+            Self::Web(page) => match url.scheme() {
+                "http" | "https" | "ws" | "wss" => {
+                    refuse_allowed_home(url, |address| page.may_show(address))
+                }
                 scheme => Err(Refusal::Scheme(scheme.to_owned())),
             },
         }
@@ -118,7 +133,7 @@ impl EffectAccess {
                 } else if matches!(scheme, "http" | "ws") {
                     Err(Refusal::NotEncrypted(host))
                 } else {
-                    Ok(())
+                    refuse_allowed_home(url, |_| false)
                 }
             }
             scheme => Err(Refusal::Scheme(scheme.to_owned())),
@@ -150,6 +165,21 @@ impl EffectAccess {
     }
 }
 
+/// Refuse an address at home that the owner allowed, unless it was for this
+/// page. One that nobody allowed is refused when its connection opens, which
+/// is the first time a host name is known to lead home.
+fn refuse_allowed_home(
+    url: &Url,
+    may_show: impl FnOnce(&HomeAddress) -> bool,
+) -> Result<(), Refusal> {
+    match home_access::address_of(url) {
+        Some(address) if home_access::is_allowed(&address) && !may_show(&address) => {
+            Err(Refusal::AtHome(address))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
@@ -174,6 +204,10 @@ mod tests {
                 .collect(),
             allowed,
         }
+    }
+
+    fn web(chosen: &str) -> PageAccess {
+        PageAccess::Web(ChosenPage::detached(chosen))
     }
 
     struct Fixture {
@@ -296,15 +330,53 @@ mod tests {
             "http://example.com/",
             "wss://example.com/",
         ] {
-            assert_eq!(PageAccess::Web.check(&url(address)), Ok(()), "{address}");
+            assert_eq!(
+                web("https://example.com").check(&url(address)),
+                Ok(()),
+                "{address}"
+            );
         }
         for address in [
             "file:///etc/passwd",
             "ftp://example.com/",
             "servo:preferences",
         ] {
-            assert!(PageAccess::Web.check(&url(address)).is_err(), "{address}");
+            assert!(
+                web("https://example.com").check(&url(address)).is_err(),
+                "{address}"
+            );
         }
+    }
+
+    #[test]
+    fn an_allowed_address_at_home_belongs_to_the_viewport_opened_for_it() {
+        let _answers =
+            home_access::TestAnswers::allow(&["dashboard.lan:8123", "dashboard.lan:443"]);
+        let page = ChosenPage::detached("http://dashboard.lan:8123/lovelace");
+        let own = PageAccess::Web(Arc::clone(&page));
+        let effect = effect(network(&["dashboard.lan"], true)).access;
+        for address in [
+            "https://dashboard.lan/",
+            "wss://dashboard.lan/api",
+            "https://Dashboard.lan./",
+        ] {
+            assert_eq!(own.check(&url(address)), Ok(()), "{address}");
+            for other in [&web("https://example.com"), &effect] {
+                assert!(
+                    matches!(other.check(&url(address)), Err(Refusal::AtHome(_))),
+                    "{address}"
+                );
+            }
+        }
+
+        page.main_frame_goes_to(&url("http://dashboard.lan:8123/next"));
+        assert_eq!(own.check(&url("ws://dashboard.lan:8123/")), Ok(()));
+        page.main_frame_goes_to(&url("https://example.com/"));
+        page.main_frame_goes_to(&url("http://dashboard.lan:8123/back"));
+        assert!(
+            own.check(&url("ws://dashboard.lan:8123/")).is_err(),
+            "coming back is not the owner's choice"
+        );
     }
 
     #[test]
@@ -322,7 +394,7 @@ mod tests {
     #[test]
     fn every_page_may_use_bytes_it_already_holds() {
         let effect = effect(EffectNetwork::default()).access;
-        for access in [&effect, &PageAccess::Web] {
+        for access in [&effect, &web("https://example.com")] {
             for address in ["data:image/png;base64,AA==", "blob:null/1", "about:srcdoc"] {
                 assert_eq!(access.check(&url(address)), Ok(()), "{address}");
             }
