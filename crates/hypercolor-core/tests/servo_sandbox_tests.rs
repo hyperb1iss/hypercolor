@@ -1463,15 +1463,22 @@ fn allowing_again_right_after_stopping_loads_a_new_page() {
     wait_until("the page kept its connection home", || {
         HOME_PLACE.open_sockets() == 0
     });
-    let answers = Answers::allow(&[&dashboard()]);
+    let mut answers = Answers::allow(&[&dashboard()]);
     browser.render_until(|| HOME_PLACE.open_sockets() == 1);
 
-    drop(answers);
-    let _answers = Answers::allow(&[&dashboard()]);
-    wait_until("a page outlived the answer it was opened with", || {
-        HOME_PLACE.open_sockets() == 0
-    });
-    browser.render_until(|| HOME_PLACE.open_sockets() == 1);
+    // Servo often notices Stop before Allow follows. Only when both have
+    // happened by then does it matter that the answer was gone in between.
+    for _ in 0..10 {
+        drop(answers);
+        answers = Answers::allow(&[&dashboard()]);
+        wait_until("a page outlived the answer it was opened with", || {
+            HOME_PLACE.open_sockets() == 0
+        });
+        wait_until("no new page was loaded", || {
+            browser.render();
+            HOME_PLACE.open_sockets() == 1
+        });
+    }
     assert_eq!(browser.failure(), None);
 }
 
