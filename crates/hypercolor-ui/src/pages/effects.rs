@@ -312,12 +312,17 @@ pub fn EffectsPage() -> impl IntoView {
             .scenes
             .with(|scenes| lock_notice(target.as_ref(), zones_ctx.multi_zone.get(), scenes))
     });
-    // Only the effect that failed has a URL worth asking about.
+    // Only the layer that failed has a URL worth asking about.
     let refused_at_home = home_address_problem(Signal::derive(move || {
-        let failed = fx
-            .last_effect_error
-            .with(|error| error.as_ref().map(|error| error.effect_id.clone()));
-        if failed.is_none() || failed != fx.active_effect_id.get() {
+        let failed = fx.last_effect_error.with(|error| {
+            fx.active_effect_target.with(|target| {
+                error
+                    .as_ref()
+                    .zip(target.as_ref())
+                    .is_some_and(|(error, target)| error.is_about(target))
+            })
+        });
+        if !failed {
             return String::new();
         }
         fx.active_control_values

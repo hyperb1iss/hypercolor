@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use hypercolor_types::event::{LayerHealth, SceneLibraryChangeKind, ZoneChangeKind};
 use hypercolor_types::scene::{SceneKind, SceneMutationMode, ZoneRole};
+use hypercolor_ui::api::EffectLayerTarget;
 use hypercolor_ui::ws::messages::{
     EFFECT_STARTED_EVENTS, EFFECT_STOPPED_EVENTS, FailedLayer, InitialSubscriptionAdmission,
     OutputPowerReconciler, PerformanceMetrics, SCENE_EVENTS, extract_effect_error_hint,
@@ -609,6 +610,35 @@ fn an_effect_error_is_over_once_its_own_layer_plays_again() {
     assert!(!error(None, "no shader").is_over(a, &LayerHealth::Active));
     // The effect was taken off, and what plays now is something else.
     assert!(!error(Some("clear_zones"), "no answer").is_over(a, &LayerHealth::Active));
+}
+
+#[test]
+fn an_effect_error_is_about_one_layer_only() {
+    let failed = |layer: Option<&str>| {
+        extract_effect_error_hint(
+            "effect_error",
+            &json!({ "effect_id": "effect-1", "error": "no answer" }),
+        )
+        .expect("an effect error")
+        .about(layer.map(|layer| FailedLayer {
+            key: layer_health_key("scene", "zone-1", layer),
+            reason: "no answer".to_owned(),
+        }))
+    };
+    let target = |effect: &str, zone: &str, layer: &str| EffectLayerTarget {
+        effect_id: effect.to_owned(),
+        zone_id: zone.to_owned(),
+        layer_id: layer.to_owned(),
+    };
+
+    let error = failed(Some("layer-1"));
+    assert!(error.is_about(&target("effect-1", "zone-1", "layer-1")));
+    // The same effect plays elsewhere, with a URL of its own.
+    assert!(!error.is_about(&target("effect-1", "zone-2", "layer-1")));
+    assert!(!error.is_about(&target("effect-1", "zone-1", "layer-2")));
+    // The layer plays something else by now.
+    assert!(!error.is_about(&target("effect-2", "zone-1", "layer-1")));
+    assert!(!failed(None).is_about(&target("effect-1", "zone-1", "layer-1")));
 }
 
 #[test]

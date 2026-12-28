@@ -24,7 +24,7 @@ use hypercolor_types::sensor::SystemSnapshot;
 use leptos::prelude::*;
 use serde::Deserialize;
 
-use crate::api::{DeviceMetricsSnapshot, ServiceStatus};
+use crate::api::{DeviceMetricsSnapshot, EffectLayerTarget, ServiceStatus};
 
 use super::transport::WebSocketBinaryFrame;
 
@@ -510,6 +510,15 @@ impl EffectErrorHint {
             .filter(|failed| self.error.ends_with(&failed.reason))
             .map(|failed| failed.key);
         self
+    }
+
+    /// Whether this is about the layer at `target`. Another zone can play the
+    /// same effect with other controls.
+    #[must_use]
+    pub fn is_about(&self, target: &EffectLayerTarget) -> bool {
+        let layer = format!("/{}/{}", target.zone_id, target.layer_id);
+        self.effect_id == target.effect_id
+            && self.layer.as_ref().is_some_and(|key| key.ends_with(&layer))
     }
 
     /// Whether this is over now that the layer at `key` reports `health`.
