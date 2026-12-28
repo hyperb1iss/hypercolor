@@ -445,8 +445,8 @@ tree:
 - **hypercolor-control** handles everyday requests: save this look, dim the shelf, find out why a
   strip is dark.
 
-Run `hypercolor skill install` to tell your agents about them (up to 0.13.0, use
-[`npx skills`](docs/content/agents/skills.md#with-npx)), start Hypercolor, and ask:
+Run `hypercolor skill install` to tell your agents about them (0.13.0 and older have
+[another way](docs/content/agents/skills.md#hypercolor-0130-and-older)), start Hypercolor, and ask:
 
 > Use rig-setup to map my PC in Hypercolor. I have an O11D EVO RGB with three
 > bottom fans, three side fans, and a top radiator. Check device coverage, ask me

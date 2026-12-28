@@ -25,7 +25,7 @@ Install the skills:
 hypercolor skill install
 ```
 
-This needs a Hypercolor newer than 0.13.0. [Skills](@/agents/skills.md#with-npx) has the way for older versions.
+This needs a Hypercolor newer than 0.13.0. [Skills](@/agents/skills.md#hypercolor-0-13-0-and-older) has the way for older versions.
 
 ## Give the agent your build
 
@@ -68,19 +68,24 @@ channel. Such a hub can be found and still show nothing until those counts are s
 ## Keep the result
 
 Ask the agent to leave you the case spec, rig spec, generated preview, and exact command
-for applying the rig again. Run the generator from the installed `rig-setup` directory
-(substitute your saved paths):
+for applying the rig again. To run the generator yourself, write the skill's folder out
+and work in it (substitute your saved paths):
 
 ```bash
+hypercolor skill get rig-setup --output my-skills
+cd my-skills/rig-setup
 python3 scripts/gen_layout.py plan --case /path/to/case.json \
   --rig /path/to/my-rig.json --out /path/to/rig-output
 python3 scripts/gen_layout.py apply --case /path/to/case.json \
   --rig /path/to/my-rig.json --out /path/to/rig-output
 ```
 
+With Hypercolor 0.13.0 or older, use the
+[full folder](@/agents/skills.md#hypercolor-0-13-0-and-older) of that version instead.
+
 The rig spec records which wiring and orientation facts were verified on hardware and
 which remain assumptions. Keep those files somewhere you will find them again, outside
-the skill's own folder, which an update may replace.
+the skill's own folder.
 
 ## Change it later
 

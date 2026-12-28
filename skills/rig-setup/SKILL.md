@@ -31,10 +31,13 @@ If that does not work:
 - **`hypercolor` is not found.** It can be installed without being on `PATH`. The macOS app keeps
   it at `/Applications/Hypercolor.app/Contents/MacOS/hypercolor`. On Windows, use the newest
   `$env:ProgramFiles\Hypercolor\units\*\hypercolor.exe`.
-- **`skill` is an unknown command.** Hypercolor 0.13.0 and older do not have it. Put the version
-  that `hypercolor --version` prints in place of 0.13.0 here, and read the files the guide names
-  from the same folder:
-  <https://raw.githubusercontent.com/hyperb1iss/hypercolor/v0.13.0/skills/rig-setup/SKILL.md>
+- **`hypercolor` does not know `skill`, or runs only on another computer.** Read the guide on
+  GitHub, and the files it names from the same folder. Use the version that is running, which
+  `hypercolor --version` prints and `http://<host>:9420/health` returns, in place of the one here:
+  - up to 0.13.0:
+    <https://raw.githubusercontent.com/hyperb1iss/hypercolor/v0.13.0/skills/rig-setup/SKILL.md>
+  - newer:
+    `https://raw.githubusercontent.com/hyperb1iss/hypercolor/v<version>/crates/hypercolor-skills/guides/rig-setup/SKILL.md`
 
 `hypercolor skill install` writes this file and replaces it when it changes, so keep notes of
 your own somewhere else.

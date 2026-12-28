@@ -721,7 +721,8 @@ Supported shells: `bash`, `zsh`, `fish`, `powershell`.
 ### skill
 
 Print the guides that teach an AI agent to run Hypercolor, or tell your agents about them. The
-guides are part of the program, so this works offline and without a daemon.
+guides are part of the program, so this works offline and without a daemon. Versions up to 0.13.0
+do not have this command.
 
 ```bash
 hypercolor skill                                          # the everyday guide

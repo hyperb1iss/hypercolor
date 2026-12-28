@@ -28,7 +28,7 @@ You need Hypercolor [installed](@/guide/installation.md) and running, with light
 hypercolor skill install
 ```
 
-That covers Claude Code, Codex, Cursor, and others. It needs a Hypercolor newer than 0.13.0; [with an older one, use `npx`](@/agents/skills.md#with-npx). An agent that supports MCP skills gets them with step 2 and can skip this one.
+That covers Claude Code, Codex, Cursor, and others. It needs a Hypercolor newer than 0.13.0; [older versions have another way](@/agents/skills.md#hypercolor-0-13-0-and-older). An agent that supports MCP skills gets them with step 2 and can skip this one.
 
 **2. Connect MCP, if you want it.** An agent with a terminal can skip this. Turn on **AI assistants** in the web UI under **Settings → Network → Advanced**, restart Hypercolor, then register it with your agent:
 

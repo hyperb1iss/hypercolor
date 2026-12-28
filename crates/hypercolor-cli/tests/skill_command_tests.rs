@@ -106,6 +106,16 @@ fn spans(line: &str) -> impl Iterator<Item = &str> {
     line.split('`').skip(1).step_by(2)
 }
 
+/// Whether a span is a command without the program's name in front, such as
+/// `effects stop`. OpenRGB's own program, which only takes flags, shares its
+/// name with `hypercolor openrgb`.
+fn names_a_command(span: &str) -> bool {
+    span.split_once(' ').is_some_and(|(first, rest)| {
+        Cli::command().find_subcommand(first).is_some()
+            && !(first == "openrgb" && rest.starts_with('-'))
+    })
+}
+
 /// The commands a file of a skill mentions. Outside Markdown they are in
 /// comments and in messages for the reader.
 fn commands_in(file: &SkillFile) -> Vec<(String, Form)> {
@@ -115,7 +125,9 @@ fn commands_in(file: &SkillFile) -> Vec<(String, Form)> {
     {
         return commands(file.text);
     }
+    // `gen_layout.py` prints commands with the daemon's address filled in.
     file.text
+        .replace("{cli(api.base)}", "hypercolor")
         .lines()
         .flat_map(calls)
         .map(|call| (call.to_owned(), Form::Mention))
@@ -168,7 +180,10 @@ fn commands(guide: &str) -> Vec<(String, Form)> {
     for paragraph in prose.lines() {
         found.extend(
             spans(paragraph)
-                .filter_map(|span| span.strip_prefix("hypercolor "))
+                .filter_map(|span| {
+                    span.strip_prefix("hypercolor ")
+                        .or_else(|| names_a_command(span).then_some(span))
+                })
                 .map(|call| (call.to_owned(), Form::Mention)),
         );
     }
@@ -207,6 +222,7 @@ fn every_way_the_guides_write_a_command_is_read() {
     let guide = r#"
 Run `hypercolor zones
 list -j` or `hypercolor scenes`. Not `bunx hypercolor build`, nor `hypercolor-daemon run`.
+Then `effects stop`, but not `openrgb --list-devices`, `scenes` or `cargo run`.
 
 | Ask | MCP | CLI |
 |---|---|---|
@@ -238,9 +254,19 @@ claude mcp add --transport http hypercolor http://localhost:9420/mcp
             "status -j",
             "zones list -j",
             "scenes",
+            "effects stop",
             "effects resume",
         ]
     );
+    let script = SkillFile {
+        path: "rig-setup/scripts/example.py",
+        text: r#"print(f"undo with `{cli(api.base)} scenes activate {scene_id}` (or MCP)")"#,
+    };
+    let found: Vec<_> = commands_in(&script)
+        .into_iter()
+        .map(|(command, _)| words(&command).join(" "))
+        .collect();
+    assert_eq!(found, ["scenes activate 1"]);
     assert_eq!(
         words(r#"effects activate "Solid Color" --param color=#1e90ff [--zone Desk]"#),
         [

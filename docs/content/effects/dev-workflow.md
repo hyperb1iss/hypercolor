@@ -172,7 +172,7 @@ Each one gets a folder under `effects/`, joins the next build, and opens in your
 An AI agent can run this whole loop: install, read the console, look at a capture, adjust, and repeat.
 
 - [Write an effect live](@/agents/workflows.md#workflow-c-write-an-effect-live) shows it over MCP.
-- The [effect-livecoding skill](https://github.com/hyperb1iss/hypercolor/tree/main/skills/effect-livecoding) teaches it to an agent, over MCP or the command line. It ships with Hypercolor and needs no source checkout.
+- The [effect-livecoding skill](https://github.com/hyperb1iss/hypercolor/tree/main/crates/hypercolor-skills/guides/effect-livecoding) teaches it to an agent, over MCP or the command line. It ships with Hypercolor and needs no source checkout.
 - The [prompt template](@/effects/ai-prompt-template.md) helps when you only want a model to write the code.
 
 ## Inside the Hypercolor repository

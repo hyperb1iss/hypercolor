@@ -875,7 +875,7 @@ def main() -> None:
     # 5. bridge zone sizes, so a daemon reinstall or OpenRGB restart keeps the hub's LED counts
     if rig.get("bridge", {}).get("zone_sizes") and not args.skip_zone_sizes:
         push_zone_sizes(api, rig, rig["bridge"]["zone_sizes"])
-    print(f"  activate with: {cli(api.base)} scenes activate {scene_id} (or the activate_scene MCP tool)")
+    print(f"  activate with `{cli(api.base)} scenes activate {scene_id}` (or the activate_scene MCP tool)")
 
 
 if __name__ == "__main__":

@@ -138,11 +138,19 @@ fn get(args: &SkillGetArgs, ctx: &OutputContext) -> Result<()> {
     if let Some(directory) = &args.output {
         return write_out(skill, &directory.join(skill.name), args.force, ctx);
     }
-    let Some(name) = &args.file else {
-        return print(&guide(skill));
+    let (name, text) = match &args.file {
+        None => (MANIFEST, guide(skill)),
+        Some(name) => (name.as_str(), file_text(skill, name)?),
     };
+    if ctx.format == OutputFormat::Json {
+        return ctx.print_json(&json!({ "skill": skill.name, "file": name, "text": text }));
+    }
+    print(&text)
+}
+
+fn file_text(skill: &Skill, name: &str) -> Result<String> {
     match skill.file(name) {
-        Some(file) => print(file.text),
+        Some(file) => Ok(file.text.to_owned()),
         None => bail!(
             "{} has no file {name}. It has:\n{}",
             skill.name,
@@ -185,6 +193,15 @@ fn guide(skill: &Skill) -> String {
 /// Write a whole skill below `target`. Files that differ are somebody's edits
 /// or another version, so nothing is written until all of them may go.
 fn write_out(skill: &Skill, target: &Path, force: bool, ctx: &OutputContext) -> Result<()> {
+    for file in skill.files() {
+        if let Some(link) = link_on_the_way(target, file.name()) {
+            bail!(
+                "{} is a link, and writing through it would change what it leads to. Nothing was \
+                 written",
+                link.display()
+            );
+        }
+    }
     if !force {
         let mut changed = Vec::new();
         for file in skill.files() {
@@ -224,6 +241,8 @@ enum Outcome {
     Linked,
     /// Somebody's own file, or a full copy of a guide. Needs `--force`.
     Refused,
+    /// The file system said no. The other skills are still attempted.
+    Failed,
 }
 
 fn install(args: &SkillInstallArgs, ctx: &OutputContext) -> Result<()> {
@@ -235,35 +254,53 @@ fn install(args: &SkillInstallArgs, ctx: &OutputContext) -> Result<()> {
     for root in &roots {
         for skill in SKILLS {
             let folder = root.join(skill.name);
-            let outcome = install_stub(&folder, &skill.stub(), args.force)?;
-            results.push((skill, folder, outcome));
+            let (outcome, error) = match install_stub(&folder, &skill.stub(), args.force) {
+                Ok(outcome) => (outcome, None),
+                Err(error) => (Outcome::Failed, Some(format!("{error:#}"))),
+            };
+            results.push((skill, folder, outcome, error));
         }
     }
 
     if ctx.format == OutputFormat::Json {
         let items: Vec<_> = results
             .iter()
-            .map(|(skill, folder, outcome)| {
-                json!({ "skill": skill.name, "path": folder.join(MANIFEST), "outcome": outcome })
+            .map(|(skill, folder, outcome, error)| {
+                let mut item = json!({
+                    "skill": skill.name,
+                    "path": folder.join(MANIFEST),
+                    "outcome": outcome,
+                });
+                if let Some(error) = error {
+                    item["error"] = json!(error);
+                }
+                item
             })
             .collect();
         ctx.print_json(&json!({ "total": items.len(), "items": items }))?;
     } else {
-        for (_, folder, outcome) in &results {
-            report(folder, *outcome, ctx)?;
+        for (skill, folder, outcome, error) in &results {
+            report(skill, folder, *outcome, error.as_deref(), ctx);
         }
     }
 
-    if results
-        .iter()
-        .any(|(_, _, outcome)| *outcome == Outcome::Refused)
-    {
+    let any = |wanted| results.iter().any(|(_, _, outcome, _)| *outcome == wanted);
+    if any(Outcome::Failed) {
+        bail!("some skills could not be installed");
+    }
+    if any(Outcome::Refused) {
         bail!("skills that this command did not write are still in place; --force replaces them");
     }
     Ok(())
 }
 
-fn report(folder: &Path, outcome: Outcome, ctx: &OutputContext) -> Result<()> {
+fn report(
+    skill: &Skill,
+    folder: &Path,
+    outcome: Outcome,
+    error: Option<&str>,
+    ctx: &OutputContext,
+) {
     let path = folder.join(MANIFEST);
     let path = path.display();
     match outcome {
@@ -274,26 +311,24 @@ fn report(folder: &Path, outcome: Outcome, ctx: &OutputContext) -> Result<()> {
         Outcome::Refused => ctx.warning(&format!(
             "Left alone, this command did not write it: {path}"
         )),
+        Outcome::Failed => ctx.error(error.unwrap_or("unknown error")),
     }
     if outcome == Outcome::Updated {
-        let mut leftovers = Vec::new();
-        for entry in fs::read_dir(folder)? {
-            let name = entry?.file_name();
-            if name != MANIFEST {
-                leftovers.push(name.to_string_lossy().into_owned());
-            }
-        }
-        if !leftovers.is_empty() {
-            leftovers.sort();
+        // Only names the guide itself has. Anything else is the owner's, and a
+        // file of ours may hold their edits, so this gives no advice to delete.
+        let unused: Vec<_> = skill
+            .files()
+            .map(SkillFile::name)
+            .filter(|name| *name != MANIFEST && folder.join(name).exists())
+            .collect();
+        if !unused.is_empty() {
             ctx.warning(&format!(
-                "{} still has {} from a full copy. The skill no longer uses it, and you can \
-                 delete it",
+                "The skill no longer reads these files of an earlier full copy in {}: {}",
                 folder.display(),
-                leftovers.join(", ")
+                unused.join(", ")
             ));
         }
     }
-    Ok(())
 }
 
 fn install_stub(folder: &Path, stub: &str, force: bool) -> Result<Outcome> {
@@ -302,9 +337,7 @@ fn install_stub(folder: &Path, stub: &str, force: bool) -> Result<Outcome> {
     if current.as_deref() == Some(stub.as_bytes()) {
         return Ok(Outcome::Unchanged);
     }
-    // Writing through a link would change whatever it leads to, such as
-    // somebody's checkout.
-    if folder.is_symlink() || path.is_symlink() {
+    if link_on_the_way(folder, MANIFEST).is_some() {
         return Ok(Outcome::Linked);
     }
     let outcome = match current {
@@ -343,6 +376,20 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("could not read {}", path.display())),
     }
+}
+
+/// The first link among `folder`, the folders below it, and the file `name`.
+/// Writing through one would change whatever it leads to, such as somebody's
+/// checkout.
+fn link_on_the_way(folder: &Path, name: &str) -> Option<PathBuf> {
+    let mut path = folder.to_owned();
+    for part in name.split('/') {
+        if path.is_symlink() {
+            return Some(path);
+        }
+        path.push(part);
+    }
+    path.is_symlink().then_some(path)
 }
 
 fn write(path: &Path, text: &str) -> Result<()> {

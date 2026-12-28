@@ -87,6 +87,20 @@ fn files_print_verbatim_and_unknown_ones_are_listed() {
         }
     }
 
+    let listed: Value = serde_json::from_str(&stdout(&skill(
+        home.path(),
+        &["get", "hypercolor-control", "references/surfaces.md", "-j"],
+    )))
+    .expect("JSON output");
+    assert_eq!(listed["file"], "references/surfaces.md");
+    assert_eq!(
+        listed["text"],
+        CONTROL
+            .file("references/surfaces.md")
+            .expect("a file of the guide")
+            .text
+    );
+
     let unknown = skill(
         home.path(),
         &["get", "hypercolor-control", "references/nope.md"],
@@ -202,6 +216,84 @@ fn install_writes_stubs_and_replaces_only_its_own() {
         ["unchanged", "updated", "unchanged"]
     );
     assert!(installed());
+}
+
+/// What an update says about a folder that held a full copy must not make
+/// anybody delete work of their own.
+#[test]
+fn replacing_a_full_copy_names_its_files_and_never_the_owners() {
+    let home = tempfile::tempdir().expect("temporary home");
+    stdout(&skill(
+        home.path(),
+        &["get", "rig-setup", "--output", "skills"],
+    ));
+    let case = home
+        .path()
+        .join("skills/rig-setup/references/cases/mine.json");
+    fs::write(&case, "{}").expect("add a case");
+
+    let output = skill(home.path(), &["install", "--dir", "skills", "--force"]);
+    let said = format!(
+        "{}{}",
+        stdout(&output),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(said.contains("references/rig-spec.md"), "{said}");
+    assert!(!said.contains("mine.json"), "{said}");
+    assert!(!said.contains("delete"), "{said}");
+    assert_eq!(fs::read_to_string(&case).expect("case"), "{}");
+}
+
+#[test]
+fn one_folder_in_the_way_does_not_stop_the_others() {
+    let home = tempfile::tempdir().expect("temporary home");
+    let skills = home.path().join("skills");
+    fs::create_dir(&skills).expect("create skills folder");
+    fs::write(skills.join(SKILLS[0].name), "a file").expect("block a folder");
+
+    let output = skill(home.path(), &["install", "--dir", "skills", "-j"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(outcomes(&output), ["failed", "installed", "installed"]);
+    let listed: Value = serde_json::from_slice(&output.stdout).expect("JSON output");
+    assert!(listed["items"][0]["error"].is_string());
+    assert!(listed["items"][1].get("error").is_none());
+    assert_eq!(
+        fs::read_to_string(skills.join(SKILLS[0].name)).expect("file"),
+        "a file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_is_never_written_out_through_a_link() {
+    use std::os::unix::fs::symlink;
+
+    let home = tempfile::tempdir().expect("temporary home");
+    let out = home.path().join("out");
+    let checkout = home.path().join("checkout");
+    let get = || {
+        skill(
+            home.path(),
+            &["get", "rig-setup", "--output", "out", "--force"],
+        )
+    };
+    fs::create_dir_all(&out).expect("create output folder");
+    fs::create_dir(&checkout).expect("create checkout");
+
+    // The folder itself, a folder inside it, and a file whose target is gone.
+    let folder = out.join("rig-setup");
+    symlink(&checkout, &folder).expect("link the folder");
+    assert_eq!(get().status.code(), Some(1));
+    fs::remove_file(&folder).expect("remove the link");
+    fs::create_dir(&folder).expect("create the folder");
+    symlink(&checkout, folder.join("scripts")).expect("link a folder inside");
+    assert_eq!(get().status.code(), Some(1));
+    fs::remove_file(folder.join("scripts")).expect("remove the link");
+    symlink(checkout.join("gone.md"), folder.join(MANIFEST)).expect("link a file");
+    assert_eq!(get().status.code(), Some(1));
+
+    assert_eq!(fs::read_dir(&checkout).expect("checkout").count(), 0);
+    assert_eq!(fs::read_dir(&folder).expect("folder").count(), 1);
 }
 
 /// `HOME` picks the home folder only on Unix; Windows asks the system.

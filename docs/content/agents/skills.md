@@ -33,7 +33,7 @@ The file only says when the skill applies and sends the agent to `hypercolor ski
 
 - For one project, name its skills folder: `hypercolor skill install --dir .claude/skills`, or `--dir .agents/skills`.
 - Full copies from an earlier install stay where they are, and the command tells you. Add `--force` to replace them.
-- The command needs a Hypercolor newer than 0.13.0. With an older one, use `npx`.
+- The command needs a Hypercolor newer than 0.13.0. [Older versions](#hypercolor-0-13-0-and-older) work differently.
 - The Windows installer and the macOS app keep `hypercolor` [in a folder of their own](@/agents/cli-scripting.md#find-the-command). The installed files tell your agent where that is.
 
 ### With npx
@@ -50,8 +50,6 @@ npx skills add hyperb1iss/hypercolor \
 - Add `-g` to have the skills in every project.
 - Keep the skill names in the command. The repository also holds skills for people who work on Hypercolor itself.
 
-Hypercolor 0.13.0 and older cannot print the guides. There, the files send your agent to the guide for your version on GitHub, so it needs web access.
-
 ### As full folders
 
 To read a guide yourself, or to give it to an agent that cannot run `hypercolor`:
@@ -64,6 +62,20 @@ hypercolor skill get rig-setup --output my-skills    # write my-skills/rig-setup
 
 A written folder is a copy and does not follow updates.
 
+### Hypercolor 0.13.0 and older
+
+These versions have no `hypercolor skill` command. Install the skills [with `npx`](#with-npx). The files then send your agent to the guide for your version on GitHub, so your agent needs web access.
+
+If it has none, or you don't have Node.js, copy the full folders into `~/.claude/skills/` for Claude Code, or into `~/.agents/skills/` for the other agents above. On Windows, `~` is your user folder, such as `C:\Users\you`. You may already have the folders:
+
+| Installed with | Look in |
+|---|---|
+| `.deb` | `/usr/share/hypercolor/skills` |
+| Homebrew formula | `$(brew --prefix)/share/hypercolor/skills` |
+| Linux release archive | `share/hypercolor/skills` inside the archive |
+
+The Windows installer, the macOS app, and the AUR package do not include them. Take them from [GitHub](https://github.com/hyperb1iss/hypercolor/tree/v0.13.0/skills), and pick the tag of your version there.
+
 ## Use them
 
 Just ask. An agent picks a skill by its description, so "dim the desk" or "why is my strip dark" is enough. To name one yourself, type `/hypercolor-control` in Claude Code or `$hypercolor-control` in Codex.
@@ -72,4 +84,4 @@ Just ask. An agent picks a skill by its description, so "dim the desk" or "why i
 
 > Use rig-setup to map my PC in Hypercolor. My case is an O11D EVO RGB with three bottom fans, three side fans, and a top radiator.
 
-If your agent does not find a skill, ask it to run `hypercolor skill`, which prints the everyday guide.
+If your agent does not find a skill, ask it to run `hypercolor skill`, which prints the everyday guide. With 0.13.0 or older, ask it to read the `SKILL.md` in the installed folder.
