@@ -365,12 +365,14 @@ covers both paths.
    validations**, choose **Organization**, then **New identity**,
    **Public**. Enter the legal name and address exactly as on the company's
    D-U-N-S record, that number as the business identifier, the website, and
-   two different email addresses at its domain. Check the certificate
-   subject preview before creating the request; it can't be changed
-   afterwards. The email link expires after seven days and can't be sent
-   again. When the request turns to **Action Required**, open it for the
-   representative's ID check or any documents Microsoft asks for. It takes
-   between 1 and 30 business days.
+   two different email addresses at its domain. The primary one must be a
+   person's own mailbox, not a shared one or a list, and accept mail from
+   outside, because the verification link goes there; the secondary one may
+   be a list. Check the certificate subject preview before creating the
+   request; it can't be changed afterwards. The email link expires after
+   seven days and can't be sent again. When the request turns to **Action
+   Required**, open it for the representative's ID check or any documents
+   Microsoft asks for. It takes between 1 and 30 business days.
    Validation can be renewed from 60 days before it expires.
 5. **Certificate profile.** Create a **Public Trust** certificate profile
    on the validated identity (not Public Trust Test, whose signatures stop
