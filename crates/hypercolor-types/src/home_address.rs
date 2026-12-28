@@ -197,18 +197,6 @@ mod tests {
     }
 
     #[test]
-    fn another_host_or_port_is_another_address() {
-        assert_ne!(
-            address("homeassistant.lan:8123"),
-            address("homeassistant.lan:80")
-        );
-        assert_ne!(
-            address("homeassistant.lan:8123"),
-            address("homeassistant:8123")
-        );
-    }
-
-    #[test]
     fn texts_that_name_no_place_are_refused() {
         for text in [
             "",

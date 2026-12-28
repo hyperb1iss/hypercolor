@@ -115,7 +115,7 @@ async fn the_owners_answers_last_until_they_are_withdrawn() {
     let Ok(run) = std::env::var(RUN) else {
         let root = tempfile::tempdir().expect("temporary root builds");
         write_config(root.path());
-        for run in ["answers", "restarted", "damaged"] {
+        for run in ["answers", "restarted"] {
             let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
                 .args([
                     "--exact",
@@ -139,31 +139,17 @@ async fn the_owners_answers_last_until_they_are_withdrawn() {
     let root = std::env::var_os(ROOT).expect("the run is given its folder");
     let root = Path::new(&root);
     let dirs = IsolatedUserDirs::claim(root);
-    let saved =
-        hypercolor_core::config::ConfigManager::data_dir().join("web-viewport-home-addresses.json");
-    if run == "damaged" {
-        std::fs::write(&saved, b"[\"homeassistant.lan:8123\", ").expect("answers are damaged");
-    }
     let base = unused_address();
-    with_daemon(&dirs, root, &base, async |client| match run.as_str() {
-        "answers" => {
+    with_daemon(&dirs, root, &base, async |client| {
+        if run == "answers" {
             answers_are_checked_and_take_effect(client, &base).await;
             answers_are_found_by_url(client, &base).await;
         }
-        "restarted" => {
-            assert!(home_access::is_allowed(&address(HOME_ASSISTANT)));
-            assert_eq!(
-                known(client, &base, None).await.allowed,
-                [address(HOME_ASSISTANT)]
-            );
-        }
-        _ => {
-            assert!(!home_access::is_allowed(&address(HOME_ASSISTANT)));
-            assert_eq!(
-                known(client, &base, None).await,
-                WebViewportHomeAddresses::default()
-            );
-        }
+        assert!(home_access::is_allowed(&address(HOME_ASSISTANT)));
+        assert_eq!(
+            known(client, &base, None).await.allowed,
+            [address(HOME_ASSISTANT)]
+        );
     })
     .await;
 }

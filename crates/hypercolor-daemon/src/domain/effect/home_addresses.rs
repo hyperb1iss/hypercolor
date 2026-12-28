@@ -145,17 +145,7 @@ impl EffectContext {
             allowed,
             "The owner answered whether web viewports may show an address at home"
         );
-        let host = address.host();
-        Ok(WebViewportHomeAddresses {
-            allowed: self
-                .identity
-                .home_addresses
-                .allowed()
-                .into_iter()
-                .filter(|address| address.host() == host)
-                .collect(),
-            refused: None,
-        })
+        Ok(self.web_viewport_home_addresses(Some(&format!("http://{address}"))))
     }
 }
 
