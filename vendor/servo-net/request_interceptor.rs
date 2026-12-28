@@ -6,11 +6,21 @@ use content_security_policy::Destination;
 use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
 use log::error;
 use net_traits::http_status::HttpStatus;
-use net_traits::request::Request;
+use net_traits::request::{Request, RequestMode};
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{NetworkError, ResourceFetchTimingContainer};
 
 use crate::embedder::NetToEmbedderMsg;
+
+/// Whether `request` fetches the document of a webview's main frame. A frame
+/// in a page asks for a `Document` too when it navigates by itself.
+pub(crate) fn is_for_main_frame(request: &Request) -> bool {
+    matches!(request.destination, Destination::Document) &&
+        !request
+            .client
+            .as_ref()
+            .is_some_and(|client| client.is_nested_browsing_context)
+}
 
 #[derive(Clone)]
 pub struct RequestInterceptor {
@@ -29,7 +39,7 @@ impl RequestInterceptor {
         timing_info: &ResourceFetchTimingContainer,
     ) {
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let is_for_main_frame = matches!(request.destination, Destination::Document);
+        let is_for_main_frame = is_for_main_frame(request);
         let web_resource_request = WebResourceRequest {
             method: request.method.clone(),
             // The hop about to be fetched. `url()` is the first one, so a
@@ -80,7 +90,15 @@ impl RequestInterceptor {
                     break;
                 },
                 WebResourceResponseMsg::CancelLoad => {
-                    *response = Some(Response::network_error(NetworkError::LoadCancelled));
+                    // A frame whose load is cancelled gets no document at all, and
+                    // the page around it waits for one and never finishes loading.
+                    let is_for_inner_frame =
+                        request.mode == RequestMode::Navigate && !is_for_main_frame;
+                    *response = Some(Response::network_error(if is_for_inner_frame {
+                        NetworkError::ResourceLoadError("Load cancelled".to_owned())
+                    } else {
+                        NetworkError::LoadCancelled
+                    }));
                     break;
                 },
                 WebResourceResponseMsg::DoNotIntercept => break,

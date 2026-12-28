@@ -687,6 +687,37 @@ const frame = (src) => {{
     assert_eq!(HOME_PLACE.connections(), 0, "a page reached home");
 }
 
+/// A refused frame is over, so the page around it must not wait for it.
+fn a_page_finishes_loading_around_frames_it_may_not_load() {
+    let script = format!(
+        r#"document.body.insertAdjacentHTML('beforeend', `
+  <iframe src="myapp://open"></iframe>
+  <iframe src="mailto:someone@open.test"></iframe>
+  <iframe src="file:///etc/hostname"></iframe>`);
+addEventListener('load', () => fetch('http://finished.open.test:{port}/', {{ mode: 'no-cors' }}));"#,
+        port = INTERNET_PLACE.port()
+    );
+    browse("/frames", &script);
+}
+
+fn an_effect_draws_around_a_frame_it_may_not_load() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let effect = write_effect(
+        dir.path(),
+        "embedding",
+        EffectNetwork::default(),
+        "document.body.insertAdjacentHTML('beforeend', \
+         `<iframe src=\"https://frame.open.test/\"></iframe>`);
+addEventListener('load', () => console.log('loaded'));",
+    );
+    let printed = run_effect(&effect, "loaded");
+    assert!(
+        printed.says("Blocked a connection to frame.open.test"),
+        "{:#?}",
+        printed.0
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "an_allowed_effect_reaches_the_site_it_named",
@@ -727,6 +758,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_page_in_the_browser_effect_cannot_reach_home_by_address_or_redirect",
         a_page_in_the_browser_effect_cannot_reach_home_by_address_or_redirect,
+    ),
+    (
+        "a_page_finishes_loading_around_frames_it_may_not_load",
+        a_page_finishes_loading_around_frames_it_may_not_load,
+    ),
+    (
+        "an_effect_draws_around_a_frame_it_may_not_load",
+        an_effect_draws_around_a_frame_it_may_not_load,
     ),
 ];
 
