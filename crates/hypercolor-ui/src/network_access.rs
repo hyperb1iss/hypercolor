@@ -5,7 +5,7 @@
 
 use hypercolor_types::api::effects::{EffectNetworkAccess, WebViewportHomeAddresses};
 use hypercolor_types::effect_network::{PrivateInput, SiteName};
-use hypercolor_types::home_address::HomeAddress;
+use hypercolor_types::home_address::{HomeAddress, split_site};
 
 /// The sites an effect names, as a person would say them.
 #[must_use]
@@ -151,14 +151,7 @@ pub fn home_address_notices(addresses: &WebViewportHomeAddresses) -> Vec<HomeAdd
 /// password or a token, so it stays out of the request about the site.
 #[must_use]
 pub fn viewport_site(url: &str) -> String {
-    let url = url.trim();
-    let (scheme, rest) = url
-        .find("://")
-        .map_or(("", url), |end| url.split_at(end + "://".len()));
-    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
-    let site = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, site)| site);
+    let (scheme, site) = split_site(url);
     if site.is_empty() {
         String::new()
     } else {

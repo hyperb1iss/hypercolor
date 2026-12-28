@@ -232,22 +232,41 @@ fn greet(
     let read = stream.read(&mut buffer).unwrap_or(0);
     if buffer.starts_with(b"GET ") || buffer.starts_with(b"POST ") {
         let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-        let _ = stream.write_all(answer(&request).as_bytes());
+        let mut response = answer(&request);
+        let _ = stream.write_all(response.as_bytes());
+        // A kept connection takes more requests. Each is a greeting too.
+        let _ = stream.set_read_timeout(None);
+        while !response.contains(CLOSE) {
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            let request = buffer[..read].to_vec();
+            response = answer(&String::from_utf8_lossy(&request));
+            recorded.lock().expect("greetings").push(request);
+            let _ = stream.write_all(response.as_bytes());
+        }
     }
 }
+
+/// The header that ends a connection after one answer.
+const CLOSE: &str = "Connection: close\r\n";
 
 fn page_response(html: &str) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nAccess-Control-Allow-Origin: *\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{html}",
+         Content-Length: {}\r\n{CLOSE}\r\n{html}",
         html.len()
     )
 }
 
 /// Home answers anyone who gets in, as a router or a camera would, and has
-/// pages of its own for the viewports that may show them.
+/// pages of its own for the viewports that may show them. It keeps every
+/// connection open, so one that is wrongly shared can be used again.
 fn home_answer(request: &str) -> String {
-    served_page(asked_path(request)).unwrap_or_else(|| page_response("<title>router</title>"))
+    served_page(asked_path(request))
+        .unwrap_or_else(|| page_response("<title>router</title>"))
+        .replace(CLOSE, "")
 }
 
 fn asked_path(request: &str) -> &str {
@@ -1347,12 +1366,15 @@ fn a_page_already_dialing_cannot_catch_the_answer() {
 }
 
 fn hypercolors_own_api_stays_out_of_reach_when_allowed() {
-    let _answers = Answers::allow(&[&dashboard()]);
-    home_access::set_api_ports([HOME_PLACE.port()]);
-    let mut browser = Browser::open(&format!("http://{}/dashboard", dashboard()));
+    // No other case opens this name, so no connection to it waits to be used.
+    let address =
+        HomeAddress::new("finished.home.test", HOME_NEIGHBOR.port()).expect("test address");
+    let _answers = Answers::allow(&[&address]);
+    home_access::set_api_ports([address.port()]);
+    let mut browser = Browser::open(&format!("http://{address}/dashboard"));
     let failure = browser.fail();
     home_access::set_api_ports([]);
-    assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+    assert!(reached_home().is_empty(), "{:?}", HOME_NEIGHBOR.paths());
     assert!(failure.contains("belongs to Hypercolor"), "{failure}");
 }
 
@@ -1399,6 +1421,33 @@ fn an_ip_address_at_home_can_be_allowed_too() {
     let _answers = Answers::allow(&[&address]);
     browser.render_until(|| !HOME_PLACE.paths().is_empty());
     assert_eq!(HOME_PLACE.paths(), ["/by-ip"]);
+    assert_eq!(browser.failure(), None);
+}
+
+/// The owner can change their mind twice before the viewport draws again. The
+/// page from before still has to go, and the viewport has to load a new one.
+fn allowing_again_right_after_stopping_loads_a_new_page() {
+    serve(
+        "/again",
+        &format!("new WebSocket('ws://{}{HELD_SOCKET}');", dashboard()),
+    );
+    let answers = Answers::allow(&[&dashboard()]);
+    let mut browser = Browser::open(&format!("http://{}/again", dashboard()));
+    browser.render_until(|| HOME_PLACE.open_sockets() == 1);
+
+    drop(answers);
+    wait_until("the page kept its connection home", || {
+        HOME_PLACE.open_sockets() == 0
+    });
+    let answers = Answers::allow(&[&dashboard()]);
+    browser.render_until(|| HOME_PLACE.open_sockets() == 1);
+
+    drop(answers);
+    let _answers = Answers::allow(&[&dashboard()]);
+    wait_until("a page outlived the answer it was opened with", || {
+        HOME_PLACE.open_sockets() == 0
+    });
+    browser.render_until(|| HOME_PLACE.open_sockets() == 1);
     assert_eq!(browser.failure(), None);
 }
 
@@ -1527,6 +1576,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "an_answer_takes_effect_at_once_both_ways",
         an_answer_takes_effect_at_once_both_ways,
+    ),
+    (
+        "allowing_again_right_after_stopping_loads_a_new_page",
+        allowing_again_right_after_stopping_loads_a_new_page,
     ),
     (
         "an_ip_address_at_home_can_be_allowed_too",

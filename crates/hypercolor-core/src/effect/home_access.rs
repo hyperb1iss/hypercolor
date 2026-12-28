@@ -12,7 +12,7 @@ use std::net::IpAddr;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use anyhow::{Context, bail};
-use hypercolor_types::home_address::HomeAddress;
+use hypercolor_types::home_address::{HomeAddress, split_site};
 use url::Url;
 
 use crate::internet_address::{is_internet, is_this_computer};
@@ -298,7 +298,7 @@ fn has_url_scheme(value: &str) -> bool {
 
 /// The host at the start of a text with no scheme, without its port.
 fn input_host(value: &str) -> &str {
-    let host = value.split('/').next().unwrap_or(value);
+    let (_, host) = split_site(value);
     let host = match host.rsplit_once(':') {
         // An IPv6 address needs brackets before a port can follow it.
         Some((left, port))
@@ -385,12 +385,31 @@ mod tests {
             ("192.168.1.8:8080", "http://192.168.1.8:8080"),
             ("[fd00::5]:8080/x", "http://[fd00::5]:8080/x"),
             ("[fd00::5]", "http://[fd00::5]"),
+            ("192.168.1.8?token=a.b", "http://192.168.1.8?token=a.b"),
+            ("me:word@192.168.1.8#x", "http://me:word@192.168.1.8#x"),
             ("/dashboard", "/dashboard"),
             ("#anchor", "#anchor"),
             ("example path", "example path"),
             ("", ""),
         ] {
             assert_eq!(normalize_url_input(text), url, "{text:?}");
+        }
+    }
+
+    /// The interface asks about the site alone.
+    #[test]
+    fn the_site_of_a_url_leads_to_the_same_address() {
+        for text in [
+            "192.168.1.8?token=a.b",
+            "me:word@192.168.1.8#x",
+            "nas.lan/files",
+            "http://nas.lan:5000/a?b",
+            "https://[fd00::5]/",
+            "printer.local\\x",
+        ] {
+            let (scheme, site) = split_site(text);
+            assert!(site_of(text).is_some(), "{text}");
+            assert_eq!(site_of(&format!("{scheme}{site}")), site_of(text), "{text}");
         }
     }
 

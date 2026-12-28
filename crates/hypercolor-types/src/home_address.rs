@@ -73,13 +73,37 @@ fn normal_host(host: &str) -> Option<String> {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
         })
-        // Every other way to write an IPv4 address ends in a label that
-        // starts with a digit. A URL never carries one, so an answer under
-        // that spelling could not match anything.
-        && !labels
-            .last()
-            .is_some_and(|label| label.starts_with(|first: char| first.is_ascii_digit()));
+        // A host that ends in a number is an IPv4 address in another
+        // spelling. A URL never carries one, so an answer under that
+        // spelling could not match anything.
+        && !labels.last().is_some_and(|label| is_number(label));
     well_formed.then(|| host.to_ascii_lowercase())
+}
+
+/// Whether a URL reads `label` as a number, decimal or hexadecimal.
+fn is_number(label: &str) -> bool {
+    let hex = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"));
+    match hex {
+        Some(digits) => digits.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        None => label.bytes().all(|byte| byte.is_ascii_digit()),
+    }
+}
+
+/// The scheme with its `://`, if the text has one, and the host with its
+/// port. The rest of a URL can hold a password or a token.
+#[must_use]
+pub fn split_site(url: &str) -> (&str, &str) {
+    let url = url.trim();
+    let (scheme, rest) = url
+        .find("://")
+        .map_or(("", url), |end| url.split_at(end + "://".len()));
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let site = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, site)| site);
+    (scheme, site)
 }
 
 impl fmt::Display for HomeAddress {
@@ -159,6 +183,9 @@ mod tests {
             ("192.168.1.8.:80", "192.168.1.8:80"),
             ("[FD00:0:0::5]:80", "[fd00::5]:80"),
             ("localhost:3000", "localhost:3000"),
+            ("3dprinter:8080", "3dprinter:8080"),
+            ("nas.3lan:8080", "nas.3lan:8080"),
+            ("0xnas:80", "0xnas:80"),
         ] {
             assert_eq!(address(spelling).to_string(), normal, "{spelling}");
         }
@@ -197,6 +224,9 @@ mod tests {
             "*.lan:80",
             "user@nas.lan:80",
             "0x7f.1:80",
+            "127.0.0.0x1:80",
+            "nas.0x:80",
+            "nas.42:80",
             "127.1:80",
             "2130706433:80",
             "fd00::5:80",
