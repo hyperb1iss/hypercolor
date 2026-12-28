@@ -133,7 +133,7 @@ pub fn InputSection(
         }))
     });
     let route_options = stored_options(&[
-        ("host", "Hypercolor's computer"),
+        ("host", "This installation"),
         ("browser", "The browser preview"),
         ("merge", "Both"),
     ]);

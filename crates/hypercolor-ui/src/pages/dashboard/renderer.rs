@@ -131,7 +131,7 @@ pub(super) fn RendererHardwarePanel(
             // RAM, GPU VRAM) can never be misread as hypercolor's own usage.
             <div class="flex flex-col divide-y divide-edge-subtle/55 @3xl:flex-row @3xl:divide-x @3xl:divide-y-0">
                 <div class="min-w-0 @3xl:flex-[4]">
-                    <VitalGroupLabel label="System" hint="everything on this computer" />
+                    <VitalGroupLabel label="System" hint="all apps" />
                     <div class="grid grid-cols-2 gap-px bg-edge-subtle/40 @lg:grid-cols-4">
                         <VitalTile
                             label="CPU"
@@ -702,8 +702,8 @@ fn HealthPill(label: &'static str, #[prop(into)] badge: Signal<DiagnosticBadge>)
 }
 
 /// Small two-part header that frames a vitals cluster — a strong label
-/// plus a faint scope hint ("everything on this computer" vs "this app") so the system
-/// readings can't be mistaken for hypercolor's own footprint.
+/// plus a faint scope hint ("all apps" vs "this app") so the system readings
+/// can't be mistaken for hypercolor's own footprint.
 #[component]
 fn VitalGroupLabel(label: &'static str, hint: &'static str) -> impl IntoView {
     view! {

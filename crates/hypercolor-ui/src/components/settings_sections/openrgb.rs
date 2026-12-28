@@ -107,7 +107,7 @@ pub(super) fn OpenRgbCard(
                     class="space-y-3 pb-3 text-xs wrap-anywhere"
                 >
                     <p class="text-fg-secondary">
-                        "Install it on the computer running Hypercolor. Use whichever of these fits your system."
+                        "Install it where Hypercolor runs. Use whichever of these fits your system."
                     </p>
                     {move || hints.get().into_iter().map(install_hint).collect_view()}
                 </SettingBlock>

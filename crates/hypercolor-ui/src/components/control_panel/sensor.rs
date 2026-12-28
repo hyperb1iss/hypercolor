@@ -211,11 +211,11 @@ pub(super) fn render_sensor_dropdown(
                                             return view! {
                                                 <div class="px-3 py-2 text-xs text-fg-tertiary">
                                                     {if sensors_failed.get() {
-                                                        "Couldn't read this computer's sensors. Close this list and open it again to retry."
+                                                        "Couldn't read the sensors. Close this list and open it again to retry."
                                                     } else if read.is_none() {
                                                         "Loading sensors..."
                                                     } else {
-                                                        "No sensors found on this computer."
+                                                        "No sensors found."
                                                     }}
                                                 </div>
                                             }.into_any();

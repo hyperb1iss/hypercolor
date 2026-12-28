@@ -745,7 +745,7 @@ pub fn NetworkSection(
     let open_browser = Signal::derive(move || read_config(config, |cfg| cfg.web.open_browser));
     let mcp_enabled = Signal::derive(move || read_config(config, |cfg| cfg.mcp.enabled));
     let access_mode_options = stored_options(&[
-        ("local_only", "This computer only"),
+        ("local_only", "Only where Hypercolor runs"),
         ("lan_trusted", "Anyone on my network"),
         ("lan_protected", "My network, with an API key"),
         ("custom", "Custom"),
@@ -756,7 +756,7 @@ pub fn NetworkSection(
         ("custom", "Only addresses I list"),
     ]);
     let scope_options = stored_options(&[
-        ("local", "This computer"),
+        ("local", "Where Hypercolor runs"),
         ("all", "Every network"),
         ("custom", "One address"),
     ]);
@@ -1056,7 +1056,7 @@ pub fn RenderingSection(
         >
             <SettingRow
                 label="Frame rate"
-                description="Higher is smoother. Hypercolor slows down on its own when your computer can't keep up."
+                description="Higher is smoother. Hypercolor slows down on its own when it can't keep up."
                 policy=fps_policy
                 keywords="daemon.target_fps frames per second"
             >

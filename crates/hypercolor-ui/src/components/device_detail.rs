@@ -118,7 +118,7 @@ pub fn DeviceDetail(
                 <EmptyState
                     icon=LuCpu
                     title="This device is gone"
-                    hint="It was removed, or this link is from another computer."
+                    hint="It was removed, or this link is from another installation."
                 >
                     <button type="button" class=ACTION_BUTTON on:click=move |_| on_close.run(())>
                         "See all devices"
