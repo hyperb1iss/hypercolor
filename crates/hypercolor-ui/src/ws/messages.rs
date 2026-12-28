@@ -504,11 +504,18 @@ pub struct EffectErrorHint {
 impl EffectErrorHint {
     /// Say which layer this is about. The daemon reports a layer's failure
     /// right before the error, which ends with the same reason.
+    ///
+    /// Word of a fallback comes later, by itself, and possibly between the two
+    /// about another layer. What plays after a fallback also says nothing
+    /// about the error, so it is about no layer.
     #[must_use]
-    pub fn about(mut self, failed: Option<FailedLayer>) -> Self {
-        self.layer = failed
-            .filter(|failed| self.error.ends_with(&failed.reason))
-            .map(|failed| failed.key);
+    pub fn about(mut self, last_failure: &mut Option<FailedLayer>) -> Self {
+        if self.fallback.as_deref().is_none_or(str::is_empty) {
+            self.layer = last_failure
+                .take()
+                .filter(|failed| self.error.ends_with(&failed.reason))
+                .map(|failed| failed.key);
+        }
         self
     }
 
@@ -524,21 +531,13 @@ impl EffectErrorHint {
     /// Whether this is over now that the layer at `key` reports `health`.
     #[must_use]
     pub fn is_over(&self, key: &str, health: &LayerHealth) -> bool {
-        *health == LayerHealth::Active && self.awaits() == Some(key)
+        *health == LayerHealth::Active && self.layer.as_deref() == Some(key)
     }
 
     /// Whether the failed layer is trying again, so nobody has to act yet.
     #[must_use]
     pub fn is_retrying(&self, layers: &HashMap<String, LayerHealth>) -> bool {
-        self.awaits().and_then(|key| layers.get(key)) == Some(&LayerHealth::Loading)
-    }
-
-    /// The key of the layer that ends this by playing again. After a fallback
-    /// took the effect's place, what plays there says nothing about it.
-    fn awaits(&self) -> Option<&str> {
-        self.layer
-            .as_deref()
-            .filter(|_| self.fallback.as_deref().is_none_or(str::is_empty))
+        self.layer.as_ref().and_then(|key| layers.get(key)) == Some(&LayerHealth::Loading)
     }
 }
 
@@ -1138,10 +1137,10 @@ pub(super) fn handle_json_message(
                     update_scene_event_hint(set_last_scene_event, event_type, scene_data);
                 } else if EFFECT_ERROR_EVENTS.contains(&event_type) {
                     let effect_data = msg.get("data").unwrap_or(&serde_json::Value::Null);
-                    let failed = failed_layer.try_update_value(Option::take).flatten();
                     set_last_effect_error.set(
-                        extract_effect_error_hint(event_type, effect_data)
-                            .map(|error| error.about(failed)),
+                        extract_effect_error_hint(event_type, effect_data).and_then(|error| {
+                            failed_layer.try_update_value(|failed| error.about(failed))
+                        }),
                     );
                 } else if CONTROL_SURFACE_EVENTS.contains(&event_type) {
                     let data = msg.get("data").unwrap_or(&serde_json::Value::Null);

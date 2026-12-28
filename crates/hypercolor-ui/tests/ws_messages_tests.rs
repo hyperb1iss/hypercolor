@@ -591,7 +591,7 @@ fn an_effect_error_is_over_once_its_own_layer_plays_again() {
             }),
         )
         .expect("an effect error")
-        .about(Some(FailedLayer {
+        .about(&mut Some(FailedLayer {
             key: "scene/zone/a".to_owned(),
             reason: reason.to_owned(),
         }))
@@ -620,7 +620,7 @@ fn an_effect_error_is_about_one_layer_only() {
             &json!({ "effect_id": "effect-1", "error": "no answer" }),
         )
         .expect("an effect error")
-        .about(layer.map(|layer| FailedLayer {
+        .about(&mut layer.map(|layer| FailedLayer {
             key: layer_health_key("scene", "zone-1", layer),
             reason: "no answer".to_owned(),
         }))
@@ -639,6 +639,31 @@ fn an_effect_error_is_about_one_layer_only() {
     // The layer plays something else by now.
     assert!(!error.is_about(&target("effect-2", "zone-1", "layer-1")));
     assert!(!failed(None).is_about(&target("effect-1", "zone-1", "layer-1")));
+}
+
+/// The daemon applies a fallback in the background, so its message can arrive
+/// between another layer's failure and the error about it.
+#[test]
+fn news_of_a_fallback_leaves_the_failure_to_its_own_error() {
+    let error = |effect: &str, fallback: Option<&str>| {
+        extract_effect_error_hint(
+            "effect_error",
+            &json!({ "effect_id": effect, "error": "no answer", "fallback": fallback }),
+        )
+        .expect("an effect error")
+    };
+    let key = layer_health_key("scene", "zone-2", "layer-1");
+    let mut last_failure = Some(FailedLayer {
+        key: key.clone(),
+        reason: "no answer".to_owned(),
+    });
+
+    let applied = error("effect-1", Some("clear_zones")).about(&mut last_failure);
+    assert_eq!(applied.layer, None);
+    let failed = error("effect-2", None).about(&mut last_failure);
+    assert_eq!(failed.layer, Some(key));
+    // Each failure has one error.
+    assert_eq!(error("effect-3", None).about(&mut last_failure).layer, None);
 }
 
 #[test]
