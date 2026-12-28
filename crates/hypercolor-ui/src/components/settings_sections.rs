@@ -11,6 +11,7 @@ use crate::api::{
     SystemStatusServiceExt,
 };
 use crate::components::settings_controls::*;
+use crate::config_state::{ConfigLock, INSTALLATION_LOCK_NOTICE, config_write_lock};
 use crate::icons::*;
 use crate::input_access::screen_status_line;
 use crate::render_presets::{
@@ -189,7 +190,7 @@ pub fn CaptureSection(
             .map(|status| input::source_diagnostics_fields(&status.input, "screen"))
             .unwrap_or_default()
     });
-    let capture_locked = crate::config_state::protected_write_locked("capture.source");
+    let source_lock = config_write_lock("capture.source");
 
     // Monitor picker data. Empty means the platform's backend owns source
     // selection (the XDG portal on Linux), so the portal button renders
@@ -202,6 +203,20 @@ pub fn CaptureSection(
             .unwrap_or_default()
     });
     let has_monitor_picker = Signal::derive(move || !monitors.get().is_empty());
+    // Asking the desktop what to mirror is a request of its own rather than
+    // a config write, so it still works where only the installation can
+    // change settings.
+    let can_choose_source =
+        Signal::derive(move || enabled.get() && source_lock.get() != Some(ConfigLock::Credential));
+    let note = Signal::derive(move || {
+        (source_lock.get() == Some(ConfigLock::Installation)).then(|| {
+            if can_choose_source.get() && !has_monitor_picker.get() {
+                "Choose what to mirror here. Change the rest on the installation itself."
+            } else {
+                INSTALLATION_LOCK_NOTICE
+            }
+        })
+    });
     let monitor_options = Signal::derive(move || {
         let mut options = vec![("auto".to_owned(), "Main monitor".to_owned())];
         for monitor in monitors.get() {
@@ -253,7 +268,7 @@ pub fn CaptureSection(
     });
 
     view! {
-        <SettingsSection id="capture" title="Screen capture" icon=LuMonitor>
+        <SettingsSection id="capture" title="Screen capture" icon=LuMonitor note=note>
             <SettingToggle
                 label="Screen capture"
                 description="Lets effects like Ambilight and Screen Cast mirror what's on your screen."
@@ -269,6 +284,7 @@ pub fn CaptureSection(
             }>
                 <MacosPermissionRow
                     pane=crate::tauri_bridge::MacosSystemSettingsPane::ScreenRecording
+                    key="capture.enabled"
                     asking=authorizing
                     disabled=Signal::derive(move || !enabled.get())
                     on_allow=authorize_screen
@@ -305,9 +321,7 @@ pub fn CaptureSection(
                     <button
                         type="button"
                         class=SETTINGS_BUTTON
-                        disabled=move || {
-                            !enabled.get() || picking.get() || capture_locked.get()
-                        }
+                        disabled=move || !can_choose_source.get() || picking.get()
                         on:click=pick_source
                     >
                         {move || if picking.get() { "Opening…" } else { "Choose" }}
@@ -731,7 +745,7 @@ pub fn NetworkSection(
     let open_browser = Signal::derive(move || read_config(config, |cfg| cfg.web.open_browser));
     let mcp_enabled = Signal::derive(move || read_config(config, |cfg| cfg.mcp.enabled));
     let access_mode_options = stored_options(&[
-        ("local_only", "This computer only"),
+        ("local_only", "Only where Hypercolor runs"),
         ("lan_trusted", "Anyone on my network"),
         ("lan_protected", "My network, with an API key"),
         ("custom", "Custom"),
@@ -742,7 +756,7 @@ pub fn NetworkSection(
         ("custom", "Only addresses I list"),
     ]);
     let scope_options = stored_options(&[
-        ("local", "This computer"),
+        ("local", "Where Hypercolor runs"),
         ("all", "Every network"),
         ("custom", "One address"),
     ]);
@@ -850,7 +864,12 @@ pub fn NetworkSection(
     });
 
     view! {
-        <SettingsSection id="network" title="Network" icon=LuGlobe>
+        <SettingsSection
+            id="network"
+            title="Network"
+            icon=LuGlobe
+            note=installation_note("network")
+        >
             <SettingDropdown
                 label="Who can connect"
                 description="Open Hypercolor to your network to use it from your phone or another computer."
@@ -933,7 +952,7 @@ pub fn NetworkSection(
                     min=1024.0 max=65535.0 step=1.0
                 />
             </AdvancedDisclosure>
-            <SectionReset section_label="Network" on_reset=Callback::new(move |()| {
+            <SectionReset section_label="Network" policy_key="network.access_mode" on_reset=Callback::new(move |()| {
                 for key in &[
                     "daemon.listen_address", "daemon.port", "network.access_mode",
                     "network.client_scope", "network.remote_access",
@@ -1029,10 +1048,15 @@ pub fn RenderingSection(
     });
 
     view! {
-        <SettingsSection id="rendering" title="Performance" icon=LuGauge>
+        <SettingsSection
+            id="rendering"
+            title="Performance"
+            icon=LuGauge
+            note=installation_note("daemon")
+        >
             <SettingRow
                 label="Frame rate"
-                description="Higher is smoother. Hypercolor slows down on its own when your computer can't keep up."
+                description="Higher is smoother. Hypercolor slows down on its own when it can't keep up."
                 policy=fps_policy
                 keywords="daemon.target_fps frames per second"
             >
@@ -1096,7 +1120,7 @@ pub fn RenderingSection(
                     on_change=on_change
                 />
             </AdvancedDisclosure>
-            <SectionReset section_label="Performance" on_reset=Callback::new(move |()| {
+            <SectionReset section_label="Performance" policy_key="daemon.target_fps" on_reset=Callback::new(move |()| {
                 for key in &[
                     "daemon.target_fps",
                     "daemon.canvas_width", "daemon.canvas_height",

@@ -57,7 +57,12 @@ pub fn DiscoverySection(
         })
     };
     view! {
-        <SettingsSection id="discovery" title="Finding devices" icon=LuRadar>
+        <SettingsSection
+            id="discovery"
+            title="Finding devices"
+            icon=LuRadar
+            note=installation_note("discovery")
+        >
             <HardwareSupportPanel />
             <SettingToggle
                 label="Find network lights"
@@ -106,7 +111,11 @@ pub fn DiscoverySection(
                     unit="seconds"
                 />
             </AdvancedDisclosure>
-            <SectionReset section_label="Finding devices" on_reset=Callback::new(move |()| on_reset.run("discovery".to_string())) />
+            <SectionReset
+                section_label="Finding devices"
+                policy_key="discovery"
+                on_reset=Callback::new(move |()| on_reset.run("discovery".to_string()))
+            />
         </SettingsSection>
     }
 }
@@ -311,6 +320,7 @@ fn DiscoveryDriverRow(
     let key = setting.key.clone();
     let label = setting.label.clone();
     let facts = driver_facts(&setting);
+    let locked = RowPolicy::for_key(&key).locked;
     view! {
         <SettingBlock
             keywords=format!("{label} {facts} {}", setting.id)
@@ -325,6 +335,7 @@ fn DiscoveryDriverRow(
             <Switch
                 label=label
                 checked=value
+                disabled=locked
                 on_toggle=Callback::new(move |()| {
                     on_change.run((key.clone(), serde_json::json!(!value.get_untracked())));
                 })

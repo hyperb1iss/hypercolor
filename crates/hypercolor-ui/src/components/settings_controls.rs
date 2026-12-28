@@ -11,7 +11,9 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use crate::components::silk_select::SilkSelect;
-use crate::config_state::{ConfigSchemaContext, protected_write_locked};
+use crate::config_state::{
+    ConfigLock, ConfigSchemaContext, INSTALLATION_LOCK_NOTICE, config_write_lock,
+};
 use crate::icons::*;
 
 /// A quiet action inside a settings card.
@@ -104,6 +106,10 @@ pub fn SettingsSection(
     id: &'static str,
     title: &'static str,
     icon: icondata_core::Icon,
+    /// Why settings in this card can't be changed here, said once under its
+    /// title. A card that writes config passes [`installation_note`].
+    #[prop(into, default = Signal::stored(None))]
+    note: Signal<Option<&'static str>>,
     children: Children,
 ) -> impl IntoView {
     view! {
@@ -112,21 +118,44 @@ pub fn SettingsSection(
             class="settings-card @container pt-5 pb-3 focus:outline-none"
         >
             <SectionHeader title=title icon=icon />
+            // Part of the title, so a search that keeps the card keeps this.
+            {move || note.get().map(|note| view! {
+                <p
+                    class="setting-title mb-1 flex items-start gap-1.5 text-xs leading-relaxed text-fg-secondary"
+                    role="note"
+                >
+                    <span class="mt-0.5 shrink-0 text-fg-tertiary">
+                        <Icon icon=LuLock width="12px" height="12px" />
+                    </span>
+                    {note}
+                </p>
+            })}
             <Provider value=SectionTitle(title)>{children()}</Provider>
         </section>
     }
 }
 
+/// What a card of config settings says while only the installation can
+/// change them.
+#[must_use]
+pub fn installation_note(key: &str) -> Signal<Option<&'static str>> {
+    let lock = config_write_lock(key);
+    Signal::derive(move || {
+        (lock.get() == Some(ConfigLock::Installation)).then_some(INSTALLATION_LOCK_NOTICE)
+    })
+}
+
 // ── Rows ───────────────────────────────────────────────────────────────────
 
-/// What the daemon says about writing a key: whether a change waits for a
-/// restart, and whether this session may change it at all.
+/// What is known about writing a key: whether a change waits for a restart,
+/// and whether this session may change it at all.
 ///
-/// Both stay false until the schema arrives, so a row states what the
-/// daemon reports rather than what the UI guesses.
+/// What the daemon decides stays open until the schema arrives, so a row
+/// states what the daemon reports rather than what the UI guesses.
 #[derive(Clone, Copy)]
 pub struct RowPolicy {
     restart: Signal<bool>,
+    lock: Signal<Option<ConfigLock>>,
     pub locked: Signal<bool>,
 }
 
@@ -134,13 +163,14 @@ impl RowPolicy {
     #[must_use]
     pub fn for_key(key: &str) -> Self {
         let schema = use_context::<ConfigSchemaContext>();
-        let locked = protected_write_locked(key);
+        let lock = config_write_lock(key);
         let key = key.to_owned();
         Self {
             restart: Signal::derive(move || {
                 schema.is_some_and(|schema| schema.requires_restart(&key))
             }),
-            locked,
+            lock,
+            locked: Signal::derive(move || lock.get().is_some()),
         }
     }
 
@@ -149,6 +179,7 @@ impl RowPolicy {
     pub fn local() -> Self {
         Self {
             restart: Signal::stored(false),
+            lock: Signal::stored(None),
             locked: Signal::stored(false),
         }
     }
@@ -183,7 +214,7 @@ pub fn SettingRow(
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span class="text-sm font-medium text-fg-primary">{label}</span>
                     {move || policy.restart.get().then(restart_mark)}
-                    {move || policy.locked.get().then(lock_mark)}
+                    {move || (policy.lock.get() == Some(ConfigLock::Credential)).then(lock_mark)}
                 </div>
                 <p class="mt-0.5 text-xs leading-relaxed text-fg-secondary">{description}</p>
             </div>
@@ -192,6 +223,8 @@ pub fn SettingRow(
     }
 }
 
+/// Tells a locked row from the open ones around it. A card only the
+/// installation can change says so under its title instead.
 fn lock_mark() -> impl IntoView {
     view! {
         <span
@@ -215,12 +248,12 @@ fn restart_mark() -> impl IntoView {
 }
 
 /// Why some rows on the page carry a lock, said once. Renders only while
-/// this session cannot write capture settings.
+/// this session cannot write capture settings for want of a credential.
 #[component]
 pub fn CaptureLockNotice() -> impl IntoView {
-    let locked = crate::config_state::capture_settings_locked();
+    let lock = config_write_lock("capture.enabled");
     view! {
-        <Show when=move || locked.get()>
+        <Show when=move || lock.get() == Some(ConfigLock::Credential)>
             <div
                 class="flex items-start gap-2.5 rounded-lg border border-edge-subtle bg-surface-overlay px-4 py-3 text-xs leading-relaxed text-fg-secondary"
                 role="note"
@@ -668,14 +701,13 @@ pub fn SettingPathList(
 #[component]
 pub fn SectionReset(
     section_label: &'static str,
-    /// The key the reset writes, when the daemon may refuse it to this
-    /// session. Nothing is offered while it would.
-    #[prop(optional)]
-    policy_key: Option<&'static str>,
+    /// The key the reset writes, or one of them when it writes several.
+    /// Nothing is offered while this session can't write it.
+    policy_key: &'static str,
     on_reset: Callback<()>,
 ) -> impl IntoView {
     let (confirming, set_confirming) = signal(false);
-    let locked = policy_key.map_or_else(|| Signal::stored(false), protected_write_locked);
+    let locked = RowPolicy::for_key(policy_key).locked;
     view! {
         <Show when=move || !locked.get()>
             <div class="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2 pt-3">

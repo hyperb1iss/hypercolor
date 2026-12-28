@@ -543,13 +543,13 @@ input[type="range"].slider-silk::-webkit-slider-thumb {
                 box-shadow 0.25s ease;
 }
 @media (hover: hover) {
-    input[type="range"].slider-silk::-webkit-slider-thumb:hover {
+    input[type="range"].slider-silk:enabled::-webkit-slider-thumb:hover {
         transform: scale(1.2);
         box-shadow: 0 0 14px rgba(var(--glow-rgb, 225, 53, 255), 0.5),
                     0 1px 6px rgba(0, 0, 0, 0.3);
     }
 }
-input[type="range"].slider-silk::-webkit-slider-thumb:active {
+input[type="range"].slider-silk:enabled::-webkit-slider-thumb:active {
     transform: scale(0.95);
     box-shadow: 0 0 18px rgba(var(--glow-rgb, 225, 53, 255), 0.6),
                 0 0 4px rgba(0, 0, 0, 0.4);
@@ -568,7 +568,7 @@ input[type="range"].slider-silk::-moz-range-thumb {
                 box-shadow 0.25s ease;
 }
 @media (hover: hover) {
-    input[type="range"].slider-silk::-moz-range-thumb:hover {
+    input[type="range"].slider-silk:enabled::-moz-range-thumb:hover {
         transform: scale(1.2);
         box-shadow: 0 0 14px rgba(var(--glow-rgb, 225, 53, 255), 0.5),
                     0 1px 6px rgba(0, 0, 0, 0.3);
@@ -577,6 +577,12 @@ input[type="range"].slider-silk::-moz-range-thumb {
 input[type="range"].slider-silk::-moz-range-track {
     height: 4px;
     background: transparent;
+}
+input[type="range"].slider-silk:disabled::-webkit-slider-thumb {
+    cursor: not-allowed;
+}
+input[type="range"].slider-silk:disabled::-moz-range-thumb {
+    cursor: not-allowed;
 }
 
 /* ── Entrance Animations ─────────────────────────────────────────────────── */

@@ -195,6 +195,9 @@ pub fn ValueSlider(
     /// in a row.
     #[prop(optional)]
     stacked: bool,
+    /// Shows the value and takes no change.
+    #[prop(into, default = Signal::stored(false))]
+    disabled: Signal<bool>,
 ) -> impl IntoView {
     let accent_rgb = accent_rgb.unwrap_or_else(|| ACCENT_RGB.to_owned());
     let on_input = on_input.map(while_mounted);
@@ -262,7 +265,7 @@ pub fn ValueSlider(
     let changed =
         Memo::new(move |_| home.is_some_and(|home| format.tells_apart(shown.get(), home)));
     let reset = move || {
-        let Some(home) = home else {
+        let Some(home) = home.filter(|_| !disabled.get_untracked()) else {
             return;
         };
         // The clicks of a double-click each moved the thumb; what they
@@ -319,6 +322,13 @@ pub fn ValueSlider(
         }
     });
 
+    // A slider that locks lets go of an open entry without taking it.
+    Effect::new(move |_| {
+        if disabled.get() {
+            editing.set(false);
+        }
+    });
+
     // Stacked, the pieces sit on a grid rather than in a wrapper of their
     // own, so the label and its track stay siblings either way.
     // The thumb is taller than the track's row, so the rows stand apart; a
@@ -326,12 +336,12 @@ pub fn ValueSlider(
     let (frame, track_class) = if stacked {
         (
             "group grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-0.5 gap-y-1 pb-2.5 pointer-coarse:gap-y-0",
-            "slider-silk col-span-3 col-start-1 row-start-2 w-full cursor-pointer pointer-coarse:-my-2.5",
+            "slider-silk col-span-3 col-start-1 row-start-2 w-full cursor-pointer disabled:cursor-not-allowed pointer-coarse:-my-2.5",
         )
     } else {
         (
             "group flex items-center gap-2.5 rounded-lg px-3 py-2 transition-colors duration-200 hover:bg-surface-hover/20",
-            "slider-silk min-w-0 flex-1 cursor-pointer",
+            "slider-silk min-w-0 flex-1 cursor-pointer disabled:cursor-not-allowed",
         )
     };
     let reset_title = home.map(|home| format!("Reset to {}", format.write(home)));
@@ -350,6 +360,7 @@ pub fn ValueSlider(
                 style=move || format!("--fill: {:.1}%", range.fraction(shown.get()) * 100.0)
                 aria-label=move || label.get()
                 aria-valuetext=move || format.write(shown.get())
+                disabled=move || disabled.get()
                 min=range.min
                 max=range.max
                 step=range.step
@@ -385,7 +396,7 @@ pub fn ValueSlider(
                 <button
                     type="button"
                     class="-mx-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-fg-tertiary transition-colors hover:text-fg-primary btn-press"
-                    class:invisible=move || !changed.get()
+                    class:invisible=move || disabled.get() || !changed.get()
                     title=title
                     aria-label=move || format!("Reset {}", label.get())
                     data-value-reset=""
@@ -402,8 +413,9 @@ pub fn ValueSlider(
                 fallback=move || view! {
                     <button
                         type="button"
-                        class="h-6 min-w-[42px] shrink-0 cursor-text rounded px-1.5 text-right font-mono text-caption tabular-nums text-fg-primary transition-shadow hover:ring-1 hover:ring-accent/40"
+                        class="h-6 min-w-[42px] shrink-0 cursor-text rounded px-1.5 text-right font-mono text-caption tabular-nums text-fg-primary transition-shadow enabled:hover:ring-1 enabled:hover:ring-accent/40 disabled:cursor-not-allowed"
                         title="Type a value"
+                        disabled=move || disabled.get()
                         aria-label=move || format!("{}: {}", label.get(), format.write(shown.get()))
                         data-value-readout=""
                         on:click=move |_| begin()

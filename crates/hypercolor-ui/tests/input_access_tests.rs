@@ -1,10 +1,11 @@
 use hypercolor_ui::api::{
     InputSourceIssueStatus, InputSourceStatus, InputStatus, ServiceIdentity, SystemStatus,
 };
+use hypercolor_ui::config_state::ConfigLock;
 use hypercolor_ui::input_access::{
     InputAccessRemedy, InputPipelineState, StatusLineTone, input_access_remedy,
-    input_pipeline_state, input_status_epoch, input_status_line, input_status_remediation,
-    primary_input_source_issue, screen_status_line,
+    input_consent_message, input_pipeline_state, input_status_epoch, input_status_line,
+    input_status_remediation, primary_input_source_issue, screen_status_line,
 };
 use hypercolor_ui::ws::messages::{
     extract_input_source_status_event_hint, extract_service_identity_event_hint,
@@ -28,6 +29,22 @@ fn interactive_with_consent_off_wants_enable() {
     assert_eq!(
         input_access_remedy(true, &input(false, 0, 0)),
         Some(InputAccessRemedy::EnableConsent)
+    );
+}
+
+#[test]
+fn the_consent_banner_says_where_to_turn_input_on() {
+    for lock in [None, Some(ConfigLock::Credential)] {
+        assert_eq!(
+            input_consent_message(lock),
+            "This effect reacts to your keyboard and mouse. Turn on keyboard and mouse access to \
+             let it respond."
+        );
+    }
+    assert_eq!(
+        input_consent_message(Some(ConfigLock::Installation)),
+        "This effect reacts to your keyboard and mouse. Turn on keyboard and mouse access on the \
+         installation itself to let it respond."
     );
 }
 
