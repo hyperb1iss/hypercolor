@@ -512,13 +512,24 @@ impl EffectErrorHint {
         self
     }
 
-    /// Whether this is over once the layer at `key` no longer fails.
-    ///
-    /// After a fallback took the effect's place, what happened to the effect
-    /// stays news, whatever plays there now.
+    /// Whether this is over now that the layer at `key` reports `health`.
     #[must_use]
-    pub fn ends_with_layer(&self, key: &str) -> bool {
-        self.fallback.as_deref().is_none_or(str::is_empty) && self.layer.as_deref() == Some(key)
+    pub fn is_over(&self, key: &str, health: &LayerHealth) -> bool {
+        *health == LayerHealth::Active && self.awaits() == Some(key)
+    }
+
+    /// Whether the failed layer is trying again, so nobody has to act yet.
+    #[must_use]
+    pub fn is_retrying(&self, layers: &HashMap<String, LayerHealth>) -> bool {
+        self.awaits().and_then(|key| layers.get(key)) == Some(&LayerHealth::Loading)
+    }
+
+    /// The key of the layer that ends this by playing again. After a fallback
+    /// took the effect's place, what plays there says nothing about it.
+    fn awaits(&self) -> Option<&str> {
+        self.layer
+            .as_deref()
+            .filter(|_| self.fallback.as_deref().is_none_or(str::is_empty))
     }
 }
 
@@ -1168,7 +1179,9 @@ pub(super) fn handle_json_message(
                         }));
                     } else {
                         set_last_effect_error.maybe_update(|error| {
-                            error.take_if(|error| error.ends_with_layer(&key)).is_some()
+                            error
+                                .take_if(|error| error.is_over(&key, &health))
+                                .is_some()
                         });
                     }
                     set_layer_health.update(|layers| {

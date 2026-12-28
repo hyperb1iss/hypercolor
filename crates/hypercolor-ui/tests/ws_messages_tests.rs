@@ -596,14 +596,19 @@ fn an_effect_error_is_over_once_its_own_layer_plays_again() {
         }))
     };
 
+    let (a, b) = ("scene/zone/a", "scene/zone/b");
     let refused = error(None, "no answer");
-    assert!(refused.ends_with_layer("scene/zone/a"));
+    assert!(refused.is_over(a, &LayerHealth::Active));
     // Another layer can fail for the same reason and recover on its own.
-    assert!(!refused.ends_with_layer("scene/zone/b"));
+    assert!(!refused.is_over(b, &LayerHealth::Active));
+    // Trying again can still fail.
+    assert!(!refused.is_over(a, &LayerHealth::Loading));
+    assert!(refused.is_retrying(&HashMap::from([(a.to_owned(), LayerHealth::Loading)])));
+    assert!(!refused.is_retrying(&HashMap::from([(b.to_owned(), LayerHealth::Loading)])));
     // The error is about something other than the last layer that failed.
-    assert!(!error(None, "no shader").ends_with_layer("scene/zone/a"));
+    assert!(!error(None, "no shader").is_over(a, &LayerHealth::Active));
     // The effect was taken off, and what plays now is something else.
-    assert!(!error(Some("clear_zones"), "no answer").ends_with_layer("scene/zone/a"));
+    assert!(!error(Some("clear_zones"), "no answer").is_over(a, &LayerHealth::Active));
 }
 
 #[test]

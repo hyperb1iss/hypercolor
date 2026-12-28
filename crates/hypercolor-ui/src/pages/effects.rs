@@ -328,6 +328,12 @@ pub fn EffectsPage() -> impl IntoView {
     }));
     let degraded_effect = Memo::new(move |_| {
         let effect_error = fx.last_effect_error.get()?;
+        if ws
+            .layer_health
+            .with(|layers| effect_error.is_retrying(layers))
+        {
+            return None;
+        }
         let effect = fx.effects_index.with(|effects| {
             effects
                 .iter()
