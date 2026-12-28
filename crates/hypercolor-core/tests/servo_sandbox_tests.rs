@@ -310,7 +310,7 @@ fn internet_answer(request: &str) -> String {
     }
     let response = served_page(path).unwrap_or_else(|| page_response("<title>a site</title>"));
     if path.starts_with("/kept") {
-        return response.replace(CLOSE, "");
+        return response.replace(CLOSE, "Cache-Control: max-age=600\r\n");
     }
     response
 }
@@ -1461,7 +1461,7 @@ fn a_name_that_moves_home_does_not_take_its_page_along() {
     let script = format!(
         "setInterval(() => {{
   const socket = new WebSocket('ws://{at}{HELD_SOCKET}');
-  socket.onerror = () => fetch('{internet}/kept-out', {{ mode: 'no-cors' }});
+  socket.onerror = () => fetch('{internet}/kept-out', {{ mode: 'no-cors', cache: 'no-store' }});
   fetch('/from-the-page').catch(() => {{}});
 }}, 200);"
     );
@@ -1488,6 +1488,11 @@ fn a_name_that_moves_home_does_not_take_its_page_along() {
     browser.render_for(Duration::from_secs(2));
     assert_eq!(INTERNET_PLACE.loads_of("/kept-next"), 0);
     assert_eq!(HOME_DOUBLE.paths(), ["/kept-next"]);
+
+    // Nor may a copy of the site's page be shown again.
+    browser.go_to(&format!("http://{at}/kept-page"));
+    browser.render_for(Duration::from_secs(3));
+    assert_eq!(HOME_DOUBLE.paths(), ["/kept-next", "/kept-page"]);
 }
 
 /// A frame from another site can hold a page from the viewport's host, which

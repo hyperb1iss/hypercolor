@@ -345,6 +345,7 @@ mod tests {
         home_access::set_allowed(both.clone().into());
         assert!(connects(first, "nas.lan", 80, AT_HOME));
         assert!(!connects(first, "nas.lan", 5000, AT_HOME));
+        assert!(before.may_show(&both[0]) && !before.may_show(&both[1]));
         let after = open(second, "http://nas.lan/");
         assert!(connects(second, "nas.lan", 5000, AT_HOME));
         assert!(!before.lost_an_answer() && !after.lost_an_answer());
