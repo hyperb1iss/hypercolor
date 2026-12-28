@@ -28,7 +28,6 @@ use std::time::{Duration, Instant};
 
 use super::memory::ServoMemoryReportSnapshot;
 use super::page_access::PageAccess;
-use super::worker::{LOAD_TIMEOUT, URL_LOAD_TIMEOUT};
 use crate::effect::console::EffectConsoleSource;
 use crate::effect::traits::EffectRenderOutput;
 use anyhow::{Context, Result, bail};
@@ -37,12 +36,12 @@ use thiserror::Error;
 
 /// Maximum time the worker takes to start, to open a session, or to stop.
 pub(super) const WORKER_READY_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a session or a page waits for the worker to get to it. One worker
-/// serves every page, so this covers a few slow pages in front of it.
-const TURN_TIMEOUT: Duration = Duration::from_secs(30);
-/// How far past its own limit a page load may run before the worker counts
-/// as stuck.
-const LOAD_GRACE: Duration = Duration::from_secs(5);
+/// How often a caller checks that the worker still gets through its commands.
+const PROGRESS_CHECK: Duration = Duration::from_secs(5);
+/// How many checks in a row may find the worker on the same command, which is
+/// twice as long as a page gets to load. Checks are counted, and not time, so
+/// that a computer waking from sleep does not make the worker look stuck.
+const STUCK_AFTER_CHECKS: u32 = 4;
 pub(super) const SERVO_RENDER_COMMAND_CAPACITY: usize = 256;
 pub(super) const SERVO_CONTROL_COMMAND_RESERVE: usize = 64;
 pub(super) const SERVO_COMMAND_QUEUE_CAPACITY: usize =
@@ -181,7 +180,6 @@ pub(super) enum WorkerCommand {
         console: Option<EffectConsoleSource>,
         width: u32,
         height: u32,
-        started: ServoWorkStart,
         response_tx: SyncSender<Result<()>>,
     },
     LoadUrl {
@@ -189,7 +187,6 @@ pub(super) enum WorkerCommand {
         url: String,
         width: u32,
         height: u32,
-        started: ServoWorkStart,
         response_tx: SyncSender<Result<()>>,
     },
     Render {
@@ -201,7 +198,7 @@ pub(super) enum WorkerCommand {
         height: u32,
         mode: ServoRenderMode,
         submitted_at: Instant,
-        started: ServoWorkStart,
+        started: ServoRenderStart,
         response_tx: SyncSender<Result<EffectRenderOutput>>,
     },
     DestroySession {
@@ -233,6 +230,12 @@ impl ServoWorkerLost {
         Self(reason.into())
     }
 }
+
+/// Servo cannot stop a running script, and closing the page leaves it running.
+/// Loading such a page again adds one more that never ends.
+#[derive(Debug, Error)]
+#[error("a script on the page never pauses, so the page is not refreshed on its own")]
+pub(crate) struct ScriptNeverPauses;
 
 #[derive(Debug, Error)]
 #[error("Servo worker control queue is saturated while queuing {command}")]
@@ -266,17 +269,17 @@ impl ServoRenderMode {
     }
 }
 
-/// The instant the worker began executing one command, shared between the
+/// The instant the worker began executing one render, shared between the
 /// session that submitted it and the worker that runs it.
 ///
-/// It stays unset while the command waits behind other sessions' commands
+/// It stays unset while the render waits behind other sessions' commands
 /// on the one shared worker, which is what lets the submitter tell queue
-/// wait apart from work that started and stopped making progress.
+/// wait apart from a render that started and stopped making progress.
 #[derive(Clone, Debug, Default)]
-pub(super) struct ServoWorkStart(Arc<OnceLock<Instant>>);
+pub(super) struct ServoRenderStart(Arc<OnceLock<Instant>>);
 
-impl ServoWorkStart {
-    /// Records that the worker started executing the command. The first
+impl ServoRenderStart {
+    /// Records that the worker started executing the render. The first
     /// call wins, and every call returns that first instant.
     pub(super) fn mark(&self) -> Instant {
         *self.0.get_or_init(Instant::now)
@@ -310,7 +313,7 @@ impl ServoPendingRenderTiming {
 pub(super) struct PendingServoFrame {
     pub(super) response_rx: Receiver<Result<EffectRenderOutput>>,
     pub(super) submitted_at: Instant,
-    pub(super) started: ServoWorkStart,
+    pub(super) started: ServoRenderStart,
 }
 
 impl PendingServoFrame {
@@ -325,49 +328,6 @@ impl PendingServoFrame {
                 executing: None,
             },
         }
-    }
-}
-
-/// Wait for a page load, which gets `turn` to be started and `limit` to run
-/// once it has.
-///
-/// Only a load that started and overran says anything about the worker. One
-/// that was never started waited behind another page.
-fn await_load(
-    response_rx: &Receiver<Result<()>>,
-    started: &ServoWorkStart,
-    turn: Duration,
-    limit: Duration,
-) -> Result<()> {
-    let turn_ends = Instant::now() + turn;
-    let mut deadline = turn_ends.min(Instant::now() + limit);
-    loop {
-        match response_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(result) => return result,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(ServoWorkerLost::new(
-                    "Servo worker disconnected before confirming page load",
-                )
-                .into());
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-        let now = Instant::now();
-        deadline = match started.started_at() {
-            Some(started_at) if now >= started_at + limit => {
-                return Err(ServoWorkerLost::new(format!(
-                    "timed out waiting for Servo page load after {}ms",
-                    limit.as_millis()
-                ))
-                .into());
-            }
-            Some(started_at) => started_at + limit,
-            None if now >= turn_ends => bail!(
-                "Servo was busy with other pages for {}ms and did not get to this one",
-                turn.as_millis()
-            ),
-            None => turn_ends.min(now + limit),
-        };
     }
 }
 
@@ -439,6 +399,7 @@ pub(super) struct ServoWorkerClientSharedState {
     next_id: AtomicU64,
     queued_commands: AtomicUsize,
     queued_render_commands: AtomicUsize,
+    started_commands: AtomicU64,
     deferred_destroys: Mutex<HashSet<ServoSessionId>>,
     deferred_shutdown: Mutex<Option<SyncSender<()>>>,
 }
@@ -451,6 +412,7 @@ impl ServoWorkerClientSharedState {
             next_id: AtomicU64::new(1),
             queued_commands: AtomicUsize::new(0),
             queued_render_commands: AtomicUsize::new(0),
+            started_commands: AtomicU64::new(0),
             deferred_destroys: Mutex::new(HashSet::new()),
             deferred_shutdown: Mutex::new(None),
         }
@@ -502,6 +464,50 @@ impl ServoWorkerClientSharedState {
 
     pub(super) fn note_command_dequeued(&self, command: &WorkerCommand) {
         self.release_command_reservation(matches!(command, WorkerCommand::Render { .. }));
+    }
+
+    /// Records that the worker is done with one command and starts the next.
+    pub(super) fn note_command_started(&self) {
+        self.started_commands.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Wait for the worker's answer for as long as it gets through its
+    /// commands, whatever is queued in front. A slow page says nothing about
+    /// the worker, but one command that never ends does.
+    fn await_answer(
+        &self,
+        response_rx: &Receiver<Result<()>>,
+        check: Duration,
+        what: &str,
+    ) -> Result<()> {
+        let mut started = self.started_commands.load(Ordering::Acquire);
+        let mut checks_left = STUCK_AFTER_CHECKS;
+        loop {
+            match response_rx.recv_timeout(check) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(ServoWorkerLost::new(format!(
+                        "Servo worker disconnected before {what}"
+                    ))
+                    .into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            let latest = self.started_commands.load(Ordering::Acquire);
+            if latest != started {
+                started = latest;
+                checks_left = STUCK_AFTER_CHECKS;
+                continue;
+            }
+            checks_left -= 1;
+            if checks_left == 0 {
+                return Err(ServoWorkerLost::new(format!(
+                    "Servo worker was stuck on one command for {}ms before {what}",
+                    (check * STUCK_AFTER_CHECKS).as_millis()
+                ))
+                .into());
+            }
+        }
     }
 
     fn defer_destroy(&self, session_id: ServoSessionId) {
@@ -572,7 +578,7 @@ impl ServoWorkerClient {
         producer_role: ServoProducerRole,
     ) -> Result<ServoSessionId> {
         let session_id = ServoSessionId(self.shared.next_id.fetch_add(1, Ordering::AcqRel));
-        self.create_session_with_role(session_id, width, height, producer_role, TURN_TIMEOUT)?;
+        self.create_session_with_role(session_id, width, height, producer_role, PROGRESS_CHECK)?;
         Ok(session_id)
     }
 
@@ -582,7 +588,7 @@ impl ServoWorkerClient {
         width: u32,
         height: u32,
         producer_role: ServoProducerRole,
-        timeout: Duration,
+        check: Duration,
     ) -> Result<()> {
         let inserted = self.with_sessions(|sessions| {
             sessions
@@ -608,29 +614,17 @@ impl ServoWorkerClient {
             return Err(error);
         }
 
-        match response_rx.recv_timeout(timeout) {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => {
-                self.remove_session(session_id);
-                Err(error)
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // The worker may still be creating its native rendering context.
-                // Queue teardown behind creation so a late success releases it.
-                self.destroy_session_detached(session_id)?;
-                bail!(
-                    "timed out waiting for Servo session creation after {}ms",
-                    timeout.as_millis()
-                )
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                self.remove_session(session_id);
-                Err(ServoWorkerLost::new(
-                    "Servo worker disconnected before confirming session creation",
-                )
-                .into())
-            }
+        let created = self
+            .shared
+            .await_answer(&response_rx, check, "opening a page");
+        // The worker may still be creating its native rendering context.
+        // Queue teardown behind creation so a late success releases it.
+        if created.is_err()
+            && let Err(error) = self.destroy_session_detached(session_id)
+        {
+            tracing::debug!(?session_id, %error, "Could not queue a failed Servo session's teardown");
         }
+        created
     }
 
     pub(super) fn load_effect(
@@ -645,7 +639,6 @@ impl ServoWorkerClient {
         self.transition_to(session_id, WorkerClientState::Loading)?;
 
         let (response_tx, response_rx) = mpsc::sync_channel(1);
-        let started = ServoWorkStart::default();
         if let Err(error) = self.try_send_command(
             WorkerCommand::Load {
                 session_id,
@@ -654,7 +647,6 @@ impl ServoWorkerClient {
                 console,
                 width,
                 height,
-                started: started.clone(),
                 response_tx,
             },
             "load",
@@ -663,7 +655,7 @@ impl ServoWorkerClient {
             return Err(error);
         }
 
-        self.finish_load(session_id, &response_rx, &started, LOAD_TIMEOUT)
+        self.finish_load(session_id, &response_rx)
     }
 
     pub(super) fn load_url(
@@ -676,14 +668,12 @@ impl ServoWorkerClient {
         self.transition_to(session_id, WorkerClientState::Loading)?;
 
         let (response_tx, response_rx) = mpsc::sync_channel(1);
-        let started = ServoWorkStart::default();
         if let Err(error) = self.try_send_command(
             WorkerCommand::LoadUrl {
                 session_id,
                 url: url.to_owned(),
                 width,
                 height,
-                started: started.clone(),
                 response_tx,
             },
             "load-url",
@@ -692,18 +682,17 @@ impl ServoWorkerClient {
             return Err(error);
         }
 
-        self.finish_load(session_id, &response_rx, &started, URL_LOAD_TIMEOUT)
+        self.finish_load(session_id, &response_rx)
     }
 
-    /// Wait for a page the worker gives `limit` to load.
     fn finish_load(
         &self,
         session_id: ServoSessionId,
         response_rx: &Receiver<Result<()>>,
-        started: &ServoWorkStart,
-        limit: Duration,
     ) -> Result<()> {
-        let loaded = await_load(response_rx, started, TURN_TIMEOUT, limit + LOAD_GRACE);
+        let loaded = self
+            .shared
+            .await_answer(response_rx, PROGRESS_CHECK, "loading a page");
         self.transition_to(
             session_id,
             if loaded.is_ok() {
@@ -766,7 +755,7 @@ impl ServoWorkerClient {
     ) -> Result<PendingServoFrame> {
         let producer_role = self.with_session_slot(session_id, ClientStateSlot::producer_role)?;
         let submitted_at = Instant::now();
-        let started = ServoWorkStart::default();
+        let started = ServoRenderStart::default();
         let (response_tx, response_rx) = mpsc::sync_channel(1);
         let command = WorkerCommand::Render {
             session_id,
@@ -950,7 +939,7 @@ mod tests {
         let error = client
             .create_session_with_role(abandoned, 32, 32, role, Duration::ZERO)
             .expect_err("the worker has not replied");
-        assert!(!super::super::worker::servo_worker_is_fatal_error(&error));
+        assert!(super::super::worker::servo_worker_is_fatal_error(&error));
         assert!(!client.has_session(abandoned));
 
         let WorkerCommand::CreateSession {
@@ -993,49 +982,46 @@ mod tests {
     }
 
     #[test]
-    fn a_load_behind_a_slow_page_does_not_condemn_the_worker() {
-        let (_response_tx, response_rx) = mpsc::sync_channel(1);
-        let queued = ServoWorkStart::default();
-        for (turn, limit) in [(MOMENT, MOMENT), (MOMENT * 3, MOMENT), (MOMENT, MOMENT * 3)] {
-            let result = await_load(&response_rx, &queued, turn, limit);
-            assert!(!is_fatal(result), "turn {turn:?}, limit {limit:?}");
-        }
-    }
-
-    #[test]
-    fn a_load_that_started_and_overran_condemns_the_worker() {
-        let (_response_tx, response_rx) = mpsc::sync_channel(1);
-        let started = ServoWorkStart::default();
-        started.mark();
-        let waited = Instant::now();
-        let result = await_load(&response_rx, &started, MOMENT * 500, MOMENT);
-        assert!(is_fatal(result));
-        assert!(waited.elapsed() < MOMENT * 250, "it did not wait its turn");
-    }
-
-    #[test]
-    fn a_worker_that_exits_is_gone() {
+    fn a_page_waits_for_as_long_as_the_worker_gets_through_its_commands() {
+        let worker = ServoWorkerClientSharedState::new();
         let (response_tx, response_rx) = mpsc::sync_channel(1);
-        drop(response_tx);
-        let queued = ServoWorkStart::default();
-        assert!(is_fatal(await_load(&response_rx, &queued, MOMENT, MOMENT)));
-    }
-
-    #[test]
-    fn time_in_the_queue_is_not_taken_from_the_page() {
-        let (response_tx, response_rx) = mpsc::sync_channel(1);
-        let started = ServoWorkStart::default();
-        let worker = started.clone();
         std::thread::scope(|scope| {
-            scope.spawn(move || {
-                std::thread::sleep(MOMENT * 4);
-                worker.mark();
-                std::thread::sleep(MOMENT * 4);
+            scope.spawn(|| {
+                for _ in 0..STUCK_AFTER_CHECKS * 5 {
+                    std::thread::sleep(MOMENT);
+                    worker.note_command_started();
+                }
                 response_tx.send(Ok(())).expect("someone is waiting");
             });
-            await_load(&response_rx, &started, MOMENT * 50, MOMENT * 6)
-                .expect("the page took less than its limit once it started");
+            worker
+                .await_answer(&response_rx, MOMENT, "its turn")
+                .expect("the worker was busy, not stuck");
         });
+    }
+
+    #[test]
+    fn a_worker_that_never_gets_past_one_command_is_lost() {
+        let worker = ServoWorkerClientSharedState::new();
+        let (_response_tx, response_rx) = mpsc::sync_channel(1);
+        assert!(is_fatal(worker.await_answer(
+            &response_rx,
+            MOMENT,
+            "its turn"
+        )));
+    }
+
+    #[test]
+    fn a_worker_that_exits_is_lost_at_once() {
+        let worker = ServoWorkerClientSharedState::new();
+        let (response_tx, response_rx) = mpsc::sync_channel(1);
+        drop(response_tx);
+        let asked = Instant::now();
+        assert!(is_fatal(worker.await_answer(
+            &response_rx,
+            PROGRESS_CHECK,
+            "its turn"
+        )));
+        assert!(asked.elapsed() < PROGRESS_CHECK);
     }
 
     #[test]

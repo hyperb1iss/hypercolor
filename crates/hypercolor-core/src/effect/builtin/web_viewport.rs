@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SendError, TryRecvError};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,7 @@ use super::common::{
     builtin_effect_id, dropdown_control, rect_control, slider_control, text_control,
 };
 use crate::effect::servo::{
-    ServoProducerRole, ServoRenderStatus, ServoSessionHandle, SessionConfig,
+    ScriptNeverPauses, ServoProducerRole, ServoRenderStatus, ServoSessionHandle, SessionConfig,
     note_servo_session_error,
 };
 use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
@@ -33,6 +34,8 @@ const URL_LOAD_DEBOUNCE: Duration = Duration::from_millis(250);
 struct OpeningPage {
     url: String,
     opened: Receiver<anyhow::Result<ServoSessionHandle>>,
+    /// Tells the thread that somebody still waits for the page.
+    _wanted: Arc<()>,
 }
 
 impl OpeningPage {
@@ -40,10 +43,12 @@ impl OpeningPage {
         // Without a buffer, a page is either taken or handed back here.
         let (opened_tx, opened) = mpsc::sync_channel(0);
         let address = url.clone();
+        let wanted = Arc::new(());
+        let still_wanted = Arc::downgrade(&wanted);
         thread::Builder::new()
             .name("hypercolor-viewport-load".to_owned())
             .spawn(move || {
-                let page = open_page(config, &address);
+                let page = open_page(config, &address, &still_wanted);
                 if let Err(error) = &page {
                     note_servo_session_error("web viewport page load failed", error);
                 }
@@ -52,13 +57,28 @@ impl OpeningPage {
                 }
             })
             .context("failed to start loading the page")?;
-        Ok(Self { url, opened })
+        Ok(Self {
+            url,
+            opened,
+            _wanted: wanted,
+        })
     }
 }
 
-fn open_page(config: SessionConfig, url: &str) -> anyhow::Result<ServoSessionHandle> {
+fn open_page(
+    config: SessionConfig,
+    url: &str,
+    wanted: &Weak<()>,
+) -> anyhow::Result<ServoSessionHandle> {
     let mut session = ServoSessionHandle::new_shared(config)?;
-    match session.load_url(url) {
+    // Opening a session waits behind other pages, long enough for the URL to
+    // change. Loading the old one anyway would hold up the page after it.
+    let loaded = if wanted.strong_count() == 0 {
+        Err(anyhow!("nobody waits for this page any more"))
+    } else {
+        session.load_url(url)
+    };
+    match loaded {
         Ok(()) => Ok(session),
         Err(error) => {
             close_page(session);
@@ -91,7 +111,8 @@ pub struct WebViewportRenderer {
     /// scroll hasn't changed — keeps the JS cost off the happy path
     /// and avoids redundant work for pages sitting at the top.
     last_applied_scroll: Option<(i32, i32)>,
-    /// When the last load ended, however it ended.
+    /// When the last load ended, which is what an automatic refresh counts
+    /// from. Empty when the page must not be loaded again on its own.
     last_load_time_secs: Option<f64>,
     url_dirty_at: Option<Instant>,
     loaded_url: Option<String>,
@@ -214,7 +235,7 @@ impl WebViewportRenderer {
     fn fail_load(&mut self, error: &anyhow::Error, time_secs: f64) {
         self.close_pages();
         self.load_failed = Some(format!("{error:#}"));
-        self.last_load_time_secs = Some(time_secs);
+        self.last_load_time_secs = (!error.is::<ScriptNeverPauses>()).then_some(time_secs);
     }
 
     fn close_pages(&mut self) {
@@ -275,15 +296,14 @@ impl EffectRenderer for WebViewportRenderer {
 
     fn render_into(&mut self, input: &FrameInput<'_>, canvas: &mut Canvas) -> anyhow::Result<()> {
         prepare_target_canvas(canvas, input.canvas_width, input.canvas_height);
-        canvas.clear();
+        // Nothing covers the layers below until there is a page to show.
+        canvas.fill(Rgba::TRANSPARENT);
 
         self.finish_load(input.time_secs);
         if self.load_is_due(input.time_secs) {
             self.start_load(input.time_secs);
         }
-        // A page that failed draws nothing over the layers below it.
         if self.load_failed.is_some() {
-            canvas.fill(Rgba::TRANSPARENT);
             return Ok(());
         }
 
@@ -302,6 +322,7 @@ impl EffectRenderer for WebViewportRenderer {
         }
 
         if let Some(source) = self.last_frame.as_ref() {
+            canvas.clear();
             sample_viewport(
                 canvas,
                 source,
@@ -685,6 +706,7 @@ mod tests {
         WebViewportRenderer, default_scheme_for_host_input, looks_like_host_input,
         normalize_web_url_input, validate_web_url,
     };
+    use crate::effect::servo::ScriptNeverPauses;
     use crate::effect::traits::EffectRenderer;
     use hypercolor_types::control::{ControlDeltaBatch, ControlId, ControlValue, SetRevision};
 
@@ -780,6 +802,17 @@ mod tests {
         assert!(!renderer.load_is_due(100.1));
         assert!(!renderer.load_is_due(129.0));
         assert!(renderer.load_is_due(130.0));
+    }
+
+    #[test]
+    fn a_page_whose_script_never_pauses_is_not_loaded_again() {
+        let mut renderer = WebViewportRenderer::new();
+        apply_control(&mut renderer, "refresh_interval", ControlValue::Float(30.0));
+        let error = anyhow::anyhow!("timed out")
+            .context(ScriptNeverPauses)
+            .context("failed to load");
+        renderer.fail_load(&error, 100.0);
+        assert!(!renderer.load_is_due(10_000.0));
     }
 
     #[test]

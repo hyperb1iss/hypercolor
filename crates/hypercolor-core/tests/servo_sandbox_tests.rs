@@ -407,6 +407,56 @@ fn run_effect(effect: &EffectMetadata, last_line: &str) -> Printed {
     printed()
 }
 
+fn start_effect(effect: &EffectMetadata) -> (ServoRenderer, TestFrameState) {
+    let mut renderer = ServoRenderer::new();
+    let frames = TestFrameState::new(64, 64);
+    frames
+        .initialize(&mut renderer, effect)
+        .expect("effect should queue its load");
+    (renderer, frames)
+}
+
+/// Render until the page itself has painted `count` more frames.
+fn draw_frames(name: &str, renderer: &mut ServoRenderer, frames: &mut TestFrameState, count: u64) {
+    let wanted = renderer.presented_frames() + count;
+    let deadline = Instant::now() + PAGE_DEADLINE;
+    while renderer.presented_frames() < wanted {
+        let _ = frames.render(renderer, 1.0 / 60.0, &AudioData::silence());
+        assert!(Instant::now() < deadline, "{name}: no more frames");
+        thread::sleep(Duration::from_millis(16));
+    }
+}
+
+fn assert_draws(effect: &EffectMetadata) {
+    let (mut renderer, mut frames) = start_effect(effect);
+    draw_frames(&effect.name, &mut renderer, &mut frames, 1);
+    renderer.destroy();
+}
+
+fn open_viewport(
+    folder: &Path,
+    url: String,
+    refresh: f64,
+) -> (WebViewportRenderer, TestFrameState) {
+    let browser = write_effect(folder, "browser", EffectNetwork::default(), "");
+    let mut viewport = WebViewportRenderer::new();
+    let frames = TestFrameState::new(64, 64);
+    frames
+        .initialize(&mut viewport, &browser)
+        .expect("the browser effect should start");
+    let changes = [
+        (ControlId::from("url"), ControlValue::Text(url)),
+        (
+            ControlId::from("refresh_interval"),
+            ControlValue::Float(refresh),
+        ),
+    ];
+    viewport
+        .apply_controls(&ControlDeltaBatch::new(SetRevision::default(), 0, &changes))
+        .expect("the browser effect should take a URL");
+    (viewport, frames)
+}
+
 fn render_until(
     renderer: &mut dyn EffectRenderer,
     frames: &mut TestFrameState,
@@ -711,6 +761,7 @@ fn an_effect_draws_around_a_frame_it_may_not_load() {
 addEventListener('load', () => console.log('loaded'));",
     );
     let printed = run_effect(&effect, "loaded");
+    assert_draws(&effect);
     assert!(
         printed.says("Blocked a connection to frame.open.test"),
         "{:#?}",
@@ -726,40 +777,29 @@ fn a_site_that_never_answers_stops_no_effect() {
     silent.set_nonblocking(true).expect("polled listener");
     let port = silent.local_addr().expect("address").port();
     let dir = tempfile::tempdir().expect("temp dir");
-    let browser = write_effect(dir.path(), "browser", EffectNetwork::default(), "");
-    let bystander = write_effect(
-        dir.path(),
-        "bystander",
-        EffectNetwork::default(),
-        "console.log('drawing');",
-    );
+    let bystander = write_effect(dir.path(), "bystander", EffectNetwork::default(), "");
 
-    let mut viewport = WebViewportRenderer::new();
     let url = format!("http://page.open.test:{port}/");
-    let changes = [(ControlId::from("url"), ControlValue::Text(url))];
-    let mut frames = TestFrameState::new(64, 64);
-    frames
-        .initialize(&mut viewport, &browser)
-        .expect("the browser effect should start");
-    viewport
-        .apply_controls(&ControlDeltaBatch::new(SetRevision::default(), 0, &changes))
-        .expect("the browser effect should take a URL");
-
+    let (mut viewport, mut frames) = open_viewport(dir.path(), url, 0.0);
     let started = Instant::now();
     let mut held_open = None;
     let mut longest_frame = Duration::ZERO;
     while !viewport.has_failed() {
         assert!(started.elapsed() < PAGE_DEADLINE, "the page never gave up");
         let frame = Instant::now();
-        frames
+        let canvas = frames
             .render(&mut viewport, 1.0 / 60.0, &AudioData::silence())
             .expect("a loading page is not a render error");
+        assert!(
+            canvas.pixels().all(|[.., alpha]| alpha == 0),
+            "a page that shows nothing yet should not cover the layers below"
+        );
         longest_frame = longest_frame.max(frame.elapsed());
         if held_open.is_none()
             && let Ok((connection, _)) = silent.accept()
         {
             held_open = Some(connection);
-            run_effect(&bystander, "drawing");
+            assert_draws(&bystander);
         }
         thread::sleep(Duration::from_millis(16));
     }
@@ -769,6 +809,34 @@ fn a_site_that_never_answers_stops_no_effect() {
         longest_frame < Duration::from_secs(1),
         "a frame waited {longest_frame:?} for the page"
     );
+}
+
+/// Servo cannot stop a script, so every load of such a page keeps one more
+/// processor core busy until the daemon exits.
+fn a_page_whose_script_never_pauses_is_not_refreshed() {
+    WEB_PAGES.lock().expect("web pages").push((
+        "/endless".to_owned(),
+        "<title>endless</title><script>for (;;) {}</script>".to_owned(),
+    ));
+    INTERNET_PLACE.forget();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let url = format!(
+        "http://page.open.test:{port}/endless",
+        port = INTERNET_PLACE.port()
+    );
+    let (mut viewport, mut frames) = open_viewport(dir.path(), url, 0.1);
+    let started = Instant::now();
+    let mut failed_at = None;
+    while failed_at.is_none_or(|at: Instant| at.elapsed() < LAST_WORDS) {
+        assert!(started.elapsed() < PAGE_DEADLINE, "the page never gave up");
+        let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+        if failed_at.is_none() && viewport.has_failed() {
+            failed_at = Some(Instant::now());
+        }
+        thread::sleep(Duration::from_millis(16));
+    }
+    viewport.destroy();
+    assert_eq!(INTERNET_PLACE.connections(), 1, "loads of the page");
 }
 
 const CASES: &[(&str, fn())] = &[
@@ -823,6 +891,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_site_that_never_answers_stops_no_effect",
         a_site_that_never_answers_stops_no_effect,
+    ),
+    (
+        "a_page_whose_script_never_pauses_is_not_refreshed",
+        a_page_whose_script_never_pauses_is_not_refreshed,
     ),
 ];
 

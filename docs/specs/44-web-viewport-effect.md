@@ -430,8 +430,8 @@ session via the shared `ServoSessionHandle` primitive (see section 8),
 record the initial URL, and issue the first load.
 
 On `render_into()`: poll the session for the latest completed
-framebuffer. If absent, return the last good canvas or a black
-placeholder. If present, apply `sample_viewport()` with the current
+framebuffer. If absent, return the last good canvas, or a transparent
+one that leaves the layers below visible. If present, apply `sample_viewport()` with the current
 viewport rect and fit mode, apply brightness, and write the result
 into the target canvas.
 
@@ -454,6 +454,10 @@ release worker slot.
 The page opens again `refresh_interval` seconds (when non-zero) after its
 last load ended, whether or not that load worked. Useful for pages that
 don't auto-update (news sites, status dashboards). Zero disables this.
+
+A page whose script never pauses is the exception. Servo cannot stop such
+a script even after the page closes, so each refresh would keep one more
+processor core busy. It opens again only when its URL changes.
 
 ### 7.5 No Input Injection
 
@@ -815,8 +819,8 @@ the interface already fits.
   map. Verify smooth interactive preview.
 - Load a local dev server (`http://localhost:3000`) with hot reload.
   Verify updates propagate.
-- Load an invalid URL. Verify the effect falls back to black and the
-  log records the failure.
+- Load an invalid URL. Verify the effect draws nothing, reports the
+  failure, and leaves the layers below visible.
 - Open the control panel in the UI. Drag the viewport rect. Verify
   the crop updates live on connected devices.
 - Migrate a saved scene that uses screencast. Verify it loads

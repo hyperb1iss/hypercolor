@@ -54,4 +54,4 @@ pub use telemetry::{ServoTelemetrySnapshot, servo_telemetry_snapshot};
 pub use worker::{
     servo_memory_report_snapshot, servo_runtime_poison_reason, shutdown_servo_runtime,
 };
-pub(crate) use worker_client::ServoProducerRole;
+pub(crate) use worker_client::{ScriptNeverPauses, ServoProducerRole};

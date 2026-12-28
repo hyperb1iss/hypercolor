@@ -51,7 +51,7 @@ use super::telemetry::{
     record_servo_render_queue_wait,
 };
 use super::worker_client::{
-    ServoFramePayload, ServoProducerRole, ServoRenderMode, ServoSessionId,
+    ScriptNeverPauses, ServoFramePayload, ServoProducerRole, ServoRenderMode, ServoSessionId,
     ServoWorkerClientSharedState, WORKER_READY_TIMEOUT, WorkerCommand,
 };
 use crate::effect::console::EffectConsoleSource;
@@ -95,10 +95,12 @@ pub use shared::{
 };
 use wake::{ServoEventLoopWaker, ServoWakeSignal, WakingSender};
 
-pub(super) const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
+const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// A web page's share of the one worker. Every other page waits meanwhile.
-pub(super) const URL_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+const URL_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(250);
+/// How long a page that did not finish loading gets to run one more script.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest a tick waits for an animating page to publish its pending frame.
 /// The cap bounds the cost of a tick where the page draws nothing.
 const ANIMATION_FRAME_GRACE: Duration = Duration::from_millis(2);
@@ -471,6 +473,7 @@ impl ServoWorkerRuntime {
             let Some(work) = scheduler.next() else {
                 continue;
             };
+            client_state.note_command_started();
 
             match work {
                 ScheduledServoWork::Command(WorkerCommand::CreateSession {
@@ -490,10 +493,8 @@ impl ServoWorkerRuntime {
                     console,
                     width,
                     height,
-                    started,
                     response_tx,
                 }) => {
-                    started.mark();
                     let result =
                         self.load_effect(session_id, &html_path, access, console, width, height);
                     let _ = response_tx.send(result);
@@ -503,10 +504,8 @@ impl ServoWorkerRuntime {
                     url,
                     width,
                     height,
-                    started,
                     response_tx,
                 }) => {
-                    started.mark();
                     let result = self.load_url(session_id, &url, width, height);
                     let _ = response_tx.send(result);
                 }
@@ -829,8 +828,16 @@ impl ServoWorkerRuntime {
         session.delegate.set_console_source(None);
         session.delegate.set_access(PageAccess::Web);
         debug!(url = %parsed_url, "Loading Servo URL");
-        self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT)
-            .context("failed to load Servo URL")?;
+        if let Err(error) = self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT)
+        {
+            let pauses = self.evaluate_script(session_id, "0", PAUSE_TIMEOUT).is_ok();
+            let error = if pauses {
+                error
+            } else {
+                error.context(ScriptNeverPauses)
+            };
+            return Err(error.context("failed to load Servo URL"));
+        }
         let recent_console = summarize_console_messages(
             &self
                 .session(session_id)?
@@ -1120,7 +1127,7 @@ impl ServoWorkerRuntime {
         };
         combined_script(&mut script_buffer, scripts, frame_payloads);
         let result = self
-            .evaluate_script(session_id, &script_buffer)
+            .evaluate_script(session_id, &script_buffer, SCRIPT_TIMEOUT)
             .with_context(|| {
                 format!(
                     "failed to evaluate render updates: {}",
@@ -1244,7 +1251,12 @@ impl ServoWorkerRuntime {
         Ok(())
     }
 
-    fn evaluate_script(&mut self, session_id: ServoSessionId, script: &str) -> Result<()> {
+    fn evaluate_script(
+        &mut self,
+        session_id: ServoSessionId,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<()> {
         let result_slot: Rc<RefCell<Option<Result<JSValue, JavaScriptEvaluationError>>>> =
             Rc::new(RefCell::new(None));
         let callback_slot = Rc::clone(&result_slot);
@@ -1254,7 +1266,7 @@ impl ServoWorkerRuntime {
                 *callback_slot.borrow_mut() = Some(result);
             });
 
-        let deadline = Instant::now() + SCRIPT_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         loop {
             self.servo.spin_event_loop();
             if result_slot.borrow().is_some() {
