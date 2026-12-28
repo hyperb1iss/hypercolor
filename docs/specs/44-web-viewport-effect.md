@@ -457,10 +457,10 @@ don't auto-update (news sites, status dashboards). Zero disables this.
 
 A page whose script does not pause is the exception. Servo cannot stop a
 script even after the page closes, so each refresh would keep one more
-processor core busy. Before a refresh the page gets one second to run a
-script of ours. If it does not, it stays as it is and is asked again at the
-next refresh. A page that did not load stays open for that question too, as
-long as an interval is set.
+processor core busy. Before a refresh the page gets 250 ms to run a script
+of ours, and every other page waits meanwhile. If it does not, it stays as it
+is and is asked again at the next refresh. A page that did not load closes at
+once unless its script keeps it busy; then it stays open for that question.
 
 ### 7.5 No Input Injection
 

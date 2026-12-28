@@ -22,7 +22,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::panic;
 use std::path::Path;
 use std::process::{Command, ExitCode};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -485,6 +485,17 @@ fn open_viewport(
     (viewport, frames)
 }
 
+/// Remove a viewport while its page waits behind another one.
+fn open_and_remove_viewport(folder: &Path, url: String) {
+    let (mut viewport, mut frames) = open_viewport(folder, url, 0.0);
+    let opened = Instant::now();
+    while opened.elapsed() < Duration::from_millis(500) {
+        let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+        thread::sleep(Duration::from_millis(16));
+    }
+    viewport.destroy();
+}
+
 fn render_until(
     renderer: &mut dyn EffectRenderer,
     frames: &mut TestFrameState,
@@ -809,9 +820,6 @@ fn a_site_that_never_answers_stops_no_effect() {
 
     let url = format!("http://page.open.test:{port}/");
     let (mut viewport, mut frames) = open_viewport(dir.path(), url.clone(), 0.0);
-    let mut removed: Vec<_> = (0..2)
-        .map(|_| open_viewport(dir.path(), url.clone(), 0.0))
-        .collect();
     let started = Instant::now();
     let mut held_open = None;
     let mut longest_frame = Duration::ZERO;
@@ -826,16 +834,11 @@ fn a_site_that_never_answers_stops_no_effect() {
             "a page that shows nothing yet should not cover the layers below"
         );
         longest_frame = longest_frame.max(frame.elapsed());
-        for (viewport, frames) in &mut removed {
-            let _ = frames.render(viewport, 1.0 / 60.0, &AudioData::silence());
-        }
         if held_open.is_none()
             && let Ok((connection, _)) = silent.accept()
         {
             held_open = Some(connection);
-            for (mut viewport, _) in removed.drain(..) {
-                viewport.destroy();
-            }
+            open_and_remove_viewport(dir.path(), url.clone());
             assert_draws(&bystander);
         }
         thread::sleep(Duration::from_millis(16));
@@ -850,6 +853,48 @@ fn a_site_that_never_answers_stops_no_effect() {
         longest_frame < Duration::from_secs(1),
         "a frame waited {longest_frame:?} for the page"
     );
+}
+
+/// A camera's picture never ends, so a page that shows one never finishes
+/// loading. Its download must not outlive it.
+fn a_page_that_failed_to_load_stops_downloading() {
+    let camera = TcpListener::bind((INTERNET, 0)).expect("camera");
+    let port = camera.local_addr().expect("address").port();
+    let (stopped_tx, stopped) = mpsc::channel();
+    thread::spawn(move || {
+        for mut stream in camera.incoming().flatten() {
+            let stopped_tx = stopped_tx.clone();
+            thread::spawn(move || {
+                let mut request = [0; 1024];
+                let length = stream.read(&mut request).unwrap_or(0);
+                if request[..length].starts_with(b"GET /page ") {
+                    let page = page_response("<title>camera</title><img src='/picture'>");
+                    let _ = stream.write_all(page.as_bytes());
+                } else if request[..length].starts_with(b"GET /picture ") {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8");
+                    while stream.write_all(&[0; 1024]).is_ok() {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    let _ = stopped_tx.send(());
+                }
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let url = format!("http://page.open.test:{port}/page");
+    let (mut viewport, mut frames) = open_viewport(dir.path(), url, 300.0);
+    let started = Instant::now();
+    while !viewport.has_failed() {
+        assert!(started.elapsed() < PAGE_DEADLINE, "the page never gave up");
+        let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+        thread::sleep(Duration::from_millis(16));
+    }
+    stopped
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the picture should stop with the page");
+    viewport.destroy();
 }
 
 /// A computer that is still starting can keep a page busy for longer than it
@@ -894,18 +939,25 @@ fn a_page_whose_script_never_pauses_is_not_refreshed() {
     let url = serve_page(
         "/endless",
         "<title>endless</title>
-        <script>addEventListener('load', () => setTimeout(() => { for (;;) {} }))</script>"
+        <script>
+        let frames = 3;
+        const draw = () => {
+            if (frames-- > 0) requestAnimationFrame(draw);
+            else for (;;) {}
+        };
+        addEventListener('load', draw);
+        </script>"
             .to_owned(),
     );
     let dir = tempfile::tempdir().expect("temp dir");
-    let (mut viewport, mut frames) = open_viewport(dir.path(), url, 1.0);
+    let (mut viewport, mut frames) = open_viewport(dir.path(), url, 2.0);
     let started = Instant::now();
-    let mut loaded_at = None;
-    while loaded_at.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(4)) {
+    let mut shown_at = None;
+    while shown_at.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(5)) {
         assert!(started.elapsed() < PAGE_DEADLINE, "the page never loaded");
         let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
-        if loaded_at.is_none() && INTERNET_PLACE.loads_of("/endless") > 0 {
-            loaded_at = Some(Instant::now());
+        if shown_at.is_none() && viewport.preview_canvas().is_some() {
+            shown_at = Some(Instant::now());
         }
         thread::sleep(Duration::from_millis(16));
     }
@@ -979,6 +1031,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_site_that_never_answers_stops_no_effect",
         a_site_that_never_answers_stops_no_effect,
+    ),
+    (
+        "a_page_that_failed_to_load_stops_downloading",
+        a_page_that_failed_to_load_stops_downloading,
     ),
     (
         "a_busy_page_is_refreshed_once_it_pauses",

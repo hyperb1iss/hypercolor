@@ -98,10 +98,9 @@ use wake::{ServoEventLoopWaker, ServoWakeSignal, WakingSender};
 const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// A web page's share of the one worker. Every other page waits meanwhile.
 const URL_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// Every other page waits meanwhile, so a page that is busy for longer has to
+/// be asked again later.
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(250);
-/// How long a page gets to answer before a refresh. Every other page waits
-/// meanwhile.
-const BUSY_CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 /// Longest a tick waits for an animating page to publish its pending frame.
 /// The cap bounds the cost of a tick where the page draws nothing.
 const ANIMATION_FRAME_GRACE: Duration = Duration::from_millis(2);
@@ -840,8 +839,14 @@ impl ServoWorkerRuntime {
         session.delegate.set_console_source(None);
         session.delegate.set_access(PageAccess::Web);
         debug!(url = %parsed_url, "Loading Servo URL");
-        self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT)
-            .context("failed to load Servo URL")?;
+        if let Err(error) = self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT)
+        {
+            let error = match self.check_page_busy(session_id) {
+                Err(busy) if busy.is::<PageBusy>() => error.context(PageBusy),
+                _ => error,
+            };
+            return Err(error.context("failed to load Servo URL"));
+        }
         let recent_console = summarize_console_messages(
             &self
                 .session(session_id)?
@@ -1293,7 +1298,7 @@ impl ServoWorkerRuntime {
 
     /// A page answers between two scripts, even if the answer is an error.
     fn check_page_busy(&mut self, session_id: ServoSessionId) -> Result<()> {
-        match self.run_script(session_id, "0", BUSY_CHECK_TIMEOUT)? {
+        match self.run_script(session_id, "0", SCRIPT_TIMEOUT)? {
             Some(_) => Ok(()),
             None => Err(PageBusy.into()),
         }

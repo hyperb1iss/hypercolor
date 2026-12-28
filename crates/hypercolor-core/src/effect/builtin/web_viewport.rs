@@ -40,16 +40,13 @@ struct OpeningPage {
 
 struct UnopenedPage {
     error: anyhow::Error,
-    /// The page itself, if it was asked for. Its scripts may run even so.
-    session: Option<ServoSessionHandle>,
+    /// The page itself, if a script keeps it busy.
+    busy: Option<ServoSessionHandle>,
 }
 
 impl From<anyhow::Error> for UnopenedPage {
     fn from(error: anyhow::Error) -> Self {
-        Self {
-            error,
-            session: None,
-        }
+        Self { error, busy: None }
     }
 }
 
@@ -74,7 +71,7 @@ impl OpeningPage {
                     note_servo_session_error("web viewport page load failed", error);
                 }
                 if let Err(SendError(unwanted)) = opened_tx.send(page)
-                    && let Some(session) = unwanted.map_or_else(|page| page.session, Some)
+                    && let Some(session) = unwanted.map_or_else(|page| page.busy, Some)
                 {
                     close_page(session);
                 }
@@ -100,10 +97,16 @@ fn open_page(
     let mut session = ServoSessionHandle::new_shared(config)?;
     match session.load_url(url, wanted) {
         Ok(()) => Ok(session),
-        Err(error) => Err(UnopenedPage {
+        // Any other page closes here, since it could download for as long as
+        // it stays open.
+        Err(error) if error.is::<PageBusy>() => Err(UnopenedPage {
             error,
-            session: Some(session),
+            busy: Some(session),
         }),
+        Err(error) => {
+            close_page(session);
+            Err(error.into())
+        }
     }
 }
 
@@ -122,7 +125,8 @@ fn park_page(session: &ServoSessionHandle) {
 pub struct WebViewportRenderer {
     /// The page that shows. It stays until the next one is ready.
     session: Option<ServoSessionHandle>,
-    /// The page that did not load. A refresh asks it whether it is busy.
+    /// A page that did not load because a script keeps it busy. A refresh waits
+    /// until that is over.
     failed_page: Option<ServoSessionHandle>,
     opening: Option<OpeningPage>,
     url: String,
@@ -251,14 +255,16 @@ impl WebViewportRenderer {
         self.opening = None;
         let mut page = match page {
             Ok(page) => page,
-            Err(UnopenedPage { error, .. }) if error.is::<PageBusy>() => {
+            // The busy page is the one that is open, so nothing was loaded.
+            Err(UnopenedPage { error, busy: None }) if error.is::<PageBusy>() => {
                 return self.put_off_refresh(&error, time_secs);
             }
-            Err(UnopenedPage { error, session }) => {
+            Err(UnopenedPage { error, busy }) => {
                 self.fail_load(&error, time_secs);
-                if let Some(session) = session {
-                    self.keep_failed_page(session);
+                if let Some(page) = &busy {
+                    park_page(page);
                 }
+                self.failed_page = busy;
                 return;
             }
         };
@@ -292,14 +298,6 @@ impl WebViewportRenderer {
         if self.load_failed.is_some() {
             self.load_failed = Some(format!("{error:#}"));
         }
-    }
-
-    fn keep_failed_page(&mut self, page: ServoSessionHandle) {
-        if self.refresh_interval_secs <= 0.0 {
-            return close_page(page);
-        }
-        park_page(&page);
-        self.failed_page = Some(page);
     }
 
     fn close_pages(&mut self) {
