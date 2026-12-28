@@ -1396,17 +1396,40 @@ await new Promise((settle) => setTimeout(settle, 500));
         "/top",
         &format!("top.location.href = 'http://{home}/by-top';"),
     );
+    let bridge = format!(
+        "http://redirect.other.test:{}/redirect-to/{home}",
+        INTERNET_PLACE.port()
+    );
+    serve(
+        "/by-bridge",
+        &format!(
+            "(async () => {{
+  await fetch('{bridge}', {{ mode: 'no-cors' }}).catch(() => {{}});
+  await new Promise((settle) => {{
+    const frame = document.createElement('iframe');
+    frame.onload = settle;
+    frame.src = '{bridge}';
+    document.body.appendChild(frame);
+  }});
+  {}
+}})();",
+            report_back()
+        ),
+    );
     for (path, frame, may_use_it) in [
         ("/embeds-itself", "/frame".to_owned(), true),
         ("/embeds-a-site", format!("{site}/foreign-frame"), false),
         ("/embeds-a-mover", format!("{site}/top"), false),
+        ("/by-bridge", String::new(), false),
     ] {
-        serve(
-            path,
-            &format!(
-                "document.body.insertAdjacentHTML('beforeend', '<iframe src=\"{frame}\"></iframe>');"
-            ),
-        );
+        if !frame.is_empty() {
+            serve(
+                path,
+                &format!(
+                    "document.body.insertAdjacentHTML('beforeend', '<iframe src=\"{frame}\"></iframe>');"
+                ),
+            );
+        }
         let mut browser = Browser::open(&format!("http://{home}{path}"));
         if path == "/embeds-a-mover" {
             browser.render_until(|| INTERNET_PLACE.paths().contains(&"/top".to_owned()));

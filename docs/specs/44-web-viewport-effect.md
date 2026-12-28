@@ -665,7 +665,8 @@ with it, also one still loading and one kept open after it failed to load.
 Hypercolor's own API cannot be allowed.
 
 A page may use the exception only for what is from its own host. A frame from
-another site in it, and any worker that frame starts, has no way home.
+another site in it, and any worker that frame starts, has no way home, and
+neither has a request that another site redirects there.
 
 An answer covers a name wherever it leads at home, because addresses at home
 change. Whoever controls the name could abuse that: point it home for the

@@ -130,8 +130,12 @@ pub(crate) fn home_page(request: &Request, url: &ServoUrl) -> Option<(Arc<HomePa
 /// Whether what asks comes from `host`.
 ///
 /// A frame from another site has that site's origin, and so has a worker it
-/// starts, which Servo does not report as part of a frame.
+/// starts, which Servo does not report as part of a frame. A request that
+/// another site redirected here is that site's choice, whoever made it.
 fn is_from_host(request: &Request, host: &str) -> bool {
+    if request.url_list.iter().any(|url| url.host_str() != Some(host)) {
+        return false;
+    }
     match request.client.as_ref().map(|client| &client.origin) {
         Some(Origin::Origin(ImmutableOrigin::Tuple(_, asking, _))) => asking.to_string() == host,
         // The embedder loads a page without naming an origin.

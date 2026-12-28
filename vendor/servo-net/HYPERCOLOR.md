@@ -54,7 +54,8 @@ before this one, could arrive just after the owner answers.
 A webview also runs what its page embeds. So the policy is told as well
 whether what asks is from the page's host, going by the origin of the
 request's client. Servo reports a worker as part of no frame, whichever frame
-started it, so the origin has to do without that. The embedder's own loads
+started it, so the origin has to do without that. A request that came by way
+of another site is not from the host either. The embedder's own loads
 have an opaque origin, and so does a sandboxed frame. If a page lets such a
 frame navigate the top, that load counts as the embedder's.
 
