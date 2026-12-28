@@ -5,6 +5,40 @@ All notable changes to Hypercolor will be documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.1] - 2026-12-28
+
+A slow or unresponsive web page no longer freezes the lights or turns off every HTML effect. This release also adds `hypercolor skill`, which gives AI agents the guides that match the installed version.
+
+### Added
+
+- ✨ Add `hypercolor skill` to print the agent guides built into the CLI, with no daemon, network access, or valid connection profile needed (fd49db8, #768)
+  - `skill list` names the guides
+  - `skill get` prints a guide or one of its files, or writes the whole folder with `--output`
+- ✨ Add `hypercolor skill install` to put a short `SKILL.md` for each guide in `~/.agents/skills`, and in Claude Code's skills folder if it is in use. Each file sends the agent to `skill get`, so the instructions follow Hypercolor updates (fd49db8, #768)
+- ✨ Protect existing files in `skill install` and `skill get --output`: neither replaces differing files it did not write without `--force`, and neither writes through a link (fd49db8, #768)
+
+### Changed
+
+- ♻️ Load **web viewport** pages on a helper thread and keep the previous page visible until the new one is ready. Layers below stay visible until there is a first page to show (9cc7f50, #767)
+- ♻️ Count web viewport refresh intervals from the end of the last load, and put off refreshing a page while a script keeps it busy (9cc7f50, #767)
+- ♻️ Move the full agent guides to the `hypercolor-skills` crate, shared by the daemon and CLI. The top-level `skills/` folder, which `npx skills add` installs from, now holds short pointers to them (fd49db8, #768)
+- 🔨 Pin the Nix flake to the 0.13.0 release artifacts (4fa1864, #765)
+
+### Fixed
+
+- 🐛 Fix a web viewport page that never answers freezing every light for ten seconds or more, then disabling all HTML effects until the daemon restarts. Pages still load one at a time, so other HTML effects can hold their last frame for up to 10 seconds (9cc7f50, #767)
+- 🐛 Stop treating page errors as a dead Servo worker because of their wording. Only a lost worker now takes Servo down (9cc7f50, #767)
+- 🐛 Fix closing one page deleting another page's framebuffer, which left that page unable to draw again (9cc7f50, #767)
+- 🐛 Fix pages that never finish loading when they contain a blocked frame. The frame now gets an error page (9cc7f50, #767)
+
+### Metrics
+
+- Total Commits: 3
+- Files Changed: 96
+- Insertions: +7,977
+- Deletions: -5,811
+<!-- -------------------------------------------------------------- -->
+
 ## [0.13.0] - 2026-12-27
 
 HTML effects now run **without network access** until you allow the sites they name, and no effect page can reach your home network. This release also adds an experimental driver for Gigabyte RGB Fusion 2 motherboards, turns LCD backlights off when screens go dark, and lets MCP agents on other computers connect with the control key.
