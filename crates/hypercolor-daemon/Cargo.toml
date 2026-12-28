@@ -119,6 +119,7 @@ hypercolor-driver-api = { workspace = true }
 hypercolor-driver-support = { workspace = true }
 hypercolor-driver-builtin = { workspace = true, default-features = false, optional = true }
 hypercolor-network = { workspace = true }
+hypercolor-skills = { workspace = true }
 hypercolor-openrgb-sdk = { workspace = true, optional = true }
 hypercolor-leptos-ext = { path = "../hypercolor-leptos-ext", version = "0.13.0", default-features = false, features = ["ws-core", "axum"] }
 serde = { workspace = true }

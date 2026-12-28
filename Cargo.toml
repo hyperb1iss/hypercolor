@@ -160,6 +160,7 @@ webrtc-util = "0.11.0"
 # Workspace crates
 hypercolor-color = { path = "crates/hypercolor-color", version = "0.13.0" }
 hypercolor-types = { path = "crates/hypercolor-types", version = "0.13.0" }
+hypercolor-skills = { path = "crates/hypercolor-skills", version = "0.13.0" }
 hypercolor-hal = { path = "crates/hypercolor-hal", version = "0.13.0" }
 hypercolor-core = { path = "crates/hypercolor-core", version = "0.13.0" }
 hypercolor-persistence = { path = "crates/hypercolor-persistence", version = "0.13.0" }

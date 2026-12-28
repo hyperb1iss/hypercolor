@@ -347,12 +347,11 @@ else
 fi
 
 if [[ -d .agents/skills ]]; then
-  # -L dereferences the symlinks that point contributor skills at skills/,
-  # so the bundle carries real directories on hosts without symlink support.
+  # -L dereferences the symlinks that point at the guides for users, so the bundle carries real directories on hosts without symlink support.
   cp -RL .agents/skills "${DIST_DIR}/share/hypercolor/agents/"
 fi
-if [[ -d skills ]]; then
-  cp -RL skills "${DIST_DIR}/share/hypercolor/skills"
+if [[ -d crates/hypercolor-skills/guides ]]; then
+  cp -R crates/hypercolor-skills/guides "${DIST_DIR}/share/hypercolor/skills"
 fi
 if [[ -d .agents/agents ]]; then
   cp -R .agents/agents "${DIST_DIR}/share/hypercolor/agents/"

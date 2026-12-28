@@ -8,7 +8,7 @@ template = "page.html"
 Coding models can write canvas animations, but they do not know Hypercolor's SDK, and they design for a monitor. The result tends to be pale, too detailed, and full of functions that do not exist. The prompt on this page supplies the missing facts.
 
 {% <callout type="tip" title="If your agent can run commands"> %}
-Skip the copying and pasting. Give it the [effect-livecoding skill](https://github.com/hyperb1iss/hypercolor/tree/main/skills/effect-livecoding), and it can install each version, read the errors, look at the picture, and fix what it sees. [Write an effect live](@/agents/workflows.md#workflow-c-write-an-effect-live) shows the same loop over MCP.
+Skip the copying and pasting. Give it the [effect-livecoding skill](https://github.com/hyperb1iss/hypercolor/tree/main/crates/hypercolor-skills/guides/effect-livecoding), and it can install each version, read the errors, look at the picture, and fix what it sees. [Write an effect live](@/agents/workflows.md#workflow-c-write-an-effect-live) shows the same loop over MCP.
 {% </callout> %}
 
 ## The prompt

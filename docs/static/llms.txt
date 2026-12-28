@@ -2,7 +2,7 @@
 
 > Open-source RGB lighting engine for Linux, Windows, and macOS. A local daemon on port 9420 drives keyboards, fans, strips, bulbs, and screens, and is controlled through a web UI, the `hypercolor` command, a REST API, or MCP.
 
-To control someone's lights, install the skills or read "Skills" and "Agent workflows" first. Read the current state before you change it, name the zone you mean, and leave a way back. Hypercolor has no scheduler of its own. The API contract of the running version is at `http://localhost:9420/api/v1/openapi.json`.
+To control someone's lights, run `hypercolor skill` (in versions after 0.13.0), which prints the guide for the installed version, or read "Skills" and "Agent workflows" first. Read the current state before you change it, name the zone you mean, and leave a way back. Hypercolor has no scheduler of its own. The API contract of the running version is at `http://localhost:9420/api/v1/openapi.json`.
 
 ## Driving Hypercolor
 

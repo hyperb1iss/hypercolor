@@ -11,8 +11,8 @@ Everything runs against a live daemon on `http://localhost:9420/api/v1` (overrid
   `hypercolor layouts`, `hypercolor scenes`, `hypercolor status`, `hypercolor diagnose`,
   and for the coverage phase `hypercolor devices coverage`, `hypercolor devices unclaimed`,
   `hypercolor devices discover --target openrgb`, `hypercolor config set <key> <value>`,
-  and `hypercolor openrgb status | hints | partition | start | stop | resize`. Run
-  `hypercolor --help` for the exact subcommand tree of the installed version; older
+  and for the bridge `hypercolor openrgb status`, `openrgb hints`, `openrgb partition`,
+  `openrgb start`, `openrgb stop`, and `openrgb resize`. Run `hypercolor --help` for the exact subcommand tree of the installed version; older
   daemons lack the `openrgb` verb and the two coverage reads, and `scripts/coverage.py`
   covers that gap.
 - **MCP for the bridge**: the `openrgb_setup` prompt walks the whole ladder, the

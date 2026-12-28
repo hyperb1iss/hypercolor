@@ -4208,6 +4208,7 @@ dependencies = [
  "hypercolor-macos-owner",
  "hypercolor-openrgb-host",
  "hypercolor-platform-fs",
+ "hypercolor-skills",
  "hypercolor-tui",
  "hypercolor-types",
  "opaline",
@@ -4403,6 +4404,7 @@ dependencies = [
  "hypercolor-openrgb-host",
  "hypercolor-openrgb-sdk",
  "hypercolor-platform-fs",
+ "hypercolor-skills",
  "hypercolor-types",
  "hypercolor-windows-capture",
  "hypercolor-windows-gpu-interop",
@@ -5085,6 +5087,10 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "hypercolor-skills"
+version = "0.13.0"
 
 [[package]]
 name = "hypercolor-tui"
