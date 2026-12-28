@@ -17,9 +17,8 @@ use hypercolor_types::api::effects::{
 };
 use hypercolor_types::home_address::HomeAddress;
 
-use super::EffectContext;
+use super::{EffectContext, answers};
 use crate::domain::DomainError;
-use crate::persistence::{serialize_json_pretty, write_atomic};
 
 /// File name of the saved answers under the data root.
 pub(crate) const HOME_ADDRESSES_FILE: &str = "web-viewport-home-addresses.json";
@@ -36,7 +35,7 @@ impl HomeAddressAnswers {
     /// [`Self::put_in_force`].
     pub(crate) fn load(data_dir: &Path) -> Self {
         let file = data_dir.join(HOME_ADDRESSES_FILE);
-        let allowed = Arc::new(Mutex::new(read_answers(&file)));
+        let allowed = Arc::new(Mutex::new(answers::read(&file)));
         Self { file, allowed }
     }
 
@@ -61,7 +60,7 @@ impl HomeAddressAnswers {
         let mut next = allowed.clone();
         if allow {
             next.insert(address);
-            self.save(&next)?;
+            answers::save(&self.file, &next, Some(&allowed))?;
             home_access::set_allowed(next.clone());
             *allowed = next;
             Ok(())
@@ -69,7 +68,7 @@ impl HomeAddressAnswers {
             next.remove(&address);
             home_access::set_allowed(next.clone());
             *allowed = next;
-            self.save(&allowed).map_err(|error| {
+            answers::save(&self.file, &*allowed, None).map_err(|error| {
                 tracing::warn!(%address, %error, "Could not save a withdrawn answer");
                 DomainError::service_unavailable(format!(
                     "Web viewports can no longer show {address}, but that could not be saved. \
@@ -78,37 +77,6 @@ impl HomeAddressAnswers {
             })
         }
     }
-
-    fn save(&self, allowed: &BTreeSet<HomeAddress>) -> Result<(), DomainError> {
-        let payload =
-            serialize_json_pretty(allowed).map_err(|error| DomainError::Internal(error.into()))?;
-        write_atomic(&self.file, &payload).map_err(|error| DomainError::Internal(error.into()))
-    }
-}
-
-/// A file that cannot be read allows nothing: the owner is asked again
-/// rather than guessed at.
-fn read_answers(file: &Path) -> BTreeSet<HomeAddress> {
-    let raw = match std::fs::read(file) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return BTreeSet::new(),
-        Err(error) => {
-            tracing::warn!(
-                path = %file.display(),
-                %error,
-                "Could not read which addresses at home web viewports may show; allowing none"
-            );
-            return BTreeSet::new();
-        }
-    };
-    serde_json::from_slice(&raw).unwrap_or_else(|error| {
-        tracing::warn!(
-            path = %file.display(),
-            %error,
-            "Could not understand which addresses at home web viewports may show; allowing none"
-        );
-        BTreeSet::new()
-    })
 }
 
 impl EffectContext {
@@ -218,6 +186,31 @@ mod tests {
 
     fn address() -> HomeAddress {
         "homeassistant.lan:8123".parse().expect("address")
+    }
+
+    /// A failed write is tried again in the background.
+    #[cfg(feature = "persistence-test-hooks")]
+    #[test]
+    fn a_yes_that_failed_is_not_saved_later() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let answers = HomeAddressAnswers::load(dir.path());
+        answers.set(address(), true).expect("the answer saves");
+
+        let writer = crate::persistence::AtomicFileWriter::new(&answers.file).expect("writer");
+        // The second failure is the one of putting the old answers back.
+        for failures in [1, 2] {
+            writer.set_injected_replace_failures(failures);
+            answers
+                .set("nas.lan:5000".parse().expect("address"), true)
+                .expect_err("the answer cannot be saved");
+            writer
+                .flush(std::time::Duration::from_secs(5))
+                .expect("retries land");
+            assert_eq!(
+                HomeAddressAnswers::load(dir.path()).allowed(),
+                BTreeSet::from([address()])
+            );
+        }
     }
 
     #[test]

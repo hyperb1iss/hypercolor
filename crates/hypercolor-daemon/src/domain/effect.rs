@@ -7,6 +7,7 @@
 //! [`RequestedTransition`], and both get the same validation, scene
 //! mutation, and ordered events.
 
+mod answers;
 pub mod console;
 pub mod guest;
 mod home_addresses;
