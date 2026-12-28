@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 
 use super::super::telemetry::{record_servo_render_queue_depth, record_servo_render_superseded};
 use super::super::worker_client::{
-    ServoFramePayload, ServoProducerRole, ServoRenderMode, ServoRenderStart, ServoSessionId,
+    ServoFramePayload, ServoProducerRole, ServoRenderMode, ServoSessionId, ServoWorkStart,
     WorkerCommand,
 };
 use crate::effect::traits::EffectRenderOutput;
@@ -20,7 +20,7 @@ pub(super) struct PendingRenderCommand {
     pub(super) height: u32,
     pub(super) mode: ServoRenderMode,
     pub(super) submitted_at: Instant,
-    pub(super) started: ServoRenderStart,
+    pub(super) started: ServoWorkStart,
     pub(super) response_tx: mpsc::SyncSender<Result<EffectRenderOutput>>,
 }
 

@@ -718,6 +718,59 @@ addEventListener('load', () => console.log('loaded'));",
     );
 }
 
+/// One worker serves every page and one thread drives every light. A page that
+/// takes too long fails alone: an effect that waited behind it runs, and no
+/// frame waits for it.
+fn a_site_that_never_answers_stops_no_effect() {
+    let silent = TcpListener::bind((INTERNET, 0)).expect("silent listener");
+    silent.set_nonblocking(true).expect("polled listener");
+    let port = silent.local_addr().expect("address").port();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let browser = write_effect(dir.path(), "browser", EffectNetwork::default(), "");
+    let bystander = write_effect(
+        dir.path(),
+        "bystander",
+        EffectNetwork::default(),
+        "console.log('drawing');",
+    );
+
+    let mut viewport = WebViewportRenderer::new();
+    let url = format!("http://page.open.test:{port}/");
+    let changes = [(ControlId::from("url"), ControlValue::Text(url))];
+    let mut frames = TestFrameState::new(64, 64);
+    frames
+        .initialize(&mut viewport, &browser)
+        .expect("the browser effect should start");
+    viewport
+        .apply_controls(&ControlDeltaBatch::new(SetRevision::default(), 0, &changes))
+        .expect("the browser effect should take a URL");
+
+    let started = Instant::now();
+    let mut held_open = None;
+    let mut longest_frame = Duration::ZERO;
+    while !viewport.has_failed() {
+        assert!(started.elapsed() < PAGE_DEADLINE, "the page never gave up");
+        let frame = Instant::now();
+        frames
+            .render(&mut viewport, 1.0 / 60.0, &AudioData::silence())
+            .expect("a loading page is not a render error");
+        longest_frame = longest_frame.max(frame.elapsed());
+        if held_open.is_none()
+            && let Ok((connection, _)) = silent.accept()
+        {
+            held_open = Some(connection);
+            run_effect(&bystander, "drawing");
+        }
+        thread::sleep(Duration::from_millis(16));
+    }
+    viewport.destroy();
+    assert!(held_open.is_some(), "the page should be asked for");
+    assert!(
+        longest_frame < Duration::from_secs(1),
+        "a frame waited {longest_frame:?} for the page"
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "an_allowed_effect_reaches_the_site_it_named",
@@ -766,6 +819,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "an_effect_draws_around_a_frame_it_may_not_load",
         an_effect_draws_around_a_frame_it_may_not_load,
+    ),
+    (
+        "a_site_that_never_answers_stops_no_effect",
+        a_site_that_never_answers_stops_no_effect,
     ),
 ];
 

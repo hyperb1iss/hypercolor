@@ -96,7 +96,8 @@ pub use shared::{
 use wake::{ServoEventLoopWaker, ServoWakeSignal, WakingSender};
 
 pub(super) const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
-const URL_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
+/// A web page's share of the one worker. Every other page waits meanwhile.
+pub(super) const URL_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(250);
 /// Longest a tick waits for an animating page to publish its pending frame.
 /// The cap bounds the cost of a tick where the page draws nothing.
@@ -489,8 +490,10 @@ impl ServoWorkerRuntime {
                     console,
                     width,
                     height,
+                    started,
                     response_tx,
                 }) => {
+                    started.mark();
                     let result =
                         self.load_effect(session_id, &html_path, access, console, width, height);
                     let _ = response_tx.send(result);
@@ -500,8 +503,10 @@ impl ServoWorkerRuntime {
                     url,
                     width,
                     height,
+                    started,
                     response_tx,
                 }) => {
+                    started.mark();
                     let result = self.load_url(session_id, &url, width, height);
                     let _ = response_tx.send(result);
                 }

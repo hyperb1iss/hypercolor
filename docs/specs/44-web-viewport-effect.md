@@ -437,9 +437,9 @@ into the target canvas.
 
 On `set_control()`:
 
-- `url`: if changed, debounce 250ms then issue a new load command to
-  the session. Pending renders drain into the previous page's
-  framebuffer.
+- `url`: if changed, debounce 250ms then open the page in a session of
+  its own, on a helper thread. The previous page keeps showing until the
+  new one is ready, and its session closes then.
 - `viewport`: update the stored rect, no session interaction needed.
 - `fit_mode`, `brightness`: store directly.
 - `refresh_interval`: update the timer driver.
@@ -451,9 +451,9 @@ release worker slot.
 
 ### 7.4 Refresh Timer
 
-A tokio interval runs at `refresh_interval` seconds (when non-zero) and
-issues a reload command. Useful for pages that don't auto-update (news
-sites, status dashboards). Zero disables the timer entirely.
+The page opens again `refresh_interval` seconds (when non-zero) after its
+last load ended, whether or not that load worked. Useful for pages that
+don't auto-update (news sites, status dashboards). Zero disables this.
 
 ### 7.5 No Input Injection
 
@@ -735,10 +735,11 @@ leaves the tree green.
 
 ### 13.1 Servo Load Time Dominates Throughput
 
-A full page load takes hundreds of milliseconds for HTTPS sites. The
-effect freezes on the previous frame during load. For the refresh
-timer case, this is expected behavior. For URL-change debouncing,
-250ms keeps typing responsive without triggering loads per keystroke.
+A full page load takes hundreds of milliseconds for HTTPS sites, and a
+site that does not answer takes its whole ten second limit. The render
+thread never waits for it. The one Servo worker does, so every page holds
+its previous frame meanwhile. Debouncing URL changes by 250ms keeps typing
+responsive without triggering loads per keystroke.
 
 ### 13.2 Page-Paint Pacing Is Unpredictable
 
