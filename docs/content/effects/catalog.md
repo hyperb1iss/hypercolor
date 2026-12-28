@@ -130,7 +130,8 @@ Effects that show something from outside, or help you set up a rig. **Media Play
 A page in a web viewport cannot reach your own computer or network, even through a public name. To show a Home Assistant dashboard, or anything else at home, enter its URL and then choose **Allow** under it. Hypercolor asks about that one host and port, such as `homeassistant.lan:8123`.
 
 - Any page at an address you allow can be shown on your lights, and seen by anyone who can control them.
-- Only a viewport whose URL has that host can use it. Effects cannot, and neither can a page on another site. If the page goes to another host, it loses the permission until the viewport loads again.
+- Only a viewport whose URL has that host can use it. Effects cannot, and neither can a page on another site, even when your page shows it in a frame. If the page goes to another host, it loses the permission until the viewport loads again.
+- A name that leads home now can lead to the internet later. The page still loads then, but it cannot use your permission until the viewport loads again.
 - A dashboard that loads things from a second port or a second name at home stays without them. You can allow another port of the same host by entering it as the URL once.
 - Hypercolor's own port can never be allowed.
 - You can answer in the Hypercolor app, or with a control key. Agents and Remote sessions cannot.

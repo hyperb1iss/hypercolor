@@ -79,7 +79,7 @@ use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
-    CertificateErrorOverrideManager, ServoClient, TlsHandshakeInfo, create_tls_config,
+    CertificateErrorOverrideManager, ServoClient, TlsConfig, TlsHandshakeInfo, create_tls_config,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -130,9 +130,8 @@ pub struct HttpState {
     pub cors_cache: RwLock<CorsCache>,
     pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
     pub client: ServoClient,
-    /// Serves pages that may reach the home network. Its connections stay in
-    /// a pool of their own, so no other page is handed one.
-    pub home_client: ServoClient,
+    /// For the clients of pages that may reach the home network.
+    pub tls_config: TlsConfig,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 }
@@ -2283,10 +2282,13 @@ async fn http_network_fetch(
         // Let connection be the result of obtaining a connection, given networkPartitionKey,
         // request’s current URL, includeCredentials, and newConnection.
         _ => {
-            let home = crate::guarded_connect::may_reach_home(&fetch_params.request, &url);
+            let home = crate::guarded_connect::home_page(&fetch_params.request, &url);
             let response_future = obtain_response(
                 fetch_params,
-                if home { &context.state.home_client } else { &context.state.client },
+                home.as_ref()
+                    .map_or(&context.state.client, |(page, is_from_host)| {
+                        page.client(*is_from_host, &context.state.tls_config)
+                    }),
                 &url,
                 body,
                 Some(&request_id),

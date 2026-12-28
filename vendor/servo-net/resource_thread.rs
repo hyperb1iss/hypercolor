@@ -223,8 +223,8 @@ fn create_http_states(
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Public),
-        client: create_http_client(tls_config.clone(), false),
-        home_client: create_http_client(tls_config, true),
+        client: create_http_client(tls_config.clone(), None),
+        tls_config,
         override_manager,
         embedder_proxy: embedder_proxy.clone(),
     };
@@ -242,8 +242,8 @@ fn create_http_states(
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Private),
-        client: create_http_client(tls_config.clone(), false),
-        home_client: create_http_client(tls_config, true),
+        client: create_http_client(tls_config.clone(), None),
+        tls_config,
         override_manager,
         embedder_proxy,
     };

@@ -1760,10 +1760,11 @@ This needs protected control, the same authority as screen capture. See
 ```
 
 The `address` is a host and a port, with no scheme or path. It covers viewports
-whose own URL names that host, for as long as the page stays there. Effects and
-pages on other sites stay out. The answer takes effect at once: allowing loads
-the page, and stopping closes it along with every connection it had open.
-Clients hear of it through `effect_registry_updated`.
+whose own URL names that host, for as long as the page stays there and the host
+leads home. Effects and pages on other sites stay out, also in a frame of the
+allowed page. The answer takes effect at once: allowing loads the page, and
+stopping closes it along with every connection it had open. Clients hear of it
+through `effect_registry_updated`.
 
 Port 9420 is always refused, and so is the port this installation listens on at
 any of its own addresses.

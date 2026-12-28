@@ -7,12 +7,13 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use hypercolor_types::home_address::HomeAddress;
-use net::guarded_connect::{Access, ConnectionPolicy, Destination};
+use net::guarded_connect::{Access, ConnectionPolicy, Destination, HomePage};
 use servo::WebViewId;
+use tokio::sync::watch;
 use url::Url;
 
 use crate::effect::home_access::{self, Answers, HomeRefusal};
@@ -21,7 +22,8 @@ use crate::internet_address::is_outside_home;
 /// What Servo asks before it opens a connection for any page.
 pub const CONNECTION_POLICY: ConnectionPolicy = ConnectionPolicy {
     allows,
-    may_reach_home,
+    connected,
+    home_page,
     document_failed,
 };
 
@@ -34,6 +36,12 @@ pub(super) struct ChosenPage {
     host: Option<String>,
     /// The owner's answers for this host when the load started.
     answers: Answers,
+    /// What connections to this host are known by, and kept in.
+    connections: Arc<HomePage>,
+    /// Set once this host led to the internet. Whoever answers there wrote
+    /// what runs on the page now, and could point the name at anything at
+    /// home next.
+    led_outside: watch::Sender<bool>,
     /// Set once the main frame has gone to another host. The page there was
     /// not the owner's choice, and neither is one it leads back to.
     left: AtomicBool,
@@ -45,9 +53,13 @@ pub(super) struct ChosenPage {
 
 impl ChosenPage {
     fn new(url: &Url, answers: Answers) -> Self {
+        static LAST_PAGE: AtomicU64 = AtomicU64::new(0);
+        let number = LAST_PAGE.fetch_add(1, Ordering::Relaxed);
         Self {
             host: host_of(url),
             answers,
+            connections: Arc::new(HomePage::new(number)),
+            led_outside: watch::Sender::new(false),
             left: AtomicBool::new(false),
             refused: Mutex::new(Vec::new()),
             failed_document: Mutex::new(None),
@@ -62,6 +74,17 @@ impl ChosenPage {
         pages.retain(|_, page| page.strong_count() > 0);
         pages.insert(webview, Arc::downgrade(&page));
         page
+    }
+
+    /// The page with this number, unless it is gone.
+    fn numbered(number: u64) -> Option<Arc<Self>> {
+        PAGES
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()?
+            .values()
+            .filter_map(Weak::upgrade)
+            .find(|page| page.connections.number() == number)
     }
 
     fn of(webview: WebViewId) -> Option<Arc<Self>> {
@@ -84,11 +107,23 @@ impl ChosenPage {
         home_access::any_withdrawn(&self.answers)
     }
 
-    /// Whether this page may show `address`, which is at home.
+    /// Whether this page may ask for `address`, which is at home as far as the
+    /// owner's answer goes. Where it leads is known once it connects.
     pub(super) fn may_show(&self, address: &HomeAddress) -> bool {
-        self.answers.contains_key(address)
-            && !self.left.load(Ordering::Acquire)
-            && !self.lost_an_answer()
+        self.answers.contains_key(address) && self.is_the_owners_choice()
+    }
+
+    fn is_the_owners_choice(&self) -> bool {
+        !self.left.load(Ordering::Acquire) && !self.lost_an_answer()
+    }
+
+    /// The number of the answer that lets this page connect to `address` at
+    /// home, if it may.
+    fn answer_for(&self, address: &HomeAddress) -> Option<u64> {
+        self.answers
+            .get(address)
+            .copied()
+            .filter(|_| self.is_the_owners_choice() && !*self.led_outside.borrow())
     }
 
     /// The main frame is about to load `url`.
@@ -134,8 +169,9 @@ fn host_of(url: &Url) -> Option<String> {
     home_access::address_of(url).map(|address| address.host().to_owned())
 }
 
-/// Whether a page may open this connection. One into the home network lasts
-/// as long as the answer that lets it through.
+/// Whether a page may open this connection. One into the home network ends
+/// with the answer that lets it through, with the page, and once the page's
+/// host leads outside.
 fn allows(destination: Destination<'_>, ip: IpAddr) -> Access {
     if is_outside_home(ip) {
         return Access::Allowed;
@@ -144,11 +180,18 @@ fn allows(destination: Destination<'_>, ip: IpAddr) -> Access {
         return Access::Refused;
     };
     let own_api = home_access::is_own_api(ip, destination.port);
-    if destination.home
-        && !own_api
-        && let Some(answer) = home_access::answer_about(&address)
+    if !own_api
+        && let Some(asker) = destination.asker.filter(|asker| asker.is_from_host)
+        && let Some(page) = ChosenPage::numbered(asker.page)
+        && let Some(answer) = page.answer_for(&address)
     {
-        return Access::AllowedUntil(Box::pin(home_access::until_withdrawn(address, answer)));
+        let led_outside = page.led_outside.subscribe();
+        return Access::AllowedUntil(Box::pin(async move {
+            tokio::select! {
+                () = home_access::until_withdrawn(address, answer) => {}
+                () = until_outside_or_gone(led_outside) => {}
+            }
+        }));
     }
     note_refusal(&HomeRefusal { address, own_api });
     Access::Refused
@@ -168,11 +211,31 @@ fn note_refusal(refusal: &HomeRefusal) {
     }
 }
 
-/// Whether the page in `webview` was opened with the owner's answer for this
-/// address, if there is one.
-fn may_reach_home(webview: WebViewId, host: &str, port: u16) -> bool {
-    HomeAddress::new(host, port)
-        .is_ok_and(|address| ChosenPage::of(webview).is_some_and(|page| page.may_show(&address)))
+/// Done once the page's host has led outside, or the page is gone.
+async fn until_outside_or_gone(mut led_outside: watch::Receiver<bool>) {
+    let _ = led_outside.wait_for(|outside| *outside).await;
+}
+
+/// A page keeps its way home only while its own host never led out of it.
+///
+/// This counts for every port, and for what the page embeds from elsewhere: a
+/// frame can hold a page from the host too, which is then as good as this one.
+fn connected(destination: Destination<'_>, ip: IpAddr) {
+    if is_outside_home(ip)
+        && let Some(asker) = destination.asker
+        && let Some(page) = ChosenPage::numbered(asker.page)
+    {
+        page.led_outside.send_replace(true);
+    }
+}
+
+/// The page in `webview`, if `host` is its own and the owner's answers let it
+/// reach anything there.
+fn home_page(webview: WebViewId, host: &str, port: u16) -> Option<Arc<HomePage>> {
+    let address = HomeAddress::new(host, port).ok()?;
+    let page = ChosenPage::of(webview)?;
+    (page.host() == Some(address.host()) && !page.answers.is_empty() && page.is_the_owners_choice())
+        .then(|| Arc::clone(&page.connections))
 }
 
 fn document_failed(webview: WebViewId, host: &str, port: u16) {
@@ -197,8 +260,10 @@ impl ChosenPage {
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
+    use std::pin::Pin;
     use std::task::{Context, Waker};
 
+    use net::guarded_connect::Asker;
     use serde_json::json;
 
     use super::*;
@@ -218,10 +283,33 @@ mod tests {
         ChosenPage::open(webview, &url, answers)
     }
 
+    const OUTSIDE: IpAddr = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+
+    /// What Servo asks before it looks up where `host` leads.
+    fn destination(webview: WebViewId, host: &str, port: u16) -> Destination<'_> {
+        let asker = (CONNECTION_POLICY.home_page)(webview, host, port).map(|page| Asker {
+            page: page.number(),
+            is_from_host: true,
+        });
+        Destination { host, port, asker }
+    }
+
+    /// The same for a frame from another site in the page.
+    fn from_a_frame(mut destination: Destination<'_>) -> Destination<'_> {
+        if let Some(asker) = &mut destination.asker {
+            asker.is_from_host = false;
+        }
+        destination
+    }
+
     /// Servo's two questions about one connection, in its order.
     fn access(webview: WebViewId, host: &str, port: u16, ip: IpAddr) -> Access {
-        let home = (CONNECTION_POLICY.may_reach_home)(webview, host, port);
-        (CONNECTION_POLICY.allows)(Destination { host, port, home }, ip)
+        (CONNECTION_POLICY.allows)(destination(webview, host, port), ip)
+    }
+
+    fn is_over(end: &mut Pin<Box<dyn Future<Output = ()> + Send>>) -> bool {
+        let mut context = Context::from_waker(Waker::noop());
+        end.as_mut().poll(&mut context).is_ready()
     }
 
     fn connects(webview: WebViewId, host: &str, port: u16, ip: IpAddr) -> bool {
@@ -278,32 +366,105 @@ mod tests {
         let Access::AllowedUntil(mut end) = access(webview(8), "nas.lan", 5000, AT_HOME) else {
             panic!("a connection home should not be allowed for good");
         };
-        let mut over = || {
-            let mut context = Context::from_waker(Waker::noop());
-            end.as_mut().poll(&mut context).is_ready()
-        };
-        assert!(!over());
+        assert!(!is_over(&mut end));
         let printer = "printer.lan:80".parse().expect("address");
         home_access::set_allowed([nas.clone(), printer].into());
-        assert!(!over(), "another answer changes nothing here");
+        assert!(!is_over(&mut end), "another answer changes nothing here");
 
         home_access::set_allowed([].into());
         home_access::set_allowed([nas].into());
-        assert!(over(), "the new answer is not the one it was opened with");
+        assert!(
+            is_over(&mut end),
+            "the new answer is not the one it was opened with"
+        );
+    }
+
+    /// Looking a name up takes a while, and the owner can choose Stop and Allow
+    /// in that time.
+    #[test]
+    fn a_connection_on_its_way_gets_no_newer_answer() {
+        let _answers = TestAnswers::allow(&["nas.lan:5000"]);
+        let nas: HomeAddress = "nas.lan:5000".parse().expect("address");
+        let _page = open(webview(10), "http://nas.lan:5000/");
+        let on_its_way = destination(webview(10), "nas.lan", 5000);
+        home_access::set_allowed([].into());
+        home_access::set_allowed([nas].into());
+        assert!(matches!(
+            (CONNECTION_POLICY.allows)(on_its_way, AT_HOME),
+            Access::Refused
+        ));
+    }
+
+    #[test]
+    fn a_frame_from_another_site_has_no_way_home() {
+        let _answers = TestAnswers::allow(&["moves.example:80"]);
+        let framed = webview(13);
+        let _page = open(framed, "http://moves.example/");
+        let destination = destination(framed, "moves.example", 80);
+        let frame = from_a_frame(destination);
+        assert!(matches!(
+            (CONNECTION_POLICY.allows)(frame, AT_HOME),
+            Access::Refused
+        ));
+        assert!(connects(framed, "moves.example", 80, AT_HOME));
+
+        // It can load a page from the host that is not from home, though.
+        (CONNECTION_POLICY.connected)(frame, OUTSIDE);
+        assert!(!connects(framed, "moves.example", 80, AT_HOME));
+    }
+
+    #[test]
+    fn a_page_has_no_way_home_once_its_host_leads_outside() {
+        let _answers = TestAnswers::allow(&["moves.example:80", "nas.lan:80"]);
+        let url = "http://moves.example/";
+        let (moved, other) = (webview(11), webview(12));
+        let page = open(moved, url);
+        let _other = open(other, "http://nas.lan/");
+        let Access::AllowedUntil(mut end) = access(moved, "moves.example", 80, AT_HOME) else {
+            panic!("the owner allowed this address");
+        };
+
+        // Another site that the page uses says nothing about its own host.
+        (CONNECTION_POLICY.connected)(destination(moved, "example.com", 443), OUTSIDE);
+        assert!(connects(moved, "moves.example", 80, AT_HOME));
+        assert!(!is_over(&mut end));
+
+        // A port nobody was asked about counts all the same.
+        assert!(connects(moved, "moves.example", 8080, OUTSIDE));
+        (CONNECTION_POLICY.connected)(destination(moved, "moves.example", 8080), OUTSIDE);
+        assert!(!connects(moved, "moves.example", 80, AT_HOME));
+        assert!(is_over(&mut end), "what it had open ends");
+        assert!(connects(moved, "moves.example", 80, OUTSIDE));
+        let address = "moves.example:80".parse().expect("address");
+        assert!(page.may_show(&address), "its URL is not refused for that");
+
+        assert!(connects(other, "nas.lan", 80, AT_HOME));
+        drop(page);
+        let _next = open(moved, url);
+        assert!(connects(moved, "moves.example", 80, AT_HOME));
     }
 
     #[test]
     fn a_page_that_is_gone_leaves_nothing_behind() {
         let _answers = TestAnswers::allow(&["nas.lan:5000"]);
         let gone = webview(4);
-        drop(open(gone, "http://nas.lan:5000/"));
+        let page = open(gone, "http://nas.lan:5000/");
+        let on_its_way = destination(gone, "nas.lan", 5000);
+        let Access::AllowedUntil(mut end) = access(gone, "nas.lan", 5000, AT_HOME) else {
+            panic!("the owner allowed this address");
+        };
+        drop(page);
+        assert!(is_over(&mut end));
         assert!(!connects(gone, "nas.lan", 5000, AT_HOME));
+        assert!(matches!(
+            (CONNECTION_POLICY.allows)(on_its_way, AT_HOME),
+            Access::Refused
+        ));
     }
 
     #[test]
     fn an_address_outside_the_home_needs_no_answer() {
-        let outside = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
-        assert!(connects(webview(5), "example.com", 443, outside));
+        assert!(connects(webview(5), "example.com", 443, OUTSIDE));
         assert!(!connects(webview(5), "example.com", 443, AT_HOME));
     }
 }

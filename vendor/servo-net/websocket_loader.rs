@@ -338,10 +338,14 @@ pub(crate) async fn start_websocket(
     // Race the entire connection attempt (including DNS, TCP and TLS) against
     // cancellation, so a stalled handshake cannot retain the DOM callback.
     let connection = async {
+        let home = crate::guarded_connect::home_page(client, &url);
         let destination = crate::guarded_connect::Destination {
             host: url.host_str().expect("URL has no host"),
             port,
-            home: crate::guarded_connect::may_reach_home(client, &url),
+            asker: home.map(|(page, is_from_host)| crate::guarded_connect::Asker {
+                page: page.number(),
+                is_from_host,
+            }),
         };
         let try_socket = crate::guarded_connect::connect(destination, &domain.to_string()).await;
         let socket = try_socket.map_err(Error::Io)?;

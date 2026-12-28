@@ -33,8 +33,9 @@ connection knows the address, and Servo gives embedders no say there.
 
 Files: `guarded_connect.rs` (new), `lib.rs`, `connector.rs`
 (`ServoHttpConnector` and `create_http_client`), `http_loader.rs`
-(`HttpState.home_client` and `http_network_fetch`), `resource_thread.rs`,
-`websocket_loader.rs`, and `tests/main.rs`.
+(`HttpState.tls_config` and `http_network_fetch`), `resource_thread.rs`,
+`websocket_loader.rs`, `tests/main.rs`, and `hosts.rs` (its table can be
+replaced from outside, for tests in which a name moves).
 
 `servo-net` opens TCP connections in two places, the HTTP connector and the
 WebSocket loader, and no other Servo 0.9.0 crate this build enables opens
@@ -44,16 +45,27 @@ the address it asked about. There is no second lookup to answer
 differently. Until a policy is set, every connection is refused.
 
 An owner may let one page reach one host and port at home. So the policy is
-told the host and port a connection is for, and whether the page that asked
-may use such an answer: `may_reach_home` is asked with the webview of the
-request, before the connection opens. The host and port alone would not do.
-A connection another page has on its way could arrive just after the owner
-answers.
+told the host and port a connection is for, and which page asked, by a number
+that is given only once. `home_page` is asked for that page with the webview of
+the request, before the name is looked up. The host and port alone would not
+do. A lookup takes time, and the connection of another page, or of the page
+before this one, could arrive just after the owner answers.
 
-Servo pools HTTP connections by host and port, whoever opened them. Pages
-that `may_reach_home` said yes to therefore get a client of their own, and
-no other page is ever handed a connection from its pool. That client is
-otherwise the same.
+A webview also runs what its page embeds. So the policy is told as well
+whether what asks is from the page's host, going by the origin of the
+request's client. Servo reports a worker as part of no frame, whichever frame
+started it, so the origin has to do without that. The embedder's own loads
+have an opaque origin, and so does a sandboxed frame. If a page lets such a
+frame navigate the top, that load counts as the embedder's.
+
+`connected` tells the policy where a connection leads once it is open. The
+embedder ends a page's way home once the page's host has led to the internet.
+
+Servo pools HTTP connections by host and port, whoever opened them, and one
+that is reused asks the policy nothing. Each such page therefore keeps the
+connections to its host in clients of its own, one for what is from that host
+and one for the rest. They are otherwise like the shared one. A page from the
+HTTP cache would ask nothing either, so Hypercolor turns that cache off.
 
 The policy can also allow a connection only until something happens, and the
 `GuardedStream` around it then fails every read and write, which closes it.

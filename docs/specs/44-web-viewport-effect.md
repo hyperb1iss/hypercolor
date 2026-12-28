@@ -664,9 +664,20 @@ page again, and one the owner takes back closes every page that was opened
 with it, also one still loading and one kept open after it failed to load.
 Hypercolor's own API cannot be allowed.
 
+A page may use the exception only for what is from its own host. A frame from
+another site in it, and any worker that frame starts, has no way home.
+
+An answer covers a name wherever it leads at home, because addresses at home
+change. Whoever controls the name could abuse that: point it home for the
+owner's question, serve a page of their own from the internet, and point the
+name home again. So the exception also ends, with every connection that uses
+it, once the page has connected to its own host on the internet, until the
+viewport loads again. The page itself stays, since a name may well lead
+elsewhere on another network.
+
 Servo cannot stop a running script, so a closed page can still use what it
 has open. Every connection to an allowed address therefore ends by itself
-as soon as the owner takes the answer back.
+as soon as the owner takes the answer back or the page is gone.
 
 The effect description states this plainly:
 
@@ -677,8 +688,9 @@ The effect description states this plainly:
 Servo's existing preference set at
 `hypercolor-core/src/effect/servo/worker.rs:504-544` already disables
 ServiceWorkers, WebRTC, WebXR, GamePad, and IndexedDB. JIT is
-disabled. Network HTTP cache is disabled. These defaults stay in
-place. The web viewport effect does not relax them.
+disabled. Network HTTP cache is disabled, which the rule about names above
+depends on. These defaults stay in place. The web viewport effect does not
+relax them.
 
 Future work can layer policy on top: an allowlist in daemon config, a
 per-profile trust tier, a "render-only no-JS" mode. None are in scope

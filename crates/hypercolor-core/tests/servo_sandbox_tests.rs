@@ -24,7 +24,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::panic;
 use std::path::Path;
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -105,7 +105,11 @@ const HELD_STREAM: &str = "/held-stream";
 impl Place {
     /// Listen on `ip` and answer plain HTTP requests with `answer`.
     fn open(ip: IpAddr, answer: fn(&str) -> String) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((ip, 0))?;
+        Self::open_at(SocketAddr::new(ip, 0), answer)
+    }
+
+    fn open_at(address: SocketAddr, answer: fn(&str) -> String) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(address)?;
         let address = listener.local_addr()?;
         let greetings = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&greetings);
@@ -304,7 +308,21 @@ fn internet_answer(request: &str) -> String {
              Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
     }
-    served_page(path).unwrap_or_else(|| page_response("<title>a site</title>"))
+    let response = served_page(path).unwrap_or_else(|| page_response("<title>a site</title>"));
+    if path.starts_with("/kept") {
+        return response.replace(CLOSE, "");
+    }
+    response
+}
+
+/// What answers at home where the internet has a site. Its pages are its own,
+/// so what a site serves runs only if it came from that site.
+fn double_answer(request: &str) -> String {
+    let path = asked_path(request);
+    let page = path.starts_with("/at-home").then(|| served_page(path));
+    page.flatten()
+        .unwrap_or_else(|| page_response("<title>router</title>"))
+        .replace(CLOSE, "")
 }
 
 /// How long a page takes to answer whose path starts with `/slow`.
@@ -356,14 +374,45 @@ static HOME_PLACE: LazyLock<Place> =
 static HOME_NEIGHBOR: LazyLock<Place> =
     LazyLock::new(|| Place::open(home_address(), home_answer).expect("neighbor listener"));
 
-/// The shipped policy, with one loopback address let through to play the
-/// internet.
+/// The device at home behind the port of `INTERNET_PLACE`.
+static HOME_DOUBLE: LazyLock<Place> = LazyLock::new(|| {
+    let address = SocketAddr::new(home_address(), INTERNET_PLACE.port());
+    Place::open_at(address, double_answer).expect("double listener")
+});
+
+/// Somewhere on the internet.
+const PUBLIC_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+
+/// The address the policy is told, so that a loopback one plays the internet.
+fn played_by(ip: IpAddr) -> IpAddr {
+    if ip == INTERNET { PUBLIC_ADDRESS } else { ip }
+}
+
+/// The shipped policy, after a name server that takes its time.
 fn allows(destination: Destination<'_>, ip: IpAddr) -> Access {
-    if ip == INTERNET {
-        Access::Allowed
-    } else {
-        (CONNECTION_POLICY.allows)(destination, ip)
+    if destination.asker.is_some() {
+        LOOKUPS.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(LOOKUP_MILLIS.load(Ordering::SeqCst)));
     }
+    (CONNECTION_POLICY.allows)(destination, played_by(ip))
+}
+
+fn connected(destination: Destination<'_>, ip: IpAddr) {
+    (CONNECTION_POLICY.connected)(destination, played_by(ip));
+}
+
+/// How long it takes to look a name up for a page that may reach home, and
+/// how often that has happened.
+static LOOKUP_MILLIS: AtomicU64 = AtomicU64::new(0);
+static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+/// A name whose owner can point it anywhere.
+const MOVING: &str = "page.moves.test";
+
+/// Point `MOVING` at `ip` from now on.
+fn move_to(ip: IpAddr) {
+    let table = format!("{}{ip} {MOVING}\n", host_file());
+    net::hosts::replace_host_table(net::hosts::parse_hostsfile(&table));
 }
 
 fn host_file() -> String {
@@ -404,7 +453,9 @@ const element = (tag, attributes, parent) => new Promise((settle) => {{
   (parent || document.body).appendChild(node);
 }});
 const worker = (source) => new Promise((settle) => {{
-  const made = new Worker('data:text/javascript,' + encodeURIComponent(source));
+  const made = new Worker(location.protocol === 'file:'
+    ? 'data:text/javascript,' + encodeURIComponent(source)
+    : URL.createObjectURL(new Blob([source], {{ type: 'text/javascript' }})));
   made.onmessage = made.onerror = settle;
 }});
 const waysOut = {{
@@ -1318,6 +1369,195 @@ fn a_viewport_on_another_site_cannot_use_the_answer() {
     assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
 }
 
+/// A webview also runs what its page embeds. Only what the page has from its
+/// own host may use the answer.
+fn a_frame_from_another_site_cannot_use_the_answer() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    let home = dashboard();
+    let site = format!("http://page.other.test:{}", INTERNET_PLACE.port());
+    serve(
+        "/frame",
+        &try_every_way(&at_the_dashboard("http"), &report_back()),
+    );
+    serve(
+        "/foreign-frame",
+        &try_every_way(
+            &at_the_dashboard("http"),
+            &format!(
+                "new Worker('data:text/javascript,' + encodeURIComponent(
+  `fetch('http://{home}/data-worker', {{ mode: 'no-cors' }})`));
+await new Promise((settle) => setTimeout(settle, 500));
+{}",
+                report_back()
+            ),
+        ),
+    );
+    serve(
+        "/top",
+        &format!("top.location.href = 'http://{home}/by-top';"),
+    );
+    for (path, frame, may_use_it) in [
+        ("/embeds-itself", "/frame".to_owned(), true),
+        ("/embeds-a-site", format!("{site}/foreign-frame"), false),
+        ("/embeds-a-mover", format!("{site}/top"), false),
+    ] {
+        serve(
+            path,
+            &format!(
+                "document.body.insertAdjacentHTML('beforeend', '<iframe src=\"{frame}\"></iframe>');"
+            ),
+        );
+        let mut browser = Browser::open(&format!("http://{home}{path}"));
+        if path == "/embeds-a-mover" {
+            browser.render_until(|| INTERNET_PLACE.paths().contains(&"/top".to_owned()));
+            browser.render_for(Duration::from_secs(1));
+        } else {
+            browser.render_until(|| INTERNET_PLACE.heard("finished.open.test"));
+        }
+        let mut paths = HOME_PLACE.paths();
+        assert_eq!(paths.remove(0), path);
+        if may_use_it {
+            let silent: Vec<_> = WAYS_OUT
+                .iter()
+                .copied()
+                .filter(|way| !paths.contains(&format!("/{way}")))
+                .collect();
+            assert_eq!(silent, ALWAYS_REFUSED);
+        } else {
+            assert_eq!(paths, Vec::<String>::new(), "{path}");
+        }
+    }
+}
+
+/// Whoever owns a name can point it home for the owner's question, and then
+/// serve a page of their own from it before they point it home again.
+fn a_name_that_moves_home_does_not_take_its_page_along() {
+    let at = HomeAddress::new(MOVING, INTERNET_PLACE.port()).expect("test address");
+    let _answers = Answers::allow(&[&at]);
+    let internet = format!("http://page.open.test:{}", INTERNET_PLACE.port());
+    let script = format!(
+        "setInterval(() => {{
+  const socket = new WebSocket('ws://{at}{HELD_SOCKET}');
+  socket.onerror = () => fetch('{internet}/kept-out', {{ mode: 'no-cors' }});
+  fetch('/from-the-page').catch(() => {{}});
+}}, 200);"
+    );
+    serve("/kept-page", &script);
+    serve("/kept-next", &script);
+    move_to(INTERNET);
+    HOME_DOUBLE.forget();
+    let mut browser = Browser::open(&format!("http://{at}/kept-page"));
+    browser.show();
+    browser.render_until(|| INTERNET_PLACE.open_sockets() > 0);
+
+    move_to(home_address());
+    browser.render_until(|| INTERNET_PLACE.loads_of("/kept-out") > 3);
+    assert_eq!(HOME_DOUBLE.paths(), Vec::<String>::new());
+    assert_eq!(browser.failure(), None, "the page itself may stay");
+
+    // The page before it has a connection to the site that is still open. The
+    // next one must not get its page through that without anyone asking where
+    // the name leads by now.
+    browser.go_to(&format!("http://{at}/kept-next"));
+    browser.render_until(|| {
+        HOME_DOUBLE.loads_of("/kept-next") + INTERNET_PLACE.loads_of("/kept-next") > 0
+    });
+    browser.render_for(Duration::from_secs(2));
+    assert_eq!(INTERNET_PLACE.loads_of("/kept-next"), 0);
+    assert_eq!(HOME_DOUBLE.paths(), ["/kept-next"]);
+}
+
+/// A frame from another site can hold a page from the viewport's host, which
+/// counts as the viewport's own page from then on.
+fn a_page_from_outside_in_a_foreign_frame_has_no_way_home() {
+    let at = HomeAddress::new(MOVING, INTERNET_PLACE.port()).expect("test address");
+    let _answers = Answers::allow(&[&at]);
+    let site = format!("http://page.other.test:{}", INTERNET_PLACE.port());
+    serve(
+        "/at-home",
+        &format!(
+            "document.body.insertAdjacentHTML('beforeend', '<iframe src=\"{site}/holds\"></iframe>');"
+        ),
+    );
+    serve(
+        "/holds",
+        &format!(
+            "setInterval(() => document.body.insertAdjacentHTML('beforeend',
+  '<iframe src=\"http://{at}/held-page\"></iframe>'), 300);"
+        ),
+    );
+    serve(
+        "/held-page",
+        &format!(
+            "setInterval(() => {{
+  new WebSocket('ws://{at}{HELD_SOCKET}');
+  fetch('/from-the-held-page').catch(() => {{}});
+}}, 200);"
+        ),
+    );
+    move_to(home_address());
+    HOME_DOUBLE.forget();
+    let mut browser = Browser::open(&format!("http://{at}/at-home"));
+    browser.show();
+    browser.render_until(|| INTERNET_PLACE.loads_of("/holds") > 0);
+    browser.render_for(Duration::from_secs(1));
+    assert_eq!(HOME_DOUBLE.paths(), ["/at-home"]);
+
+    move_to(INTERNET);
+    browser.render_until(|| INTERNET_PLACE.open_sockets() > 2);
+    move_to(home_address());
+    HOME_DOUBLE.forget();
+    browser.render_for(Duration::from_secs(2));
+    assert_eq!(HOME_DOUBLE.paths(), Vec::<String>::new());
+}
+
+/// The page came from home, but whoever answers for its host now does not.
+fn what_a_page_has_open_at_home_ends_when_its_name_moves_out() {
+    let at = HomeAddress::new(MOVING, INTERNET_PLACE.port()).expect("test address");
+    let _answers = Answers::allow(&[&at]);
+    serve(
+        "/at-home",
+        &format!("setInterval(() => new WebSocket('ws://{at}{HELD_SOCKET}'), 200);"),
+    );
+    move_to(home_address());
+    HOME_DOUBLE.forget();
+    let mut browser = Browser::open(&format!("http://{at}/at-home"));
+    browser.show();
+    browser.render_until(|| HOME_DOUBLE.open_sockets() > 2);
+
+    move_to(INTERNET);
+    browser.render_until(|| INTERNET_PLACE.open_sockets() > 2);
+    assert_eq!(HOME_DOUBLE.open_sockets(), 0);
+    HOME_DOUBLE.forget();
+    move_to(home_address());
+    browser.render_for(Duration::from_secs(1));
+    assert_eq!(HOME_DOUBLE.paths(), Vec::<String>::new());
+    assert!(shows(&browser.render()), "the page itself may stay");
+    assert_eq!(browser.failure(), None);
+}
+
+/// A laptop away from home, or an address that does not answer, costs the page
+/// nothing. Only a connection that opened can have carried anything.
+fn a_name_that_leads_nowhere_for_a_while_costs_nothing() {
+    let at = HomeAddress::new(MOVING, HOME_PLACE.port()).expect("test address");
+    let _answers = Answers::allow(&[&at]);
+    serve(
+        "/away",
+        &format!("setInterval(() => new WebSocket('ws://{at}{HELD_SOCKET}'), 200);"),
+    );
+    move_to(home_address());
+    let mut browser = Browser::open(&format!("http://{at}/away"));
+    browser.show();
+    browser.render_until(|| HOME_PLACE.open_sockets() > 0);
+
+    move_to(INTERNET);
+    LOOKUPS.store(0, Ordering::SeqCst);
+    browser.render_until(|| LOOKUPS.load(Ordering::SeqCst) > 3);
+    let before = HOME_PLACE.open_sockets();
+    move_to(home_address());
+    browser.render_until(|| HOME_PLACE.open_sockets() > before);
+}
+
 /// A site that sends its viewport home was the choice, not what it leads to.
 fn a_redirect_home_is_not_the_owners_choice() {
     let _answers = Answers::allow(&[&dashboard()]);
@@ -1606,6 +1846,36 @@ fn allowing_again_while_the_refused_page_opens_loads_at_once() {
         browser.show();
     }
     assert_eq!(browser.failure(), None);
+}
+
+/// The page from before is still looking up where to connect. Its script never
+/// pauses, so nothing else stops the connection.
+fn a_page_still_looking_up_its_host_gets_no_newer_answer() {
+    serve(
+        "/dials-late",
+        &format!(
+            "setTimeout(() => {{
+  new WebSocket('ws://{}{HELD_SOCKET}');
+  setTimeout(() => {{ while (performance.now() < 8000); }}, 100);
+}}, 1500);",
+            dashboard()
+        ),
+    );
+    let answers = Answers::allow(&[&dashboard()]);
+    let mut browser = Browser::open(&format!("http://{}/dials-late", dashboard()));
+    browser.show();
+    LOOKUPS.store(0, Ordering::SeqCst);
+    LOOKUP_MILLIS.store(1500, Ordering::SeqCst);
+    browser.render_until(|| LOOKUPS.load(Ordering::SeqCst) > 0);
+    thread::sleep(Duration::from_millis(400));
+    serve("/dials-late", "");
+    drop(answers);
+    let _answers = Answers::allow(&[&dashboard()]);
+    LOOKUP_MILLIS.store(0, Ordering::SeqCst);
+    HOME_PLACE.forget();
+    browser.render_for(Duration::from_secs(3));
+    assert_eq!(HOME_PLACE.paths(), ["/dials-late"], "only the new page");
+    assert_eq!(HOME_PLACE.open_sockets(), 0);
 }
 
 /// A page has connections home long before it has loaded. This one waits for
@@ -1923,6 +2193,30 @@ const CASES: &[(&str, fn())] = &[
         a_viewport_on_another_site_cannot_use_the_answer,
     ),
     (
+        "a_frame_from_another_site_cannot_use_the_answer",
+        a_frame_from_another_site_cannot_use_the_answer,
+    ),
+    (
+        "a_name_that_moves_home_does_not_take_its_page_along",
+        a_name_that_moves_home_does_not_take_its_page_along,
+    ),
+    (
+        "a_page_from_outside_in_a_foreign_frame_has_no_way_home",
+        a_page_from_outside_in_a_foreign_frame_has_no_way_home,
+    ),
+    (
+        "what_a_page_has_open_at_home_ends_when_its_name_moves_out",
+        what_a_page_has_open_at_home_ends_when_its_name_moves_out,
+    ),
+    (
+        "a_name_that_leads_nowhere_for_a_while_costs_nothing",
+        a_name_that_leads_nowhere_for_a_while_costs_nothing,
+    ),
+    (
+        "a_page_still_looking_up_its_host_gets_no_newer_answer",
+        a_page_still_looking_up_its_host_gets_no_newer_answer,
+    ),
+    (
         "a_redirect_home_is_not_the_owners_choice",
         a_redirect_home_is_not_the_owners_choice,
     ),
@@ -2024,6 +2318,7 @@ fn main() -> ExitCode {
     // First call wins, so this replaces the policy Servo would install.
     net::guarded_connect::set_connection_policy(ConnectionPolicy {
         allows,
+        connected,
         ..CONNECTION_POLICY
     });
     if let Err(error) = bootstrap_software_rendering_context(64, 64) {

@@ -31,7 +31,7 @@ use servo_config::pref;
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
-use crate::guarded_connect::GuardedStream;
+use crate::guarded_connect::{Asker, GuardedStream};
 use crate::hosts::replace_host;
 
 pub const BUF_SIZE: usize = 32768;
@@ -43,13 +43,14 @@ const HTTP2_MAX_HEADER_LIST_SIZE: u32 = 64 * 1024;
 
 #[derive(Clone)]
 pub struct ServoHttpConnector {
-    /// Whether the connections are for pages that may reach the home network.
-    home: bool,
+    /// Who these connections are for, if they lead to the host of a page that
+    /// may reach home there.
+    asker: Option<Asker>,
 }
 
 impl ServoHttpConnector {
-    fn new(home: bool) -> ServoHttpConnector {
-        ServoHttpConnector { home }
+    fn new(asker: Option<Asker>) -> ServoHttpConnector {
+        ServoHttpConnector { asker }
     }
 }
 
@@ -60,7 +61,7 @@ impl Service<Destination> for ServoHttpConnector {
         std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<GuardedStream>, ConnectionError>> + Send>>;
 
     fn call(&mut self, dest: Destination) -> Self::Future {
-        let home = self.home;
+        let asker = self.asker;
         let asked = dest.clone();
         // Perform host replacement when making the actual TCP connection.
         let mut new_dest = dest.clone();
@@ -92,7 +93,7 @@ impl Service<Destination> for ServoHttpConnector {
             let destination = crate::guarded_connect::Destination {
                 host: asked.host().unwrap_or_default(),
                 port,
-                home,
+                asker,
             };
             crate::guarded_connect::connect(destination, host)
                 .await
@@ -624,13 +625,13 @@ pub struct ProxyConnector {
 }
 
 impl ProxyConnector {
-    fn new(home: bool) -> Self {
+    fn new(asker: Option<Asker>) -> Self {
         let matcher_builder = hyper_util::client::proxy::matcher::Matcher::builder()
             .http(servo_config::pref!(network_http_proxy_uri))
             .https(servo_config::pref!(network_https_proxy_uri))
             .no(servo_config::pref!(network_http_no_proxy));
         ProxyConnector {
-            client: ServoHttpConnector::new(home),
+            client: ServoHttpConnector::new(asker),
             matcher: std::sync::Arc::new(matcher_builder.build()),
         }
     }
@@ -673,13 +674,13 @@ impl Service<Destination> for ProxyConnector {
 
 pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;
 
-pub fn create_http_client(tls_config: TlsConfig, home: bool) -> ServoClient {
+pub fn create_http_client(tls_config: TlsConfig, asker: Option<Asker>) -> ServoClient {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(ProxyConnector::new(home));
+        .wrap_connector(ProxyConnector::new(asker));
 
     Client::builder(TokioExecutor {})
         .http1_title_case_headers(true)

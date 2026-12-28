@@ -182,6 +182,8 @@ fn trimmed_servo_preferences() -> Preferences {
         js_mem_gc_high_frequency_high_limit_mb: 128,
         js_mem_gc_high_frequency_low_limit_mb: 64,
         js_mem_gc_low_frequency_heap_growth: 120,
+        // A page that comes from the cache opens no connection, and the
+        // connection policy could not tell where its host leads.
         network_http_cache_disabled: true,
         // Servo takes these from the environment by default. Through a proxy
         // the only address left to check is the proxy's, so pages connect

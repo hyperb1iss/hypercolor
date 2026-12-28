@@ -13,18 +13,19 @@ use std::future::Future;
 use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use hyper_util::client::legacy::connect::{Connected, Connection};
-use net_traits::request::Request;
+use net_traits::request::{Origin, Request};
 use servo_base::id::WebViewId;
 use servo_config::pref;
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
+use crate::connector::{ServoClient, TlsConfig, create_http_client};
 use crate::request_interceptor::is_for_main_frame;
 
 /// Where a page asks to connect to.
@@ -33,9 +34,56 @@ pub struct Destination<'a> {
     /// The host as the page's URL names it.
     pub host: &'a str,
     pub port: u16,
-    /// Whether [`ConnectionPolicy::may_reach_home`] said yes to the page that
-    /// asks.
-    pub home: bool,
+    /// Set when this is the host of a page that may reach home there.
+    pub asker: Option<Asker>,
+}
+
+/// Who asks for the host of a [`HomePage`].
+#[derive(Clone, Copy, Debug)]
+pub struct Asker {
+    /// The number of the page.
+    pub page: u64,
+    /// Whether it is something from that host. A webview also runs what its
+    /// page embeds from other sites.
+    pub is_from_host: bool,
+}
+
+/// A page that may reach the home network at its own host.
+///
+/// The embedder makes one for each such page and drops it with the page.
+#[derive(Debug)]
+pub struct HomePage {
+    number: u64,
+    /// HTTP connections to the page's host. No other page is handed one, and
+    /// this page gets none that another one opened, so the policy hears where
+    /// the host leads for every page anew.
+    client: OnceLock<ServoClient>,
+    /// The same for what the page embeds from other sites. The policy does not
+    /// treat both alike, so neither may use a connection of the other.
+    client_of_others: OnceLock<ServoClient>,
+}
+
+impl HomePage {
+    /// `number` tells the policy which page asks. It must be new each time.
+    pub fn new(number: u64) -> Self {
+        Self {
+            number,
+            client: OnceLock::new(),
+            client_of_others: OnceLock::new(),
+        }
+    }
+
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    pub(crate) fn client(&self, is_from_host: bool, tls_config: &TlsConfig) -> &ServoClient {
+        let client = if is_from_host { &self.client } else { &self.client_of_others };
+        client.get_or_init(|| {
+            let page = self.number;
+            create_http_client(tls_config.clone(), Some(Asker { page, is_from_host }))
+        })
+    }
 }
 
 /// The embedder's answer about one connection.
@@ -51,9 +99,11 @@ pub enum Access {
 pub struct ConnectionPolicy {
     /// Whether a page may connect to an address its destination resolved to.
     pub allows: fn(Destination<'_>, IpAddr) -> Access,
-    /// Whether the page in a webview may reach this host and port on the home
-    /// network.
-    pub may_reach_home: fn(WebViewId, &str, u16) -> bool,
+    /// Told where a connection leads once it is open, before it is used.
+    pub connected: fn(Destination<'_>, IpAddr),
+    /// The page in a webview, if this host and port are its own and it may
+    /// reach the home network there.
+    pub home_page: fn(WebViewId, &str, u16) -> Option<Arc<HomePage>>,
     /// Told when the document of a webview's main frame could not be fetched
     /// from a host and port.
     pub document_failed: fn(WebViewId, &str, u16),
@@ -67,18 +117,25 @@ pub fn set_connection_policy(policy: ConnectionPolicy) {
     let _ = CONNECTION_POLICY.set(policy);
 }
 
-/// Whether the page behind `request` may reach `url` on the home network.
-pub(crate) fn may_reach_home(request: &Request, url: &ServoUrl) -> bool {
-    match (
-        CONNECTION_POLICY.get(),
-        request.target_webview_id,
-        url.host_str(),
-        url.port_or_known_default(),
-    ) {
-        (Some(policy), Some(webview), Some(host), Some(port)) => {
-            (policy.may_reach_home)(webview, host, port)
-        },
-        _ => false,
+/// The page in the webview of `request`, if `url` is at its host and it may
+/// reach home there, and whether what asks is from that host.
+pub(crate) fn home_page(request: &Request, url: &ServoUrl) -> Option<(Arc<HomePage>, bool)> {
+    let policy = CONNECTION_POLICY.get()?;
+    let host = url.host_str()?;
+    let port = url.port_or_known_default()?;
+    let page = (policy.home_page)(request.target_webview_id?, host, port)?;
+    Some((page, is_from_host(request, host)))
+}
+
+/// Whether what asks comes from `host`.
+///
+/// A frame from another site has that site's origin, and so has a worker it
+/// starts, which Servo does not report as part of a frame.
+fn is_from_host(request: &Request, host: &str) -> bool {
+    match request.client.as_ref().map(|client| &client.origin) {
+        Some(Origin::Origin(ImmutableOrigin::Tuple(_, asking, _))) => asking.to_string() == host,
+        // The embedder loads a page without naming an origin.
+        _ => is_for_main_frame(request),
     }
 }
 
@@ -202,7 +259,12 @@ pub(crate) async fn connect(
             continue;
         }
         match tokio::time::timeout(timeout, TcpStream::connect(address)).await {
-            Ok(Ok(stream)) => return Ok(GuardedStream { stream, access }),
+            Ok(Ok(stream)) => {
+                if let Some(policy) = CONNECTION_POLICY.get() {
+                    (policy.connected)(destination, address.ip());
+                }
+                return Ok(GuardedStream { stream, access });
+            },
             Ok(Err(error)) => last_error = Some(error),
             Err(_) => last_error = Some(io::ErrorKind::TimedOut.into()),
         }
