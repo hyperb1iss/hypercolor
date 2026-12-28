@@ -22,7 +22,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::panic;
 use std::path::Path;
 use std::process::{Command, ExitCode};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -108,6 +108,17 @@ impl Place {
 
     fn connections(&self) -> usize {
         self.greetings.lock().expect("greetings").len()
+    }
+
+    /// How often the page at `path` was asked for over plain HTTP.
+    fn loads_of(&self, path: &str) -> usize {
+        let request = format!("GET {path} ");
+        self.greetings
+            .lock()
+            .expect("greetings")
+            .iter()
+            .filter(|greeting| greeting.starts_with(request.as_bytes()))
+            .count()
     }
 
     /// Whether any connection greeted this place as `host`.
@@ -407,6 +418,84 @@ fn run_effect(effect: &EffectMetadata, last_line: &str) -> Printed {
     printed()
 }
 
+fn start_effect(effect: &EffectMetadata) -> (ServoRenderer, TestFrameState) {
+    let mut renderer = ServoRenderer::new();
+    let frames = TestFrameState::new(64, 64);
+    frames
+        .initialize(&mut renderer, effect)
+        .expect("effect should queue its load");
+    (renderer, frames)
+}
+
+/// Render until `count` frames show the effect of [`write_effect`] in another
+/// shade than the frame before.
+fn draw_frames(name: &str, renderer: &mut ServoRenderer, frames: &mut TestFrameState, count: u32) {
+    let deadline = Instant::now() + PAGE_DEADLINE;
+    let mut drawn = 0;
+    let mut last_shade = None;
+    while drawn < count {
+        if let Ok(canvas) = frames.render(renderer, 1.0 / 60.0, &AudioData::silence()) {
+            let pixel = canvas.get_pixel(32, 32);
+            if (pixel.g, pixel.b) == (120, 200) && last_shade != Some(pixel.r) {
+                last_shade = Some(pixel.r);
+                drawn += 1;
+            }
+        }
+        assert!(Instant::now() < deadline, "{name}: no more frames");
+        thread::sleep(Duration::from_millis(16));
+    }
+}
+
+fn assert_draws(effect: &EffectMetadata) {
+    let (mut renderer, mut frames) = start_effect(effect);
+    draw_frames(&effect.name, &mut renderer, &mut frames, 1);
+    renderer.destroy();
+}
+
+/// Put a page on the internet and return its URL.
+fn serve_page(path: &str, html: String) -> String {
+    WEB_PAGES
+        .lock()
+        .expect("web pages")
+        .push((path.to_owned(), html));
+    format!("http://page.open.test:{}{path}", INTERNET_PLACE.port())
+}
+
+fn open_viewport(
+    folder: &Path,
+    url: String,
+    refresh: f64,
+) -> (WebViewportRenderer, TestFrameState) {
+    let browser = write_effect(folder, "browser", EffectNetwork::default(), "");
+    let mut viewport = WebViewportRenderer::new();
+    let frames = TestFrameState::new(64, 64);
+    frames
+        .initialize(&mut viewport, &browser)
+        .expect("the browser effect should start");
+    let changes = [
+        (ControlId::from("url"), ControlValue::Text(url)),
+        (
+            ControlId::from("refresh_interval"),
+            ControlValue::Float(refresh),
+        ),
+    ];
+    viewport
+        .apply_controls(&ControlDeltaBatch::new(SetRevision::default(), 0, &changes))
+        .expect("the browser effect should take a URL");
+    (viewport, frames)
+}
+
+/// Remove a viewport while its page waits behind another one.
+fn open_and_remove_viewport(folder: &Path, url: String) {
+    let (mut viewport, mut frames) = open_viewport(folder, url, 0.0);
+    let opened = Instant::now();
+    while opened.elapsed() < Duration::from_millis(500) {
+        let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+        thread::sleep(Duration::from_millis(16));
+    }
+    viewport.destroy();
+}
+
 fn render_until(
     renderer: &mut dyn EffectRenderer,
     frames: &mut TestFrameState,
@@ -687,6 +776,209 @@ const frame = (src) => {{
     assert_eq!(HOME_PLACE.connections(), 0, "a page reached home");
 }
 
+/// A refused frame is over, so the page around it must not wait for it.
+fn a_page_finishes_loading_around_frames_it_may_not_load() {
+    let script = format!(
+        r#"document.body.insertAdjacentHTML('beforeend', `
+  <iframe src="myapp://open"></iframe>
+  <iframe src="mailto:someone@open.test"></iframe>
+  <iframe src="file:///etc/hostname"></iframe>`);
+addEventListener('load', () => fetch('http://finished.open.test:{port}/', {{ mode: 'no-cors' }}));"#,
+        port = INTERNET_PLACE.port()
+    );
+    browse("/frames", &script);
+}
+
+fn an_effect_draws_around_a_frame_it_may_not_load() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let effect = write_effect(
+        dir.path(),
+        "embedding",
+        EffectNetwork::default(),
+        "document.body.insertAdjacentHTML('beforeend', \
+         `<iframe src=\"https://frame.open.test/\"></iframe>`);
+addEventListener('load', () => console.log('loaded'));",
+    );
+    let printed = run_effect(&effect, "loaded");
+    assert_draws(&effect);
+    assert!(
+        printed.says("Blocked a connection to frame.open.test"),
+        "{:#?}",
+        printed.0
+    );
+}
+
+/// One worker serves every page and one thread drives every light. A page that
+/// takes too long fails alone: an effect that waited behind it runs, and no
+/// frame waits for it.
+fn a_site_that_never_answers_stops_no_effect() {
+    let silent = TcpListener::bind((INTERNET, 0)).expect("silent listener");
+    silent.set_nonblocking(true).expect("polled listener");
+    let port = silent.local_addr().expect("address").port();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bystander = write_effect(dir.path(), "bystander", EffectNetwork::default(), "");
+
+    let url = format!("http://page.open.test:{port}/");
+    let (mut viewport, mut frames) = open_viewport(dir.path(), url.clone(), 0.0);
+    let started = Instant::now();
+    let mut held_open = None;
+    let mut longest_frame = Duration::ZERO;
+    while !viewport.has_failed() {
+        assert!(started.elapsed() < PAGE_DEADLINE, "the page never gave up");
+        let frame = Instant::now();
+        let canvas = frames
+            .render(&mut viewport, 1.0 / 60.0, &AudioData::silence())
+            .expect("a loading page is not a render error");
+        assert!(
+            canvas.pixels().all(|[.., alpha]| alpha == 0),
+            "a page that shows nothing yet should not cover the layers below"
+        );
+        longest_frame = longest_frame.max(frame.elapsed());
+        if held_open.is_none()
+            && let Ok((connection, _)) = silent.accept()
+        {
+            held_open = Some(connection);
+            open_and_remove_viewport(dir.path(), url.clone());
+            assert_draws(&bystander);
+        }
+        thread::sleep(Duration::from_millis(16));
+    }
+    viewport.destroy();
+    assert!(held_open.is_some(), "the page should be asked for");
+    assert!(
+        silent.accept().is_err(),
+        "a viewport that was removed should not have its page loaded"
+    );
+    assert!(
+        longest_frame < Duration::from_secs(1),
+        "a frame waited {longest_frame:?} for the page"
+    );
+}
+
+/// A camera's picture never ends, so a page that shows one never finishes
+/// loading. Its download must not outlive it.
+fn a_page_that_failed_to_load_stops_downloading() {
+    let camera = TcpListener::bind((INTERNET, 0)).expect("camera");
+    let port = camera.local_addr().expect("address").port();
+    let (stopped_tx, stopped) = mpsc::channel();
+    thread::spawn(move || {
+        for mut stream in camera.incoming().flatten() {
+            let stopped_tx = stopped_tx.clone();
+            thread::spawn(move || {
+                let mut request = [0; 1024];
+                let length = stream.read(&mut request).unwrap_or(0);
+                if request[..length].starts_with(b"GET /page ") {
+                    let page = page_response("<title>camera</title><img src='/picture'>");
+                    let _ = stream.write_all(page.as_bytes());
+                } else if request[..length].starts_with(b"GET /picture ") {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8");
+                    while stream.write_all(&[0; 1024]).is_ok() {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    let _ = stopped_tx.send(());
+                }
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let url = format!("http://page.open.test:{port}/page");
+    let (mut viewport, mut frames) = open_viewport(dir.path(), url, 300.0);
+    let started = Instant::now();
+    while !viewport.has_failed() {
+        assert!(started.elapsed() < PAGE_DEADLINE, "the page never gave up");
+        let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+        thread::sleep(Duration::from_millis(16));
+    }
+    stopped
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the picture should stop with the page");
+    viewport.destroy();
+}
+
+/// A computer that is still starting can keep a page busy for longer than it
+/// gets to load.
+fn a_busy_page_is_refreshed_once_it_pauses() {
+    const BUSY: Duration = Duration::from_secs(12);
+    let url = serve_page(
+        "/busy",
+        format!(
+            "<title>busy</title><body style='background:#f80'><script>
+            if (!document.cookie.includes('been=here')) {{
+                document.cookie = 'been=here';
+                for (const start = Date.now(); Date.now() - start < {}; ) {{}}
+            }}
+            </script>",
+            BUSY.as_millis()
+        ),
+    );
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut viewport, mut frames) = open_viewport(dir.path(), url, 0.1);
+    let started = Instant::now();
+    let mut failed = false;
+    while !failed || viewport.has_failed() {
+        assert!(
+            started.elapsed() < PAGE_DEADLINE,
+            "the page never came back"
+        );
+        let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+        failed |= viewport.has_failed();
+        assert!(
+            started.elapsed() > BUSY || INTERNET_PLACE.loads_of("/busy") <= 1,
+            "the page was loaded again while its script ran"
+        );
+        thread::sleep(Duration::from_millis(16));
+    }
+    viewport.destroy();
+}
+
+/// Servo cannot stop a script, so every load of such a page keeps one more
+/// processor core busy until the daemon exits.
+fn a_page_whose_script_never_pauses_is_not_refreshed() {
+    let url = serve_page(
+        "/endless",
+        "<title>endless</title>
+        <script>
+        let frames = 3;
+        const draw = () => {
+            if (frames-- > 0) requestAnimationFrame(draw);
+            else for (;;) {}
+        };
+        addEventListener('load', draw);
+        </script>"
+            .to_owned(),
+    );
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut viewport, mut frames) = open_viewport(dir.path(), url, 2.0);
+    let started = Instant::now();
+    let mut shown_at = None;
+    while shown_at.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(5)) {
+        assert!(started.elapsed() < PAGE_DEADLINE, "the page never loaded");
+        let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+        if shown_at.is_none() && viewport.preview_canvas().is_some() {
+            shown_at = Some(Instant::now());
+        }
+        thread::sleep(Duration::from_millis(16));
+    }
+    assert_eq!(INTERNET_PLACE.loads_of("/endless"), 1, "loads of the page");
+    assert!(!viewport.has_failed(), "the page loaded once");
+    viewport.destroy();
+}
+
+fn closing_a_page_leaves_the_others_drawing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let staying = write_effect(dir.path(), "staying", EffectNetwork::default(), "");
+    let leaving = write_effect(dir.path(), "leaving", EffectNetwork::default(), "");
+    let (mut leaver, mut leaver_frames) = start_effect(&leaving);
+    draw_frames("leaving", &mut leaver, &mut leaver_frames, 1);
+    let (mut stayer, mut stayer_frames) = start_effect(&staying);
+    draw_frames("staying", &mut stayer, &mut stayer_frames, 1);
+    leaver.destroy();
+    draw_frames("staying", &mut stayer, &mut stayer_frames, 10);
+    stayer.destroy();
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "an_allowed_effect_reaches_the_site_it_named",
@@ -727,6 +1019,34 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_page_in_the_browser_effect_cannot_reach_home_by_address_or_redirect",
         a_page_in_the_browser_effect_cannot_reach_home_by_address_or_redirect,
+    ),
+    (
+        "a_page_finishes_loading_around_frames_it_may_not_load",
+        a_page_finishes_loading_around_frames_it_may_not_load,
+    ),
+    (
+        "an_effect_draws_around_a_frame_it_may_not_load",
+        an_effect_draws_around_a_frame_it_may_not_load,
+    ),
+    (
+        "a_site_that_never_answers_stops_no_effect",
+        a_site_that_never_answers_stops_no_effect,
+    ),
+    (
+        "a_page_that_failed_to_load_stops_downloading",
+        a_page_that_failed_to_load_stops_downloading,
+    ),
+    (
+        "a_busy_page_is_refreshed_once_it_pauses",
+        a_busy_page_is_refreshed_once_it_pauses,
+    ),
+    (
+        "a_page_whose_script_never_pauses_is_not_refreshed",
+        a_page_whose_script_never_pauses_is_not_refreshed,
+    ),
+    (
+        "closing_a_page_leaves_the_others_drawing",
+        closing_a_page_leaves_the_others_drawing,
     ),
 ];
 

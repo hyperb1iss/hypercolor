@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Weak;
 use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use hypercolor_types::canvas::Canvas;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::display::DisplayDescriptor;
@@ -20,6 +21,7 @@ use super::worker::{
 use super::worker_client::{
     PendingServoFrame, ServoFramePayload, ServoPendingRenderTiming, ServoProducerRole,
     ServoRenderEnqueue, ServoRenderMode, ServoRenderReservation, ServoWorkerClient,
+    ServoWorkerLost,
 };
 
 pub(crate) enum ServoRenderStatus {
@@ -48,8 +50,22 @@ pub struct ServoSessionHandle {
     render_width: u32,
     render_height: u32,
     pending_render: Option<PendingServoFrame>,
-    last_canvas: Option<Canvas>,
     inject_engine_globals: bool,
+}
+
+pub(crate) struct PageBusyCheck {
+    worker: ServoWorkerClient,
+    session_id: super::worker_client::ServoSessionId,
+}
+
+impl PageBusyCheck {
+    /// # Errors
+    ///
+    /// Returns [`PageBusy`](super::PageBusy) while a script on the page does
+    /// not pause.
+    pub(crate) fn run(&self) -> Result<()> {
+        self.worker.check_page_busy(self.session_id)
+    }
 }
 
 impl ServoSessionHandle {
@@ -72,14 +88,27 @@ impl ServoSessionHandle {
             render_width,
             render_height,
             pending_render: None,
-            last_canvas: None,
             inject_engine_globals: config.inject_engine_globals,
         })
     }
 
-    pub fn load_url(&mut self, url: &str) -> Result<()> {
-        self.worker
-            .load_url(self.session_id, url, self.render_width, self.render_height)
+    /// Load a web page, unless `wanted` is gone by the time its turn comes.
+    pub fn load_url(&mut self, url: &str, wanted: Weak<()>) -> Result<()> {
+        self.worker.load_url(
+            self.session_id,
+            url,
+            wanted,
+            self.render_width,
+            self.render_height,
+        )
+    }
+
+    /// A way to ask this page from another thread whether it is busy.
+    pub(crate) fn busy_check(&self) -> PageBusyCheck {
+        PageBusyCheck {
+            worker: self.worker.clone(),
+            session_id: self.session_id,
+        }
     }
 
     /// Load an HTML file, journaling its console output under `console`.
@@ -180,7 +209,9 @@ impl ServoSessionHandle {
             .map(|_| {
                 self.worker
                     .try_reserve_render(self.session_id)?
-                    .ok_or_else(|| anyhow!("Servo render capacity exhausted before test setup"))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Servo render capacity exhausted before test setup")
+                    })
             })
             .collect()
     }
@@ -247,7 +278,7 @@ impl ServoSessionHandle {
         match output {
             EffectRenderOutput::Cpu(canvas) => Ok(Some(canvas)),
             #[cfg(feature = "servo-gpu-import")]
-            EffectRenderOutput::Gpu(_) => Err(anyhow!(
+            EffectRenderOutput::Gpu(_) => Err(anyhow::anyhow!(
                 "Servo worker returned a GPU frame to a CPU-only poller"
             )),
             EffectRenderOutput::Pending => Ok(None),
@@ -262,18 +293,15 @@ impl ServoSessionHandle {
         match render.response_rx.try_recv() {
             Ok(result) => {
                 self.pending_render = None;
-                let output = result?;
-                if let Some(canvas) = output.as_cpu_canvas() {
-                    self.last_canvas = Some(canvas.clone());
-                }
-                Ok(Some(output))
+                result.map(Some)
             }
             Err(TryRecvError::Empty) => Ok(None),
             Err(TryRecvError::Disconnected) => {
                 self.pending_render = None;
-                Err(anyhow!(
-                    "Servo worker disconnected before returning a frame"
-                ))
+                Err(
+                    ServoWorkerLost::new("Servo worker disconnected before returning a frame")
+                        .into(),
+                )
             }
         }
     }
@@ -308,16 +336,6 @@ impl ServoSessionHandle {
         self.pending_render
             .as_ref()
             .map(|render| render.timing(now))
-    }
-
-    #[must_use]
-    pub fn last_canvas(&self) -> Option<&Canvas> {
-        self.last_canvas.as_ref()
-    }
-
-    pub fn close(mut self) -> Result<()> {
-        self.pending_render = None;
-        self.worker.destroy_session(self.session_id)
     }
 
     pub fn close_detached(mut self) -> Result<()> {

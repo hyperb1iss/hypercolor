@@ -1,5 +1,5 @@
 use super::super::telemetry::servo_telemetry_snapshot;
-use super::super::worker_client::ServoRenderStart;
+use super::super::worker_client::{ServoRenderStart, ServoWorkerLost};
 use super::*;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::TryRecvError;
@@ -356,29 +356,25 @@ fn scheduler_treats_lifecycle_commands_as_render_barriers() {
 }
 
 #[test]
-fn fatal_classifier_keeps_session_local_page_failures_local() {
-    let page_timeout = anyhow!(
-        "timed out waiting for Servo page load completion (expected_url=Some(\"file:///bad.html\"), current_url=about:blank)"
-    );
-    let javascript_timeout = anyhow!("timed out waiting for JavaScript callback");
-    let javascript_error = anyhow!("javascript evaluation failed: TypeError: boom");
+fn only_a_lost_worker_is_fatal_whatever_an_error_says() {
+    let lost = || anyhow::Error::from(ServoWorkerLost::new("the worker thread exited"));
+    assert!(servo_worker_is_fatal_error(&lost()));
+    assert!(servo_worker_is_fatal_error(
+        &lost().context("failed to load the page")
+    ));
 
-    assert!(!servo_worker_is_fatal_error(&page_timeout));
-    assert!(!servo_worker_is_fatal_error(&javascript_timeout));
-    assert!(!servo_worker_is_fatal_error(&javascript_error));
-}
-
-#[test]
-fn fatal_classifier_keeps_transport_failures_global() {
-    let worker_timeout = anyhow!("timed out waiting for Servo worker readiness after 10000ms");
-    let client_page_timeout = anyhow!("timed out waiting for Servo page load after 10000ms");
-    let disconnected = anyhow!("Servo worker disconnected before returning a frame");
-    let send_failure = anyhow!("failed to send render command to Servo worker");
-
-    assert!(servo_worker_is_fatal_error(&worker_timeout));
-    assert!(servo_worker_is_fatal_error(&client_page_timeout));
-    assert!(servo_worker_is_fatal_error(&disconnected));
-    assert!(servo_worker_is_fatal_error(&send_failure));
+    // Addresses and console output reach these messages from the page.
+    for about_one_page in [
+        "http://disconnected.local/ is at home",
+        "timed out waiting for Servo page load after 10000ms",
+        "timed out waiting for Servo page load completion; recent console: disconnected",
+        "javascript evaluation failed: TypeError: boom",
+    ] {
+        assert!(
+            !servo_worker_is_fatal_error(&anyhow!(about_one_page)),
+            "{about_one_page}"
+        );
+    }
 }
 
 #[test]

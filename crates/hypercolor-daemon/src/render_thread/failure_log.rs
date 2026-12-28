@@ -56,6 +56,13 @@ pub(crate) struct CapturedLogs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 impl CapturedLogs {
     /// A subscriber that writes formatted `INFO` and higher events here.
     pub(crate) fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
+        // While only one dispatcher exists, tracing asks the thread that first
+        // reaches a log line whether anyone wants it. That can be another test,
+        // whose answer would silence the line here.
+        static ANOTHER: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+        });
+        std::sync::LazyLock::force(&ANOTHER);
         let sink = self.clone();
         tracing_subscriber::fmt()
             .with_ansi(false)

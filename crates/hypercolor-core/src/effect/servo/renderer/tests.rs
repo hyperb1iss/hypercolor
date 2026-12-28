@@ -11,7 +11,7 @@ use crate::effect::servo::worker::{
         spawn_test_worker, worker_client_from,
     },
 };
-use crate::effect::servo::worker_client::ServoPendingRenderTiming;
+use crate::effect::servo::worker_client::{ServoPendingRenderTiming, ServoWorkerLost};
 use hypercolor_types::audio::AudioData;
 #[cfg(feature = "servo-gpu-import")]
 use hypercolor_types::config::ServoGpuImportMode;
@@ -824,7 +824,7 @@ fn a_session_lost_before_its_first_frame_presents_nothing() {
     release_page_load(&mut renderer, &release_tx, &load_rx);
     assert!(renderer.is_warming());
 
-    renderer.handle_poll_error(anyhow::anyhow!("Servo worker disconnected mid-render"));
+    renderer.handle_poll_error(ServoWorkerLost::new("the worker exited mid-render").into());
 
     assert!(
         renderer.session.is_none(),
@@ -1347,8 +1347,9 @@ fn render_queued_behind_a_slow_command_is_not_stalled_until_it_starts() {
             },
         )
         .expect("neighbor session should initialize");
+        let wanted = Arc::new(());
         session
-            .load_url("about:blank")
+            .load_url("about:blank", Arc::downgrade(&wanted))
             .expect("neighbor page should load once released");
         session
     });
@@ -1425,7 +1426,9 @@ fn render_queued_behind_a_slow_command_is_not_stalled_until_it_starts() {
         .fail_if_render_degraded()
         .expect("a completed frame clears the stall");
 
-    neighbor.close().expect("neighbor session should close");
+    neighbor
+        .close_detached()
+        .expect("neighbor session should close");
     renderer.destroy();
     let stopped = Arc::clone(&contended.stopped);
     drop(contended);

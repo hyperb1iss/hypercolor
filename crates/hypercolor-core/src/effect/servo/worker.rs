@@ -51,7 +51,7 @@ use super::telemetry::{
     record_servo_render_queue_wait,
 };
 use super::worker_client::{
-    ServoFramePayload, ServoProducerRole, ServoRenderMode, ServoSessionId,
+    PageBusy, ServoFramePayload, ServoProducerRole, ServoRenderMode, ServoSessionId,
     ServoWorkerClientSharedState, WORKER_READY_TIMEOUT, WorkerCommand,
 };
 use crate::effect::console::EffectConsoleSource;
@@ -95,8 +95,11 @@ pub use shared::{
 };
 use wake::{ServoEventLoopWaker, ServoWakeSignal, WakingSender};
 
-pub(super) const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
-const URL_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
+const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
+/// A web page's share of the one worker. Every other page waits meanwhile.
+const URL_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// Every other page waits meanwhile, so a page that is busy for longer has to
+/// be asked again later.
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(250);
 /// Longest a tick waits for an animating page to publish its pending frame.
 /// The cap bounds the cost of a tick where the page draws nothing.
@@ -470,6 +473,7 @@ impl ServoWorkerRuntime {
             let Some(work) = scheduler.next() else {
                 continue;
             };
+            client_state.note_command_started();
 
             match work {
                 ScheduledServoWork::Command(WorkerCommand::CreateSession {
@@ -498,12 +502,23 @@ impl ServoWorkerRuntime {
                 ScheduledServoWork::Command(WorkerCommand::LoadUrl {
                     session_id,
                     url,
+                    wanted,
                     width,
                     height,
                     response_tx,
                 }) => {
-                    let result = self.load_url(session_id, &url, width, height);
+                    let result = if wanted.strong_count() == 0 {
+                        Err(anyhow!("nobody waits for this page any more"))
+                    } else {
+                        self.load_url(session_id, &url, width, height)
+                    };
                     let _ = response_tx.send(result);
+                }
+                ScheduledServoWork::Command(WorkerCommand::CheckPageBusy {
+                    session_id,
+                    response_tx,
+                }) => {
+                    let _ = response_tx.send(self.check_page_busy(session_id));
                 }
                 ScheduledServoWork::Render(PendingRenderCommand {
                     session_id,
@@ -824,8 +839,14 @@ impl ServoWorkerRuntime {
         session.delegate.set_console_source(None);
         session.delegate.set_access(PageAccess::Web);
         debug!(url = %parsed_url, "Loading Servo URL");
-        self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT)
-            .context("failed to load Servo URL")?;
+        if let Err(error) = self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT)
+        {
+            let error = match self.check_page_busy(session_id) {
+                Err(busy) if busy.is::<PageBusy>() => error.context(PageBusy),
+                _ => error,
+            };
+            return Err(error.context("failed to load Servo URL"));
+        }
         let recent_console = summarize_console_messages(
             &self
                 .session(session_id)?
@@ -868,6 +889,15 @@ impl ServoWorkerRuntime {
             self.servo.spin_event_loop();
         }
 
+        // Closing the page can leave another session's context current, and its
+        // framebuffer would be deleted in place of this one's.
+        if let Err(error) = session.rendering_context.make_current() {
+            debug!(
+                ?session_id,
+                ?error,
+                "Closing a Servo session without its own context"
+            );
+        }
         drop(session);
         Ok(())
     }
@@ -1115,7 +1145,7 @@ impl ServoWorkerRuntime {
         };
         combined_script(&mut script_buffer, scripts, frame_payloads);
         let result = self
-            .evaluate_script(session_id, &script_buffer)
+            .evaluate_script(session_id, &script_buffer, SCRIPT_TIMEOUT)
             .with_context(|| {
                 format!(
                     "failed to evaluate render updates: {}",
@@ -1239,32 +1269,15 @@ impl ServoWorkerRuntime {
         Ok(())
     }
 
-    fn evaluate_script(&mut self, session_id: ServoSessionId, script: &str) -> Result<()> {
-        let result_slot: Rc<RefCell<Option<Result<JSValue, JavaScriptEvaluationError>>>> =
-            Rc::new(RefCell::new(None));
-        let callback_slot = Rc::clone(&result_slot);
-
-        self.active_webview(session_id)?
-            .evaluate_javascript(script, move |result| {
-                *callback_slot.borrow_mut() = Some(result);
-            });
-
-        let deadline = Instant::now() + SCRIPT_TIMEOUT;
-        loop {
-            self.servo.spin_event_loop();
-            if result_slot.borrow().is_some() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                bail!("timed out waiting for JavaScript callback");
-            }
-            self.wake_signal.wait_until(deadline);
-        }
-
-        let result = result_slot
-            .borrow_mut()
-            .take()
-            .ok_or_else(|| anyhow!("missing JavaScript callback result"))?;
+    fn evaluate_script(
+        &mut self,
+        session_id: ServoSessionId,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<()> {
+        let result = self
+            .run_script(session_id, script, timeout)?
+            .ok_or_else(|| anyhow!("timed out waiting for JavaScript callback"))?;
         result.map(|_| ()).map_err(|error| {
             let session = self.session(session_id).ok();
             let recent_console = session.map_or_else(Vec::new, |session| {
@@ -1281,6 +1294,41 @@ impl ServoWorkerRuntime {
             }
             anyhow!(message)
         })
+    }
+
+    /// A page answers between two scripts, even if the answer is an error.
+    fn check_page_busy(&mut self, session_id: ServoSessionId) -> Result<()> {
+        match self.run_script(session_id, "0", SCRIPT_TIMEOUT)? {
+            Some(_) => Ok(()),
+            None => Err(PageBusy.into()),
+        }
+    }
+
+    /// Run a script and wait for its result, or for `None` at the timeout.
+    fn run_script(
+        &mut self,
+        session_id: ServoSessionId,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<Option<Result<JSValue, JavaScriptEvaluationError>>> {
+        let result_slot: Rc<RefCell<Option<Result<JSValue, JavaScriptEvaluationError>>>> =
+            Rc::new(RefCell::new(None));
+        let callback_slot = Rc::clone(&result_slot);
+
+        self.active_webview(session_id)?
+            .evaluate_javascript(script, move |result| {
+                *callback_slot.borrow_mut() = Some(result);
+            });
+
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.servo.spin_event_loop();
+            let result = result_slot.borrow_mut().take();
+            if result.is_some() || Instant::now() >= deadline {
+                return Ok(result);
+            }
+            self.wake_signal.wait_until(deadline);
+        }
     }
 
     fn wait_for_load_completion(

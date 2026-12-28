@@ -923,6 +923,11 @@ jobs:
           cargo clippy --locked -p hypercolor-daemon --lib --bin hypercolor-daemon --tests
           -- -D warnings
 
+      - name: Run core Servo unit tests
+        run: >-
+          ./scripts/cargo-cache-build.sh
+          cargo test --locked -p hypercolor-core --features servo --lib effect::
+
       - name: Run core Servo tests
         if: needs.changes.outputs.full == 'true'
         run: |

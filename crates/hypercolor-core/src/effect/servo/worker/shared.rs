@@ -9,7 +9,7 @@ use tracing::warn;
 use super::super::circuit_breaker::ServoCircuitBreaker;
 use super::super::memory::ServoMemoryReportSnapshot;
 use super::super::worker_client::{
-    SERVO_COMMAND_QUEUE_CAPACITY, ServoWorkerClient, ServoWorkerClientSharedState,
+    SERVO_COMMAND_QUEUE_CAPACITY, ServoWorkerClient, ServoWorkerClientSharedState, ServoWorkerLost,
     WORKER_READY_TIMEOUT, WorkerCommand,
 };
 use super::ServoWorkerRuntime;
@@ -98,20 +98,7 @@ pub fn servo_memory_report_snapshot() -> Result<ServoMemoryReportSnapshot> {
 }
 
 pub(in crate::effect::servo) fn servo_worker_is_fatal_error(error: &anyhow::Error) -> bool {
-    let message = error.to_string().to_ascii_lowercase();
-    message.contains("disconnected")
-        || message.contains("timed out waiting for servo worker readiness")
-        || message.contains("timed out waiting for servo worker shutdown")
-        || message.contains("timed out waiting for servo page load after")
-        || message.contains("timed out waiting for servo session destroy after")
-        || message.contains("timed out waiting for servo frame response")
-        || message.contains("failed to send create-session command to servo worker")
-        || message.contains("failed to send load command to servo worker")
-        || message.contains("failed to send load-url command to servo worker")
-        || message.contains("failed to send render command to servo worker")
-        || message.contains("failed to send unload command to servo worker")
-        || message.contains("failed to send destroy-session command to servo worker")
-        || message.contains("failed to send detached destroy-session command to servo worker")
+    error.downcast_ref::<ServoWorkerLost>().is_some()
 }
 
 pub(in crate::effect::servo) fn poison_shared_servo_worker_if_fatal(
@@ -242,10 +229,11 @@ impl ServoWorker {
         let readiness = match ready_rx.recv_timeout(WORKER_READY_TIMEOUT) {
             Ok(readiness) => readiness,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                bail!(
+                return Err(ServoWorkerLost::new(format!(
                     "timed out waiting for Servo worker readiness after {}ms",
                     WORKER_READY_TIMEOUT.as_millis()
-                );
+                ))
+                .into());
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 bail!("Servo worker exited before reporting readiness");

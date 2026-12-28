@@ -56,6 +56,22 @@ request started with every time. The embedder now sees the URL about to be
 fetched, so an effect cannot use a site it may reach as a bridge to one it
 may not.
 
+### 3. Finish a page around a frame that may not load
+
+File: `request_interceptor.rs`.
+
+A frame whose load the embedder cancels got no document at all, and the page
+around it never finished loading. An effect that embeds a site nobody allowed
+never drew, and neither did a web page with a frame for `mailto:` or an app's
+own link. Such a frame now gets an error page, as it does when its host does
+not answer. Cancelling a main frame's load still leaves the current page in
+place.
+
+That needs to know which frame is which. Servo reported a load as the main
+frame's whenever its destination was `document`, and a frame inside a page has
+that destination too when it navigates by itself or a form targets it. The
+check now also asks whether the request's client is nested.
+
 ## Checking a new version
 
 After re-vendoring, look for new callers of `TcpStream::connect`,

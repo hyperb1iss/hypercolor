@@ -236,10 +236,13 @@ mod tests {
     }
 
     #[test]
-    fn user_effects_dir_ends_with_user() {
-        let dir = user_effects_dir();
-        assert_eq!(dir.file_name().and_then(|v| v.to_str()), Some("user"));
-        assert!(dir.to_string_lossy().contains("hypercolor"));
+    fn user_effects_dir_is_in_the_data_folder() {
+        let root = tempdir().expect("tempdir should create");
+        let dirs = crate::config::paths::IsolatedUserDirs::claim(root.path());
+        assert_eq!(
+            user_effects_dir(),
+            dirs.paths().data.join("effects").join("user")
+        );
     }
 
     #[test]

@@ -61,6 +61,7 @@ pub fn spawn_test_worker() -> (ServoWorker, Arc<AtomicBool>) {
                 WorkerCommand::CreateSession { response_tx, .. }
                 | WorkerCommand::Load { response_tx, .. }
                 | WorkerCommand::LoadUrl { response_tx, .. }
+                | WorkerCommand::CheckPageBusy { response_tx, .. }
                 | WorkerCommand::DestroySession { response_tx, .. } => {
                     let _ = response_tx.send(Ok(()));
                 }
@@ -168,7 +169,8 @@ pub fn spawn_render_test_worker() -> (
                 WorkerCommand::Load { response_tx, .. } => {
                     let _ = response_tx.send(Ok(()));
                 }
-                WorkerCommand::LoadUrl { response_tx, .. } => {
+                WorkerCommand::LoadUrl { response_tx, .. }
+                | WorkerCommand::CheckPageBusy { response_tx, .. } => {
                     let _ = response_tx.send(Ok(()));
                 }
                 WorkerCommand::SetThrottled { .. } => {}
@@ -227,6 +229,7 @@ pub fn spawn_contended_render_test_worker() -> ContendedRenderTestWorker {
             match command {
                 WorkerCommand::CreateSession { response_tx, .. }
                 | WorkerCommand::Load { response_tx, .. }
+                | WorkerCommand::CheckPageBusy { response_tx, .. }
                 | WorkerCommand::DestroySession { response_tx, .. } => {
                     let _ = response_tx.send(Ok(()));
                 }
@@ -305,7 +308,8 @@ pub fn spawn_load_test_worker() -> (
                 WorkerCommand::Load { response_tx, .. } => {
                     let _ = response_tx.send(Ok(()));
                 }
-                WorkerCommand::LoadUrl { response_tx, .. } => {
+                WorkerCommand::LoadUrl { response_tx, .. }
+                | WorkerCommand::CheckPageBusy { response_tx, .. } => {
                     let _ = response_tx.send(Ok(()));
                 }
                 WorkerCommand::DestroySession { response_tx, .. } => {
@@ -375,7 +379,8 @@ pub fn spawn_blocking_load_test_worker() -> (
                     let _ = response_tx.send(Ok(()));
                 }
                 WorkerCommand::Load { response_tx, .. }
-                | WorkerCommand::LoadUrl { response_tx, .. } => {
+                | WorkerCommand::LoadUrl { response_tx, .. }
+                | WorkerCommand::CheckPageBusy { response_tx, .. } => {
                     let _ = response_tx.send(Ok(()));
                 }
                 WorkerCommand::DestroySession { response_tx, .. } => {

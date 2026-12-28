@@ -430,16 +430,16 @@ session via the shared `ServoSessionHandle` primitive (see section 8),
 record the initial URL, and issue the first load.
 
 On `render_into()`: poll the session for the latest completed
-framebuffer. If absent, return the last good canvas or a black
-placeholder. If present, apply `sample_viewport()` with the current
+framebuffer. If absent, return the last good canvas, or a transparent
+one that leaves the layers below visible. If present, apply `sample_viewport()` with the current
 viewport rect and fit mode, apply brightness, and write the result
 into the target canvas.
 
 On `set_control()`:
 
-- `url`: if changed, debounce 250ms then issue a new load command to
-  the session. Pending renders drain into the previous page's
-  framebuffer.
+- `url`: if changed, debounce 250ms then open the page in a session of
+  its own, on a helper thread. The previous page keeps showing until the
+  new one is ready, and its session closes then.
 - `viewport`: update the stored rect, no session interaction needed.
 - `fit_mode`, `brightness`: store directly.
 - `refresh_interval`: update the timer driver.
@@ -451,9 +451,16 @@ release worker slot.
 
 ### 7.4 Refresh Timer
 
-A tokio interval runs at `refresh_interval` seconds (when non-zero) and
-issues a reload command. Useful for pages that don't auto-update (news
-sites, status dashboards). Zero disables the timer entirely.
+The page opens again `refresh_interval` seconds (when non-zero) after its
+last load ended, whether or not that load worked. Useful for pages that
+don't auto-update (news sites, status dashboards). Zero disables this.
+
+A page whose script does not pause is the exception. Servo cannot stop a
+script even after the page closes, so each refresh would keep one more
+processor core busy. Before a refresh the page gets 250 ms to run a script
+of ours, and every other page waits meanwhile. If it does not, it stays as it
+is and is asked again at the next refresh. A page that did not load closes at
+once unless its script keeps it busy; then it stays open for that question.
 
 ### 7.5 No Input Injection
 
@@ -735,10 +742,11 @@ leaves the tree green.
 
 ### 13.1 Servo Load Time Dominates Throughput
 
-A full page load takes hundreds of milliseconds for HTTPS sites. The
-effect freezes on the previous frame during load. For the refresh
-timer case, this is expected behavior. For URL-change debouncing,
-250ms keeps typing responsive without triggering loads per keystroke.
+A full page load takes hundreds of milliseconds for HTTPS sites, and a
+site that does not answer takes its whole ten second limit. The render
+thread never waits for it. The one Servo worker does, so every page holds
+its previous frame meanwhile. Debouncing URL changes by 250ms keeps typing
+responsive without triggering loads per keystroke.
 
 ### 13.2 Page-Paint Pacing Is Unpredictable
 
@@ -814,8 +822,8 @@ the interface already fits.
   map. Verify smooth interactive preview.
 - Load a local dev server (`http://localhost:3000`) with hot reload.
   Verify updates propagate.
-- Load an invalid URL. Verify the effect falls back to black and the
-  log records the failure.
+- Load an invalid URL. Verify the effect draws nothing, reports the
+  failure, and leaves the layers below visible.
 - Open the control panel in the UI. Drag the viewport rect. Verify
   the crop updates live on connected devices.
 - Migrate a saved scene that uses screencast. Verify it loads
