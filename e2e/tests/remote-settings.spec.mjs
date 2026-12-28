@@ -196,3 +196,30 @@ test("the same pages opened locally keep their controls", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Reset Network to defaults" })).toBeEnabled();
   await expect(page.getByText(/on the installation itself/)).toHaveCount(0);
 });
+
+test("a value being typed is dropped when its setting turns out to be locked", async ({ page }) => {
+  await playReactiveEffect(page, { audio: true });
+  const writes = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" && /\/api\/v1\/config\b/.test(request.url())) {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  let answer;
+  const answered = new Promise((resolve) => { answer = resolve; });
+  await page.route("**/api/v1/config/schema", async (route) => {
+    await answered;
+    await route.continue();
+  });
+  await page.goto(`${getStack().appOrigin}/effects`, { waitUntil: "domcontentloaded" });
+
+  const capture = page.getByRole("group", { name: "Screen capture" });
+  await capture.getByRole("button", { name: "Saturation: 1.35" }).click();
+  const entry = capture.getByRole("textbox", { name: "Saturation value" });
+  await entry.fill("0.5");
+  answer();
+  await expect(capture).toContainText("Locked in this browser.");
+  await expect(entry).toHaveCount(0);
+  await expect(capture.getByRole("button", { name: "Saturation: 1.35" })).toBeDisabled();
+  expect(writes).toEqual([]);
+});

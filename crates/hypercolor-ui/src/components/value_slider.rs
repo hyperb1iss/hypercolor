@@ -322,6 +322,13 @@ pub fn ValueSlider(
         }
     });
 
+    // A slider that locks lets go of an open entry without taking it.
+    Effect::new(move |_| {
+        if disabled.get() {
+            editing.set(false);
+        }
+    });
+
     // Stacked, the pieces sit on a grid rather than in a wrapper of their
     // own, so the label and its track stay siblings either way.
     // The thumb is taller than the track's row, so the rows stand apart; a
