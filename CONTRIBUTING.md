@@ -64,7 +64,7 @@ just sdk-dev         # Rebuild the SDK packages as you edit
 and runs the project's own checks. The `verify` line in the `justfile` lists them in order. The ones
 whose names do not explain themselves:
 
-- `oss-boundary-check-strict` keeps commercial-only markers out of the open-source tree.
+- `oss-boundary-check-strict` keeps private product, company, and account details out of this public repository.
 - `api-doc-route-check` fails when current documentation advertises a retired API route.
 - `macos-gpu-only-check` keeps macOS screen capture on the native GPU path.
 - `platform-cfg-budget-check` counts files in `core` and the daemon that branch on the operating

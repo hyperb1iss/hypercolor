@@ -412,6 +412,16 @@ without the runtime cliffs of unoptimized Servo.
 - **No inventory counts in docs.** Never write a tally of things that grow (effects, tools, drivers, vendors, devices, crates, routes, modules, recipes) in docs, skills, READMEs, or this file; it rots. Name the kinds and link to the list or give the command that prints it. Real specifications stay: canvas size, FPS tiers, buffer capacities, ports, limits, wire sizes. Generated blocks may keep their numbers
 - **Apache-2.0** license
 
+### This repository is public
+
+So are its commit messages, pull requests, and release notes. Keep private products, the
+company's registration and identity checks, account and vault names, subscription tiers, and
+what a service costs us out of all of them. Say which variables a job reads and how to check
+them; the owner's account setup is documented privately. Name an extension seam for what it
+does, never for the product that uses it. `just oss-boundary-check-strict` catches known
+markers, in `just verify` and on every pull request, and
+[the boundary doc](docs/design/69-oss-internal-boundary.md) has the full line.
+
 ### Emoji
 
 Expressive, not excessive. One per heading max. Never multiple in a row.

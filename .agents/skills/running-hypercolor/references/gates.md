@@ -10,7 +10,7 @@ to:
 
 | Recipe | Fails when |
 | --- | --- |
-| `oss-boundary-check-strict` | Commercial-only markers appear in the open-source tree |
+| `oss-boundary-check-strict` | Private product, company, or account details appear in this public repository |
 | `api-doc-route-check` | A current document advertises a removed API route |
 | `macos-gpu-only-check` | macOS screen capture gains a path that is not native |
 | `platform-cfg-budget-check` | More files in `core` or the daemon branch on the operating system. Move the code to a platform crate. Never raise the budget |

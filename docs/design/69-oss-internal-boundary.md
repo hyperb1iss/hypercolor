@@ -1,88 +1,53 @@
-# OSS/Internal Boundary
+# Public Repository Boundary
 
-**Status:** Extraction complete. Verified 2026-08-25 at `7620eae44`: all five
-steps in "Extraction Order" are done. No `cloud` or `official-cloud` feature
-flag remains in any OSS crate manifest, and strict enforcement is wired into
-`just verify` as the `oss-boundary-check-strict` recipe, which runs
-`scripts/check-oss-boundary.sh --strict`. The boundary policy below is the
-standing contract, not a migration plan.
+**Status:** Enforced. `scripts/check-oss-boundary.sh --strict` runs in
+`just verify` and on every pull request.
 
-Hypercolor ships as two layers:
+Everything here is public: the code, the docs, every commit message, every pull
+request, and the release notes. This page says what belongs in that record and
+what does not.
 
-- **OSS Hypercolor** is the public engine, driver ecosystem, local daemon,
-  local UI, SDK, effects runtime, hardware compatibility data, and extension
-  seams.
-- **hypercolor-internal** is the private commercial layer for official builds,
-  Hypercolor Cloud, entitlements, update channels, extended UI, private
-  packaging, and release composition.
+## What belongs here
 
-The dependency direction is one-way:
+- The local render pipeline, device lifecycle, scenes, profiles, local config,
+  SDK, effect authoring, the REST, WebSocket, and MCP APIs, and the drivers.
+- The seams other builds extend: extension traits, route mounting, CLI command
+  registration, and config migration hooks.
+- Vendor cloud integrations that public hardware support needs. Govee Cloud is
+  one.
+
+## Downstream builds
+
+A closed or custom build composes these crates through their seams. The
+dependency runs one way:
 
 ```text
-hypercolor-internal -> hypercolor OSS
+downstream build -> this repository
 ```
 
-OSS must never depend on the internal repo, private crates, commercial services,
-or private build tooling. Internal code may depend on OSS crates through an
-explicit `oss.lock` pin.
+Nothing here may depend on a downstream repository, a private crate, a
+commercial service, or private build tooling. When a feature belongs only to
+such a build, add the seam and leave the feature out. Name the seam for what it
+does, not for the product that uses it, and describe it so that anyone could
+build against it.
 
-## Versioned Bridge
+## What stays out
 
-The internal repo owns `oss.lock` with this version-1 schema:
+- **Private products:** their names, plans, prices, endpoints, crates, and
+  roadmaps.
+- **The company:** its legal entity, registration numbers, identity checks, and
+  contacts. The license, the package metadata, and the publisher name on a
+  signed build are public already and stay as they are.
+- **Accounts and money:** account and resource names, subscription tiers, what a
+  service costs us, and where credentials are kept.
 
-```toml
-version = 1
-oss_path = "../worktrees/hypercolor/nova/internal-split"
-oss_branch = "nova/internal-split"
-oss_commit = "<full git sha>"
-```
+A release document says which variables and secrets a job reads, what they mean,
+and how to check them. Setting up the accounts behind them is the owner's work
+and is documented privately. A maintainer of a fork has the vendor's own guide.
 
-Official builds update that pin deliberately. The pin is the cross-repo contract:
-internal builds prove which OSS commit they compose with, and OSS changes can be
-reviewed without private-code context.
+## The guard
 
-## Ownership
-
-OSS owns:
-
-- local render pipeline, device lifecycle, scenes, profiles, local config, SDK,
-  effect authoring, public REST/WebSocket/MCP APIs, and public drivers;
-- extension traits, route mounting seams, CLI command registration seams, and
-  config migration hooks needed by downstream build layers;
-- vendor cloud integrations that are required for public hardware support.
-
-Internal owns:
-
-- Hypercolor Cloud authentication, daemon-link tunneling, cloud sync, account
-  state, entitlements, private update channels, commercial packaging, and any
-  UI that requires those services;
-- official build composition that wires internal implementations into OSS seams;
-- read-side migration for legacy public configs that contained Hypercolor Cloud
-  keys.
-
-Govee Cloud is a public vendor integration and stays OSS. Boundary guards must
-look for Hypercolor Cloud markers, not generic `cloud` strings.
-
-## Extraction Order
-
-1. Keep current cloud feature checks green before moving code.
-2. Add OSS seams while the current cloud implementation still compiles.
-3. Move Hypercolor Cloud crates, daemon routes, CLI commands, tests, and UI into
-   `hypercolor-internal`.
-4. Remove OSS `cloud` and `official-cloud` feature flags.
-5. Enable the strict OSS boundary guard in normal verification.
-
-This order keeps each side buildable while the split happens and gives bisect a
-clean line between "seam added" and "implementation moved."
-
-## Guard Policy
-
-`scripts/check-oss-boundary.sh` has two modes:
-
-- baseline mode: checks the guard itself and documents that strict enforcement
-  is intentionally deferred during extraction;
-- strict mode: fails if Hypercolor Cloud markers remain in OSS, excluding public
-  Govee vendor cloud support and the boundary design doc.
-
-Strict mode is part of `just verify` after the extraction commit removes the
-current OSS cloud implementation.
+The guard knows a list of markers and fails when one appears in the tree. It
+looks for specific markers, never for generic words such as `cloud`, so it can't
+judge a new sentence. Whoever writes or reviews a change does that, and the
+commit message and the pull request are part of the change.

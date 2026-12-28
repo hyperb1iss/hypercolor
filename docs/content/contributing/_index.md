@@ -56,7 +56,7 @@ The daemon recipes use the `preview` build profile, which is close to release sp
 
 ## Which checks to run
 
-`just verify` is the check for Rust changes, and it has to pass before you commit. It runs formatting, Clippy, the tests, and several project rules: no commercial markers, no advertised API routes that were removed, no new platform code in shared crates, and no test that reaches the machine it runs on. The `verify` line in the `justfile` is the exact list.
+`just verify` is the check for Rust changes, and it has to pass before you commit. It runs formatting, Clippy, the tests, and several project rules: no private product or company details, no advertised API routes that were removed, no new platform code in shared crates, and no test that reaches the machine it runs on. The `verify` line in the `justfile` is the exact list.
 
 It does not cover everything. Run what matches your change as well:
 

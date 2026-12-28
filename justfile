@@ -70,11 +70,11 @@ cargo-gc-test:
 cargo-gc-test:
     @echo 'Cargo target GC is installed only on Linux hosts'
 
-# Check OSS/internal boundary guard scaffolding without strict enforcement
+# Explain the public boundary guard without enforcing it
 oss-boundary-check:
     ./scripts/check-oss-boundary.sh
 
-# Strict boundary check for commercial cloud extraction
+# Fail on private product, company, or account details in this public repo
 oss-boundary-check-strict:
     ./scripts/check-oss-boundary.sh --strict
 
