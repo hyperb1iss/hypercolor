@@ -135,7 +135,7 @@ A page in a web viewport cannot reach your own computer or network, even through
 - A dashboard that loads things from a second port or a second name at home stays without them. You can allow another port of the same host by entering it as the URL once.
 - A page inside a sandboxed frame without `allow-same-origin` shows, but it cannot load anything more from the address.
 - Hypercolor's own port can never be allowed.
-- You can answer in the Hypercolor app, or with a control key. Agents and Remote sessions cannot.
+- You can answer in the Hypercolor app, or with a control key. An agent cannot answer for you.
 
 Choose **Stop** in the same place to take it back. Viewports showing that address go dark at once.
 
