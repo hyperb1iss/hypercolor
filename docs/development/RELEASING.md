@@ -279,12 +279,11 @@ release day.
 
 Signing goes through
 [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/)
-(formerly Trusted Signing). It accepts individual developers in the United
-States and Canada, costs $9.99 a month on the Basic tier for 5,000
-signatures, keeps the key in Microsoft's HSMs, and authenticates CI with a
-federated credential, so no signing secret exists to leak or rotate. The
-certificate names the maintainer as publisher. Microsoft says EV
-certificates
+(formerly Trusted Signing). It costs $9.99 a month on the Basic tier for
+5,000 signatures, keeps the key in Microsoft's HSMs, and authenticates CI
+with a federated credential, so no signing secret exists to leak or rotate.
+The certificate names Hyperbliss Technologies LLC as publisher. Microsoft
+says EV certificates
 [no longer bypass SmartScreen](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation),
 so EV's higher price buys this project nothing. The free
 [SignPath Foundation](https://signpath.org/terms) program names itself as
@@ -347,10 +346,9 @@ Everything except identity validation also works from the Azure CLI; the
 [quickstart](https://learn.microsoft.com/azure/artifact-signing/quickstart)
 covers both paths.
 
-1. **Azure subscription.** Use a pay-as-you-go subscription under a billing
-   account whose type is **Individual**, with the legal name and sold-to
-   address exactly as they appear on your government ID. Free, trial, and
-   sponsored subscriptions are not supported.
+1. **Azure subscription.** Use a pay-as-you-go subscription. Free, trial,
+   and sponsored subscriptions are not supported. The billing account's type
+   doesn't matter for validating a company.
 2. **Resource provider.** `az provider register --namespace Microsoft.CodeSigning`.
 3. **Signing account.** Create a resource group, then an Artifact Signing
    account on the Basic tier, for example
@@ -361,11 +359,18 @@ covers both paths.
    region and endpoint mismatch fails with 403.
 4. **Identity validation.** Assign yourself the
    **Artifact Signing Identity Verifier** role on the account (Owner alone
-   does not include it). In the portal, open the account's **Identity
-   validations**, choose **New identity**, **Public**, **Individual**, and
-   complete the Microsoft Entra Verified ID check with your government ID
-   and Microsoft Authenticator. The certificate subject is your validated
-   legal name with city, state, and country; it cannot be customized.
+   does not include it). Validate the company, Hyperbliss Technologies LLC,
+   not a person: the certificate subject becomes the name Windows shows for
+   every installer. In the portal, open the account's **Identity
+   validations**, choose **Organization**, then **New identity**,
+   **Public**. Enter the legal name and address exactly as on the company's
+   D-U-N-S record, that number as the business identifier, the website, and
+   two different email addresses at its domain. Check the certificate
+   subject preview before creating the request; it can't be changed
+   afterwards. The email link expires after seven days and can't be sent
+   again. When the request turns to **Action Required**, open it for the
+   representative's ID check or any documents Microsoft asks for. It takes
+   between 1 and 30 business days.
    Validation can be renewed from 60 days before it expires.
 5. **Certificate profile.** Create a **Public Trust** certificate profile
    on the validated identity (not Public Trust Test, whose signatures stop
@@ -411,7 +416,7 @@ covers both paths.
    | `AZURE_SUBSCRIPTION_ID`                | the subscription that holds the signing account                           |
    | `ARTIFACT_SIGNING_ENDPOINT`            | the account's regional endpoint, e.g. `https://eus.codesigning.azure.net` |
    | `ARTIFACT_SIGNING_CERTIFICATE_PROFILE` | the certificate profile name                                              |
-   | `WINDOWS_SIGNING_PUBLISHER`            | the certificate's common name, your validated legal name exactly          |
+   | `WINDOWS_SIGNING_PUBLISHER`            | the certificate's common name, the validated company name exactly         |
    | `ARTIFACT_SIGNING_ACCOUNT`             | the signing account name; setting it turns signing on                     |
 
 10. **Selftest.** Run **Actions → Windows Signing Selftest → Run workflow**
