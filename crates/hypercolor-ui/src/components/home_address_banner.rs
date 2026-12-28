@@ -111,9 +111,7 @@ pub fn HomeAddressBanner(
                     found.refetch();
                 },
                 |error| {
-                    crate::toasts::toast_error(&format!(
-                        "Couldn't change what web viewports can show: {error}"
-                    ));
+                    crate::toasts::toast_error(&format!("Couldn't save your answer: {error}"));
                 },
             ),
         );

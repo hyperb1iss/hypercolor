@@ -55,7 +55,7 @@ impl HomeAddressAnswers {
     /// Save an answer and hold pages to it. This writes a file.
     ///
     /// A yes counts once it is saved. A no counts even if saving it fails,
-    /// and the error says that it would not survive a restart.
+    /// and the error says that it may not survive a restart.
     fn set(&self, address: HomeAddress, allow: bool) -> Result<(), DomainError> {
         let mut allowed = self.allowed.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = allowed.clone();
@@ -69,7 +69,13 @@ impl HomeAddressAnswers {
             next.remove(&address);
             home_access::set_allowed(next.clone());
             *allowed = next;
-            self.save(&allowed)
+            self.save(&allowed).map_err(|error| {
+                tracing::warn!(%address, %error, "Could not save a withdrawn answer");
+                DomainError::service_unavailable(format!(
+                    "Web viewports can no longer show {address}, but that could not be saved. \
+                     They may be able to again after a restart"
+                ))
+            })
         }
     }
 
@@ -230,9 +236,12 @@ mod tests {
             .set("nas.lan:5000".parse().expect("address"), true)
             .expect_err("the answer cannot be saved");
         assert_eq!(answers.allowed(), BTreeSet::from([address()]));
-        answers
+        let error = answers
             .set(address(), false)
             .expect_err("the answer cannot be saved");
         assert_eq!(answers.allowed(), BTreeSet::new());
+        let said = error.to_string();
+        assert!(said.contains("can no longer show"), "{said}");
+        assert!(said.contains("after a restart"), "{said}");
     }
 }
