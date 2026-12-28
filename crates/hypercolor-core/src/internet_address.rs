@@ -6,6 +6,7 @@
 //! question is asked about the address a connection is about to use, because
 //! a host name says nothing about where it points.
 
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use tracing::warn;
@@ -51,7 +52,7 @@ const HOME_PREFIX_V6: u8 = 48;
 /// Whether `ip` is an address on the public internet.
 ///
 /// This knows only the registries. An IPv6 device at home also passes; see
-/// [`is_outside_home`].
+/// [`whereabouts`].
 #[must_use]
 pub fn is_internet(ip: IpAddr) -> bool {
     match unwrap_v4(ip) {
@@ -63,29 +64,50 @@ pub fn is_internet(ip: IpAddr) -> bool {
     }
 }
 
-/// Whether `ip` is on the internet and not in a network this computer is
-/// part of. Refuses everything when the local networks cannot be read.
+/// Where an address is, seen from this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whereabouts {
+    /// On the internet, and in no network this computer is part of.
+    Outside,
+    /// In a network this computer is part of, or not on the internet at all.
+    Home,
+    /// One of the two. The networks this computer is part of cannot be read.
+    Unknown,
+}
+
+/// Where `ip` is, seen from this computer.
 #[must_use]
-pub fn is_outside_home(ip: IpAddr) -> bool {
+pub fn whereabouts(ip: IpAddr) -> Whereabouts {
+    whereabouts_among(ip, own_networks)
+}
+
+fn whereabouts_among(
+    ip: IpAddr,
+    own_networks: impl FnOnce() -> io::Result<Vec<(IpAddr, u8)>>,
+) -> Whereabouts {
     if !is_internet(ip) {
-        return false;
+        return Whereabouts::Home;
     }
-    match if_addrs::get_if_addrs() {
-        Ok(interfaces) => {
-            let networks: Vec<_> = interfaces
-                .iter()
-                .map(|interface| match &interface.addr {
-                    if_addrs::IfAddr::V4(own) => (IpAddr::V4(own.ip), own.prefixlen),
-                    if_addrs::IfAddr::V6(own) => (IpAddr::V6(own.ip), own.prefixlen),
-                })
-                .collect();
-            !is_in_own_network(ip, &networks)
-        }
+    match own_networks() {
+        Ok(own) if is_in_own_network(ip, &own) => Whereabouts::Home,
+        Ok(_) => Whereabouts::Outside,
         Err(error) => {
-            warn!(%error, "Local networks could not be read; refusing a page's connection");
-            false
+            warn!(%error, "Local networks could not be read");
+            Whereabouts::Unknown
         }
     }
+}
+
+/// This computer's addresses, each with the length of its network prefix.
+fn own_networks() -> io::Result<Vec<(IpAddr, u8)>> {
+    let interfaces = if_addrs::get_if_addrs()?;
+    Ok(interfaces
+        .iter()
+        .map(|interface| match &interface.addr {
+            if_addrs::IfAddr::V4(own) => (IpAddr::V4(own.ip), own.prefixlen),
+            if_addrs::IfAddr::V6(own) => (IpAddr::V6(own.ip), own.prefixlen),
+        })
+        .collect())
 }
 
 /// Whether a connection to `ip` stays on this computer. True when its own
@@ -272,8 +294,29 @@ mod tests {
     }
 
     #[test]
-    fn loopback_is_never_outside_home() {
-        assert!(!is_outside_home(ip("127.0.0.1")));
-        assert!(!is_outside_home(ip("::1")));
+    fn loopback_is_always_at_home() {
+        assert_eq!(whereabouts(ip("127.0.0.1")), Whereabouts::Home);
+        assert_eq!(whereabouts(ip("::1")), Whereabouts::Home);
+    }
+
+    /// A public address can belong to a device at home, so nobody can tell
+    /// without the networks this computer is part of.
+    #[test]
+    fn a_public_address_is_unknown_without_the_local_networks() {
+        let readable = || Ok(vec![(ip("81.2.69.140"), 28)]);
+        let unreadable = || Err(io::Error::other("no networks"));
+        for (address, with_them, without_them) in [
+            ("81.2.69.129", Whereabouts::Home, Whereabouts::Unknown),
+            ("93.184.215.14", Whereabouts::Outside, Whereabouts::Unknown),
+            ("192.168.1.1", Whereabouts::Home, Whereabouts::Home),
+        ] {
+            let address = ip(address);
+            assert_eq!(whereabouts_among(address, readable), with_them, "{address}");
+            assert_eq!(
+                whereabouts_among(address, unreadable),
+                without_them,
+                "{address}"
+            );
+        }
     }
 }

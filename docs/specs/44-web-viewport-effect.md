@@ -673,6 +673,10 @@ the page or another frame to the address. A frame that is sandboxed without
 but that page can load nothing more from there. The owner is only asked about
 an address that the page itself led to.
 
+A public address can belong to a device at home. When the networks this
+computer is part of cannot be read, nobody can tell, so a page may not connect
+to a public address then, whatever the owner answered.
+
 An answer covers a name wherever it leads at home, because addresses at home
 change. Whoever controls the name could abuse that: point it home for the
 owner's question, serve a page of their own from the internet, and point the

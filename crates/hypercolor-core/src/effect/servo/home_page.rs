@@ -17,7 +17,7 @@ use tokio::sync::watch;
 use url::Url;
 
 use crate::effect::home_access::{self, Answers, HomeRefusal};
-use crate::internet_address::is_outside_home;
+use crate::internet_address::{Whereabouts, whereabouts};
 
 /// What Servo asks before it opens a connection for any page.
 pub const CONNECTION_POLICY: ConnectionPolicy = ConnectionPolicy {
@@ -194,8 +194,15 @@ fn host_of(url: &Url) -> Option<String> {
 /// with the answer that lets it through, with the page, and once the page's
 /// host leads outside.
 fn allows(destination: Destination<'_>, ip: IpAddr) -> Access {
-    if is_outside_home(ip) {
-        return Access::Allowed;
+    access_to(destination, ip, whereabouts(ip))
+}
+
+fn access_to(destination: Destination<'_>, ip: IpAddr, whereabouts: Whereabouts) -> Access {
+    match whereabouts {
+        Whereabouts::Outside => return Access::Allowed,
+        // An answer is about an address at home, which this may not be.
+        Whereabouts::Unknown => return Access::Refused,
+        Whereabouts::Home => {}
     }
     let Ok(address) = HomeAddress::new(destination.host, destination.port) else {
         return Access::Refused;
@@ -242,7 +249,11 @@ async fn until_outside_or_gone(mut led_outside: watch::Receiver<bool>) {
 /// This counts for every port, and for what the page embeds from elsewhere: a
 /// frame can hold a page from the host too, which is then as good as this one.
 fn connected(destination: Destination<'_>, ip: IpAddr) {
-    if is_outside_home(ip)
+    note_where_it_led(destination, whereabouts(ip));
+}
+
+fn note_where_it_led(destination: Destination<'_>, whereabouts: Whereabouts) {
+    if whereabouts != Whereabouts::Home
         && let Some(asker) = destination.asker
         && let Some(page) = ChosenPage::numbered(asker.page)
     {
@@ -467,6 +478,28 @@ mod tests {
         drop(page);
         let _next = open(moved, url);
         assert!(connects(moved, "moves.example", 80, AT_HOME));
+    }
+
+    /// The computer's own networks can become unreadable between two
+    /// connections, or between the two questions about one.
+    #[test]
+    fn an_address_that_may_be_anywhere_is_refused_and_ends_the_way_home() {
+        let _answers = TestAnswers::allow(&["moves.example:80"]);
+        let lost = webview(14);
+        let page = open(lost, "http://moves.example/");
+        let destination = destination(lost, "moves.example", 80);
+        for ip in [OUTSIDE, AT_HOME] {
+            assert!(matches!(
+                access_to(destination, ip, Whereabouts::Unknown),
+                Access::Refused
+            ));
+        }
+        (CONNECTION_POLICY.document_failed)(lost, "moves.example", 80, true);
+        assert!(page.refused_document().is_none(), "nothing to ask");
+        assert!(connects(lost, "moves.example", 80, AT_HOME));
+
+        note_where_it_led(destination, Whereabouts::Unknown);
+        assert!(!connects(lost, "moves.example", 80, AT_HOME));
     }
 
     #[test]
