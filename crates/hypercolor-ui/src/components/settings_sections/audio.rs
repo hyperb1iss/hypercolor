@@ -188,7 +188,12 @@ pub fn AudioSection(
     .to_vec();
 
     view! {
-        <SettingsSection id="audio" title="Audio" icon=LuAudioLines>
+        <SettingsSection
+            id="audio"
+            title="Audio"
+            icon=LuAudioLines
+            note=installation_note("audio")
+        >
             <SettingToggle
                 label="Audio capture"
                 description="Lets effects move to your music. Hypercolor only listens while one of those effects is running."

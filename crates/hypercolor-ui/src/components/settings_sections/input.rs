@@ -7,6 +7,7 @@ use super::{
 };
 use crate::api::{self, InputStatus, SourceDiagnosticsDisplayField, SystemStatusServiceExt};
 use crate::components::settings_controls::*;
+use crate::config_state::{ConfigLock, config_write_lock};
 use crate::icons::LuKeyboard;
 use crate::input_access::{StatusLineTone, input_status_line};
 
@@ -45,11 +46,16 @@ pub(super) const fn macos_system_settings_remedy(
 #[component]
 pub(super) fn MacosPermissionRow(
     pane: crate::tauri_bridge::MacosSystemSettingsPane,
+    /// The setting the permission serves.
+    key: &'static str,
     /// While macOS is being asked.
     asking: ReadSignal<bool>,
     #[prop(into)] disabled: Signal<bool>,
     on_allow: Callback<()>,
 ) -> impl IntoView {
+    let lock = config_write_lock(key);
+    // macOS asks on its own screen, so only the installation can allow it.
+    let at_installation = move || lock.get() == Some(ConfigLock::Installation);
     view! {
         <SettingRow
             label=macos_system_settings_remedy(pane).permission
@@ -60,7 +66,7 @@ pub(super) fn MacosPermissionRow(
                 <button
                     type="button"
                     class=SETTINGS_BUTTON_ACCENT
-                    disabled=move || disabled.get() || asking.get()
+                    disabled=move || at_installation() || disabled.get() || asking.get()
                     on:click=move |_| on_allow.run(())
                 >
                     {move || if asking.get() { "Asking…" } else { "Allow" }}
@@ -158,7 +164,12 @@ pub fn InputSection(
     });
 
     view! {
-        <SettingsSection id="input" title="Keyboard and mouse" icon=LuKeyboard>
+        <SettingsSection
+            id="input"
+            title="Keyboard and mouse"
+            icon=LuKeyboard
+            note=installation_note("input")
+        >
             <SettingToggle
                 label="Keyboard and mouse input"
                 description="Lets effects react to your typing and mouse. Hypercolor only pays attention while one of those effects is running."
@@ -174,6 +185,7 @@ pub fn InputSection(
             }>
                 <MacosPermissionRow
                     pane=crate::tauri_bridge::MacosSystemSettingsPane::InputMonitoring
+                    key="input.enabled"
                     asking=authorizing
                     disabled=false
                     on_allow=authorize_keyboard

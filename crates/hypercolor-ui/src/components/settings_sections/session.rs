@@ -61,7 +61,12 @@ pub fn SessionSection(
     ]);
 
     view! {
-        <SettingsSection id="session" title="Startup, sleep, and lock" icon=LuPower>
+        <SettingsSection
+            id="session"
+            title="Startup, sleep, and lock"
+            icon=LuPower
+            note=installation_note("session")
+        >
             <NativeStartupPanel />
             <MacosDaemonOwnershipPanel />
             <WindowsDaemonServicePanel />
@@ -121,7 +126,11 @@ pub fn SessionSection(
                     />
                 </Show>
             </AdvancedDisclosure>
-            <SectionReset section_label="Startup, sleep, and lock" on_reset=Callback::new(move |()| on_reset.run("session".to_string())) />
+            <SectionReset
+                section_label="Startup, sleep, and lock"
+                policy_key="session"
+                on_reset=Callback::new(move |()| on_reset.run("session".to_string()))
+            />
         </SettingsSection>
     }
 }

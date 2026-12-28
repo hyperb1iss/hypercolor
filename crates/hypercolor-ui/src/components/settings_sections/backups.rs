@@ -17,6 +17,15 @@ pub fn BackupsSection() -> impl IntoView {
     let access = use_context::<api::backups::BackupAccess>();
     let can_download =
         Memo::new(move |_| !remote || access.is_some_and(|access| access.download.get()));
+    let note = Signal::derive(move || {
+        remote.then(|| {
+            if can_download.get() {
+                "Import backups on the installation itself."
+            } else {
+                "Manage backup files on the installation itself."
+            }
+        })
+    });
     let busy = RwSignal::new(false);
     let preview = RwSignal::new(None::<api::backups::BackupPreview>);
     let error = RwSignal::new(None::<String>);
@@ -164,7 +173,7 @@ pub fn BackupsSection() -> impl IntoView {
     };
 
     view! {
-        <SettingsSection id="backups" title="Backup files" icon=LuSave>
+        <SettingsSection id="backups" title="Backup files" icon=LuSave note=note>
             <SettingBlock keywords="backup restore export import download save" class="pb-2">
             <p class="mb-4 text-xs leading-relaxed text-fg-secondary">"Keep your scenes, layouts, favorites, and lighting settings in one file. Effects and media files aren't included."</p>
             <div class="flex flex-wrap gap-3">
@@ -176,11 +185,6 @@ pub fn BackupsSection() -> impl IntoView {
                     <input node_ref=file_input type="file" class="hidden" accept=".hypercolor-backup,.tar,application/x-tar" on:change=upload />
                 })}
             </div>
-            {remote.then(|| view! {
-                <Show when=move || !can_download.get()>
-                    <p class="mt-3 text-sm text-fg-secondary">"Open Hypercolor on the computer it runs on to manage backup files."</p>
-                </Show>
-            })}
             {move || preview.get().map(|candidate| view! {
                 <div class="mt-5 rounded-lg border border-edge-default p-4 space-y-3" role="region" aria-label="Backup preview">
                     <h3 class="text-sm font-semibold text-fg-primary">{candidate.name}</h3>

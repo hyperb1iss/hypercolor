@@ -16,6 +16,7 @@
 use hypercolor_types::config::{HypercolorConfig, InteractionRoutePolicy};
 
 use crate::api::{InputSourceStatus, InputStatus};
+use crate::config_state::ConfigLock;
 use crate::ws::InputSourceStatusEventHint;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,6 +218,22 @@ pub fn screen_status_line(input: &InputStatus) -> Option<(StatusLineTone, String
         StatusLineTone::Ready,
         "Ready. Starts when a screen effect runs.".to_owned(),
     ))
+}
+
+/// What an effect that wants input says while access is off. Where only the
+/// installation can turn it on, the sentence says so.
+#[must_use]
+pub const fn input_consent_message(lock: Option<ConfigLock>) -> &'static str {
+    match lock {
+        Some(ConfigLock::Installation) => {
+            "This effect reacts to your keyboard and mouse. Turn on keyboard and mouse access on \
+             the installation itself to let it respond."
+        }
+        Some(ConfigLock::Credential) | None => {
+            "This effect reacts to your keyboard and mouse. Turn on keyboard and mouse access to \
+             let it respond."
+        }
+    }
 }
 
 /// Which remediation the banner should offer, if any.

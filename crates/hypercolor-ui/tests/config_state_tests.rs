@@ -1,10 +1,11 @@
 use hypercolor_types::config::{HypercolorConfig, InteractionRoutePolicy};
 use hypercolor_ui::api::ApiError;
+use hypercolor_ui::components::sidebar::audio_toggle_label;
 use hypercolor_ui::config_state::{
-    ConfigApplyTracker, ConfigWrite, DEV_CAPTURE_UNLOCK_HINT, apply_config_key,
-    capture_lock_notice, config_key_value, config_setting_label, config_write_failure_message,
-    is_capture_credential_refusal, schema_entry_for, schema_requires_protected_control,
-    schema_requires_restart,
+    ConfigApplyTracker, ConfigLock, ConfigWrite, DEV_CAPTURE_UNLOCK_HINT, INSTALLATION_LOCK_NOTICE,
+    apply_config_key, capture_lock_notice, config_key_value, config_setting_label,
+    config_write_failure_message, is_capture_credential_refusal, schema_entry_for,
+    schema_requires_protected_control, schema_requires_restart,
 };
 
 #[test]
@@ -351,7 +352,57 @@ fn a_refused_section_reset_says_reset_and_stays_singular() {
     );
 }
 
+// ── Who may write ───────────────────────────────────────────────────
+
+/// Remote reads settings and never writes them, so neither the daemon's
+/// protection nor a credential decides anything there.
+#[test]
+fn a_remote_session_locks_every_setting() {
+    for protected in [false, true] {
+        for may_hold_credential in [false, true] {
+            assert_eq!(
+                ConfigLock::decide(true, protected, may_hold_credential),
+                Some(ConfigLock::Installation),
+                "protected: {protected}, credential: {may_hold_credential}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_local_page_locks_only_a_protected_setting_it_has_no_credential_for() {
+    assert_eq!(
+        ConfigLock::decide(false, true, false),
+        Some(ConfigLock::Credential)
+    );
+    assert_eq!(ConfigLock::decide(false, true, true), None);
+    assert_eq!(ConfigLock::decide(false, false, false), None);
+    assert_eq!(ConfigLock::decide(false, false, true), None);
+}
+
 // ── Lock notice ─────────────────────────────────────────────────────
+
+#[test]
+fn the_remote_notice_says_where_settings_change() {
+    assert_eq!(
+        INSTALLATION_LOCK_NOTICE,
+        "Change these on the installation itself."
+    );
+}
+
+#[test]
+fn the_audio_button_says_how_it_is_set_where_a_click_can_t_change_it() {
+    assert_eq!(audio_toggle_label(true, false), "Disable audio");
+    assert_eq!(audio_toggle_label(false, false), "Enable audio");
+    assert_eq!(
+        audio_toggle_label(true, true),
+        "Audio is on. Change this on the installation itself."
+    );
+    assert_eq!(
+        audio_toggle_label(false, true),
+        "Audio is off. Change this on the installation itself."
+    );
+}
 
 #[test]
 fn a_release_build_s_lock_notice_names_only_the_app() {

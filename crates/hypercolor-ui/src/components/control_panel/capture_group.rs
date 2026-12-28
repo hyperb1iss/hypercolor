@@ -15,7 +15,9 @@ use super::{COLUMNS, LABEL};
 use crate::api;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::value_slider::{ValueFormat, ValueRange, ValueSlider};
-use crate::config_state::{ConfigContext, apply_config_key};
+use crate::config_state::{
+    ConfigContext, ConfigLock, INSTALLATION_LOCK_NOTICE, apply_config_key, config_write_lock,
+};
 
 struct CaptureKnob {
     key: &'static str,
@@ -71,7 +73,8 @@ pub fn CaptureSharedControls(
     #[prop(into)] accent_rgb: Signal<String>,
 ) -> impl IntoView {
     let config_ctx = expect_context::<ConfigContext>();
-    let locked = crate::config_state::capture_settings_locked();
+    let lock = config_write_lock("capture");
+    let locked = Signal::derive(move || lock.get().is_some());
 
     let write = move |key: &'static str, value: f32| {
         let json_value = serde_json::json!((f64::from(value) * 100.0).round() / 100.0);
@@ -103,14 +106,16 @@ pub fn CaptureSharedControls(
                 <div class="flex flex-wrap items-baseline justify-between gap-x-3 pb-0.5">
                     <h4 class=label_class(LabelSize::Micro, LabelTone::Default)>"Screen capture"</h4>
                     <span class="text-caption text-fg-tertiary">
-                        {move || if locked.get() {
-                            "Locked in this browser. Change these in the Hypercolor app."
-                        } else {
-                            "Shared by every effect that follows your screen"
+                        {move || match lock.get() {
+                            Some(ConfigLock::Installation) => INSTALLATION_LOCK_NOTICE,
+                            Some(ConfigLock::Credential) => {
+                                "Locked in this browser. Change these in the Hypercolor app."
+                            }
+                            None => "Shared by every effect that follows your screen",
                         }}
                     </span>
                 </div>
-                <div class=COLUMNS class:opacity-60=move || locked.get() inert=move || locked.get()>
+                <div class=COLUMNS class:opacity-60=move || locked.get()>
                     {move || {
                         let accent = accent_rgb.get();
                         let shipped = HypercolorConfig::default();
@@ -138,6 +143,7 @@ pub fn CaptureSharedControls(
                                             tooltip=Some(knob.tooltip.to_owned())
                                             label_class=LABEL
                                             stacked=true
+                                            disabled=locked
                                         />
                                     </div>
                                 }

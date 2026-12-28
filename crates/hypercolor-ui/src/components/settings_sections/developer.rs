@@ -41,7 +41,12 @@ pub fn DeveloperSection(
     ]);
 
     view! {
-        <SettingsSection id="developer" title="Developer" icon=LuCode>
+        <SettingsSection
+            id="developer"
+            title="Developer"
+            icon=LuCode
+            note=installation_note("daemon")
+        >
             <SettingDropdown
                 label="Log detail"
                 description="How much Hypercolor writes to its log. Turn it up before reporting a problem."
@@ -58,7 +63,7 @@ pub fn DeveloperSection(
                 on_change=on_change
             />
             <ShowWelcomeAgainRow />
-            <SectionReset section_label="Developer" on_reset=Callback::new(move |()| {
+            <SectionReset section_label="Developer" policy_key="daemon.log_level" on_reset=Callback::new(move |()| {
                 for key in &[
                     "daemon.log_level",
                     "effect_engine.extra_effect_dirs",

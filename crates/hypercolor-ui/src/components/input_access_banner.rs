@@ -2,8 +2,9 @@
 //! preview/controls when an interactive effect can't receive host input.
 //!
 //! Three states, decided by [`crate::input_access::input_access_remedy`]:
-//! consent off (offer the one-click `input.enabled` toggle), consent on but
-//! every input node denied (show the udev install command), and no interactive
+//! consent off (offer the one-click `input.enabled` toggle, or say where to
+//! turn it on when only the installation can), consent on but every input
+//! node denied (show the udev install command), and no interactive
 //! desktop at all (explain it, and offer no action — no command fixes a
 //! session boundary). Interactive detection reuses [`effect_wants_interaction`], the same predicate that
 //! gates the browser-preview injection toggle.
@@ -21,8 +22,9 @@ use crate::api;
 use crate::app::{EffectsContext, WsContext};
 use crate::async_helpers::{spawn_mutation, with_rollback};
 use crate::components::canvas_preview::effect_wants_interaction;
+use crate::config_state::{ConfigLock, config_write_lock};
 use crate::icons::{LuKeyboard, LuX};
-use crate::input_access::{InputAccessRemedy, input_access_remedy};
+use crate::input_access::{InputAccessRemedy, input_access_remedy, input_consent_message};
 
 /// The remediation command for the denied-devices case. Rendered as a
 /// selectable mono chip (no clipboard helper exists in this crate).
@@ -81,6 +83,8 @@ pub fn InputAccessBanner() -> impl IntoView {
         (dismissed.get() != Some(key)).then_some(kind)
     });
 
+    let lock = config_write_lock("input.enabled");
+    let can_enable = Memo::new(move |_| lock.get() != Some(ConfigLock::Installation));
     let enabling = RwSignal::new(false);
     let on_enable = move |_| {
         if enabling.get_untracked() {
@@ -132,10 +136,7 @@ pub fn InputAccessBanner() -> impl IntoView {
                         <div class="min-w-0 flex-1 text-sm leading-5 text-fg-secondary">
                             {if is_consent {
                                 view! {
-                                    <span>
-                                        "This effect reacts to your keyboard and mouse. \
-                                         Turn on keyboard and mouse access to let it respond."
-                                    </span>
+                                    <span>{move || input_consent_message(lock.get())}</span>
                                 }.into_any()
                             } else if is_session {
                                 view! {
@@ -161,7 +162,7 @@ pub fn InputAccessBanner() -> impl IntoView {
                                 }.into_any()
                             }}
                         </div>
-                        {is_consent.then(|| view! {
+                        {move || (is_consent && can_enable.get()).then(|| view! {
                             <button
                                 type="button"
                                 class="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-caption \

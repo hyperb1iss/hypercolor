@@ -349,15 +349,43 @@ pub fn report_config_write_failure(key: &str, write: ConfigWrite, error: &ApiErr
     ));
 }
 
-/// Whether this session is known to be unable to write `key`: the daemon
-/// protects the key and the page has no credential to present.
+/// Why this session can't write a setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigLock {
+    /// The page is a Remote session. Remote reads an installation's
+    /// settings and never writes them, whatever the key.
+    Installation,
+    /// The daemon protects the key and the page has no credential to
+    /// present.
+    Credential,
+}
+
+impl ConfigLock {
+    /// The one rule every control that writes config follows. `remote` is
+    /// whether the page is a Remote session, `protected` whether the daemon
+    /// protects the key, and `may_hold_credential` whether the page has
+    /// anything to present for it.
+    #[must_use]
+    pub const fn decide(remote: bool, protected: bool, may_hold_credential: bool) -> Option<Self> {
+        if remote {
+            Some(Self::Installation)
+        } else if protected && !may_hold_credential {
+            Some(Self::Credential)
+        } else {
+            None
+        }
+    }
+}
+
+/// Why this session can't write `key`, or `None` while it can.
 ///
 /// Read inside a component. The answer follows the daemon connection, so
 /// it settles again whenever the socket reopens, which is also when a
 /// native shell hands the page its credential. With no schema or socket
-/// context the control stays unlocked and a refusal is reported instead.
+/// context a local control stays unlocked and a refusal is reported
+/// instead.
 #[must_use]
-pub fn protected_write_locked(key: &str) -> Signal<bool> {
+pub fn config_write_lock(key: &str) -> Signal<Option<ConfigLock>> {
     let key = key.to_owned();
     let schema = use_context::<ConfigSchemaContext>();
     let connection_generation =
@@ -366,10 +394,17 @@ pub fn protected_write_locked(key: &str) -> Signal<bool> {
         if let Some(connection_generation) = connection_generation {
             connection_generation.track();
         }
-        schema.is_some_and(|schema| schema.requires_protected_control(&key))
-            && !crate::api::client::may_hold_protected_control()
+        ConfigLock::decide(
+            crate::remote_bridge::is_available(),
+            schema.is_some_and(|schema| schema.requires_protected_control(&key)),
+            crate::api::client::may_hold_protected_control(),
+        )
     })
 }
+
+/// What a group of settings says, once, while only the installation can
+/// change them.
+pub const INSTALLATION_LOCK_NOTICE: &str = "Change these on the installation itself.";
 
 /// The line a settings section shows above its locked rows. `subject`
 /// starts the sentence ("Screen capture settings"), and `dev_build` adds
@@ -384,11 +419,4 @@ pub fn capture_lock_notice(subject: &str, dev_build: bool) -> String {
         notice.push_str(DEV_CAPTURE_UNLOCK_HINT);
     }
     notice
-}
-
-/// Whether this session can write none of the capture settings, for the
-/// one-line notice a settings section shows above its locked rows.
-#[must_use]
-pub fn capture_settings_locked() -> Signal<bool> {
-    protected_write_locked("capture.enabled")
 }

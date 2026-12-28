@@ -549,11 +549,25 @@ pub(crate) fn StepButtons(#[prop(into)] class: String) -> impl IntoView {
 
 // ── Sidebar Audio Toggle ───────────────────────────────────────────────────
 
+/// What the audio button is called: what a click does, or, where only the
+/// installation can change audio, how it is set.
+#[must_use]
+pub const fn audio_toggle_label(audio_on: bool, at_installation: bool) -> &'static str {
+    match (audio_on, at_installation) {
+        (true, false) => "Disable audio",
+        (false, false) => "Enable audio",
+        (true, true) => "Audio is on. Change this on the installation itself.",
+        (false, true) => "Audio is off. Change this on the installation itself.",
+    }
+}
+
 /// Tiny icon button beside the rig's level.
 ///
 /// - Audio on: waveform icon, accent on each beat. Click to disable.
 /// - Audio off + audio-reactive effect: muted icon, dim. Click to enable.
 /// - Audio off + non-reactive: hidden entirely.
+/// - Where only the installation can change audio, the icon still says
+///   whether it is on and the button is disabled.
 ///
 /// `touch` sizes it for a finger (the phone now-playing sheet): a 44px
 /// target with a larger glyph. The sidebar keeps the compact default.
@@ -573,6 +587,11 @@ pub(crate) fn SidebarAudioToggle(#[prop(default = false)] touch: bool) -> impl I
                 .any(|entry| entry.effect.id == active_id && entry.effect.audio_reactive)
         })
     });
+
+    let lock = crate::config_state::config_write_lock("audio.enabled");
+    let at_installation =
+        Memo::new(move |_| lock.get() == Some(crate::config_state::ConfigLock::Installation));
+    let label = move |audio_on: bool| audio_toggle_label(audio_on, at_installation.get());
 
     let toggle_audio = move |ev: leptos::ev::MouseEvent| {
         ev.stop_propagation();
@@ -601,9 +620,9 @@ pub(crate) fn SidebarAudioToggle(#[prop(default = false)] touch: bool) -> impl I
     // re-patches one class only then, never per audio tick.
     let on_beat = Memo::new(move |_| ws.audio_level.with(|audio| audio.beat));
 
-    const TOUCH_CLASS: &str =
-        "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg btn-press";
-    const COMPACT_CLASS: &str = "relative touch-hit shrink-0 rounded p-1";
+    const TOUCH_CLASS: &str = "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg btn-press disabled:opacity-60";
+    const COMPACT_CLASS: &str =
+        "relative touch-hit shrink-0 rounded p-1 disabled:cursor-not-allowed disabled:opacity-60";
     let glyph = if touch { "18px" } else { "13px" };
 
     view! {
@@ -617,8 +636,9 @@ pub(crate) fn SidebarAudioToggle(#[prop(default = false)] touch: bool) -> impl I
                         class=if touch { TOUCH_CLASS } else { COMPACT_CLASS }
                         class=("text-accent", move || on_beat.get())
                         class=("text-fg-secondary", move || !on_beat.get())
-                        title="Disable audio"
-                        aria-label="Disable audio"
+                        title=move || label(true)
+                        aria-label=move || label(true)
+                        disabled=move || at_installation.get()
                         on:click=toggle_audio
                     >
                         <Icon icon=LuAudioLines width=glyph height=glyph />
@@ -628,12 +648,13 @@ pub(crate) fn SidebarAudioToggle(#[prop(default = false)] touch: bool) -> impl I
                 Some(view! {
                     <button
                         class=if touch {
-                            "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-fg-tertiary btn-press"
+                            "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-fg-tertiary btn-press disabled:opacity-60"
                         } else {
-                            "relative touch-hit shrink-0 rounded p-1 text-fg-tertiary hover:text-fg-primary transition-colors"
+                            "relative touch-hit shrink-0 rounded p-1 text-fg-tertiary enabled:hover:text-fg-primary transition-colors disabled:cursor-not-allowed disabled:opacity-60"
                         }
-                        title="Enable audio"
-                        aria-label="Enable audio"
+                        title=move || label(false)
+                        aria-label=move || label(false)
+                        disabled=move || at_installation.get()
                         on:click=toggle_audio
                     >
                         <Icon icon=LuVolumeX width=glyph height=glyph />
