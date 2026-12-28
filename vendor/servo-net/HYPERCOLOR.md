@@ -77,7 +77,9 @@ sending. A request that waits for its answer is not cancelled either.
 
 `document_failed` tells the embedder which address kept a webview's main
 frame from loading. Servo shows an error page for it and reports the load as
-finished.
+finished. It also says whether something from that host had asked for it,
+because an owner should only be asked about an address that the page itself
+led to.
 
 The connect timeout still follows `network_connection_timeout`. Addresses
 are still tried one after another: upstream turned Happy Eyeballs off.

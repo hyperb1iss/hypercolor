@@ -42,7 +42,7 @@ use super::gpu_import_backend::{
     failure_should_clear_importer as servo_gpu_import_failure_should_clear_importer,
     record_imported_frame,
 };
-use super::home_page::{CONNECTION_POLICY, ChosenPage};
+use super::home_page::{CONNECTION_POLICY, ChosenPage, RefusedDocument};
 use super::memory::ServoMemoryReportSnapshot;
 use super::page_access::PageAccess;
 #[cfg(feature = "servo-gpu-import")]
@@ -884,8 +884,12 @@ impl ServoWorkerRuntime {
         let loaded = self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT);
         // Servo shows an error page of its own for an address it could not
         // reach, and calls that loaded.
-        if let Some(refusal) = page.home_refusal() {
-            return Err(refusal.into());
+        match page.refused_document() {
+            Some(RefusedDocument::ByPage(refusal)) => return Err(refusal.into()),
+            Some(RefusedDocument::ByOthers(address)) => {
+                bail!("the page leads to an address it may not open: {address}");
+            }
+            None => {}
         }
         if let Err(error) = loaded {
             let error = match self.check_page_busy(session_id) {

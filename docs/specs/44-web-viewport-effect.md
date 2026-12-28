@@ -670,7 +670,8 @@ neither has a request that another site redirects there. What counts is who
 starts a load, not which frame shows it, so a frame gains nothing by sending
 the page or another frame to the address. A frame that is sandboxed without
 `allow-same-origin` belongs to no host: a page from the address can show in it,
-but that page can load nothing more from there.
+but that page can load nothing more from there. The owner is only asked about
+an address that the page itself led to.
 
 An answer covers a name wherever it leads at home, because addresses at home
 change. Whoever controls the name could abuse that: point it home for the

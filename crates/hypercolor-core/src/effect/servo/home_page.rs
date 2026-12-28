@@ -47,8 +47,24 @@ pub(super) struct ChosenPage {
     left: AtomicBool,
     /// Addresses at home on this host that a connection was refused to.
     refused: Mutex<Vec<HomeRefusal>>,
-    /// The address the main frame's document could not be fetched from.
-    failed_document: Mutex<Option<HomeAddress>>,
+    /// The main frame's document that could not be fetched.
+    failed_document: Mutex<Option<FailedDocument>>,
+}
+
+#[derive(Debug, Clone)]
+struct FailedDocument {
+    address: HomeAddress,
+    /// Whether it was something from its own host that asked for it.
+    is_from_host: bool,
+}
+
+/// The address at home that kept a page from loading.
+pub(super) enum RefusedDocument {
+    /// The page itself led there, so its owner can be asked.
+    ByPage(HomeRefusal),
+    /// Something from another site in the page led it there. Nobody is asked
+    /// about an address that a stranger picked.
+    ByOthers(HomeAddress),
 }
 
 impl ChosenPage {
@@ -137,12 +153,17 @@ impl ChosenPage {
     ///
     /// Only the document's own address counts. A page that did load cannot
     /// raise the question by connecting to a name that leads home.
-    pub(super) fn home_refusal(&self) -> Option<HomeRefusal> {
+    pub(super) fn refused_document(&self) -> Option<RefusedDocument> {
         let failed = lock(&self.failed_document).clone()?;
-        lock(&self.refused)
+        let refusal = lock(&self.refused)
             .iter()
-            .find(|refusal| refusal.address == failed)
-            .cloned()
+            .find(|refusal| refusal.address == failed.address)
+            .cloned()?;
+        Some(if failed.is_from_host {
+            RefusedDocument::ByPage(refusal)
+        } else {
+            RefusedDocument::ByOthers(refusal.address)
+        })
     }
 
     fn note_refusal(&self, refusal: HomeRefusal) {
@@ -238,12 +259,15 @@ fn home_page(webview: WebViewId, host: &str, port: u16) -> Option<Arc<HomePage>>
         .then(|| Arc::clone(&page.connections))
 }
 
-fn document_failed(webview: WebViewId, host: &str, port: u16) {
+fn document_failed(webview: WebViewId, host: &str, port: u16, is_from_host: bool) {
     if let Some(page) = ChosenPage::of(webview)
         && let Ok(address) = HomeAddress::new(host, port)
         && page.host() == Some(address.host())
     {
-        *lock(&page.failed_document) = Some(address);
+        *lock(&page.failed_document) = Some(FailedDocument {
+            address,
+            is_from_host,
+        });
     }
 }
 
@@ -443,6 +467,27 @@ mod tests {
         drop(page);
         let _next = open(moved, url);
         assert!(connects(moved, "moves.example", 80, AT_HOME));
+    }
+
+    #[test]
+    fn a_stranger_in_the_page_cannot_pick_what_its_owner_is_asked() {
+        let picked = webview(15);
+        let page = open(picked, "http://nas.lan/");
+        assert!(!connects(picked, "nas.lan", 21, AT_HOME));
+        assert!(!connects(picked, "nas.lan", 22, AT_HOME));
+        assert!(page.refused_document().is_none(), "no document failed");
+
+        (CONNECTION_POLICY.document_failed)(picked, "nas.lan", 22, false);
+        let Some(RefusedDocument::ByOthers(address)) = page.refused_document() else {
+            panic!("the page still failed to load");
+        };
+        assert_eq!(address.to_string(), "nas.lan:22");
+
+        (CONNECTION_POLICY.document_failed)(picked, "nas.lan", 22, true);
+        let Some(RefusedDocument::ByPage(refusal)) = page.refused_document() else {
+            panic!("the page itself led there");
+        };
+        assert_eq!(refusal.address, address);
     }
 
     #[test]

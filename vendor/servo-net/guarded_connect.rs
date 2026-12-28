@@ -105,8 +105,9 @@ pub struct ConnectionPolicy {
     /// reach the home network there.
     pub home_page: fn(WebViewId, &str, u16) -> Option<Arc<HomePage>>,
     /// Told when the document of a webview's main frame could not be fetched
-    /// from a host and port.
-    pub document_failed: fn(WebViewId, &str, u16),
+    /// from a host and port, and whether it was something from that host that
+    /// asked for it.
+    pub document_failed: fn(WebViewId, &str, u16, bool),
 }
 
 static CONNECTION_POLICY: OnceLock<ConnectionPolicy> = OnceLock::new();
@@ -155,7 +156,7 @@ pub(crate) fn note_failed_load(request: &Request, url: &ServoUrl) {
         url.host_str(),
         url.port_or_known_default(),
     ) {
-        (policy.document_failed)(webview, host, port);
+        (policy.document_failed)(webview, host, port, is_from_host(request, host));
     }
 }
 

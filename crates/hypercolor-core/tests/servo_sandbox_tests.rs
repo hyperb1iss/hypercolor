@@ -1605,6 +1605,43 @@ fn a_frame_the_page_sandboxed_cannot_use_the_answer() {
     assert_eq!(paths, ["/boxed", "/boxes", "/own"]);
 }
 
+/// A page that leads to another port of its host while it loads raises a
+/// question about that port. What it embeds must not pick one.
+fn a_frame_cannot_choose_what_the_owner_is_asked() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    let neighbor = HomeAddress::new("page.home.test", HOME_NEIGHBOR.port()).expect("test address");
+    serve(
+        "/leads-on",
+        &format!("top.location.href = 'http://{neighbor}/';"),
+    );
+    let internet = INTERNET_PLACE.port();
+    let sibling = format!("http://{SIBLING}:{internet}");
+    let asked = HomeRefusal {
+        address: neighbor,
+        own_api: false,
+    };
+    for (path, host, question) in [("/asks", "", Some(asked)), ("/is-led", &*sibling, None)] {
+        serve_page(
+            path,
+            format!(
+                "<!doctype html><iframe src={host}/leads-on></iframe>
+<script src=http://page.open.test:{internet}/slow-script></script>"
+            ),
+        );
+        let url = format!("http://{}{path}", dashboard());
+        let mut browser = Browser::open(&url);
+        let opened = Instant::now();
+        let failure = browser.fail();
+        assert!(opened.elapsed() < Duration::from_secs(5), "{path} waited");
+        assert_eq!(
+            home_access::refusal_for(&url),
+            question,
+            "{path}: {failure}"
+        );
+        assert_eq!(HOME_NEIGHBOR.paths(), Vec::<String>::new());
+    }
+}
+
 /// Whoever owns a name can point it home for the owner's question, and then
 /// serve a page of their own from it before they point it home again.
 fn a_name_that_moves_home_does_not_take_its_page_along() {
@@ -2388,6 +2425,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_frame_the_page_sandboxed_cannot_use_the_answer",
         a_frame_the_page_sandboxed_cannot_use_the_answer,
+    ),
+    (
+        "a_frame_cannot_choose_what_the_owner_is_asked",
+        a_frame_cannot_choose_what_the_owner_is_asked,
     ),
     (
         "a_name_that_moves_home_does_not_take_its_page_along",
