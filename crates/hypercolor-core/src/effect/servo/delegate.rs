@@ -53,8 +53,8 @@ pub struct HypercolorWebViewDelegate {
     console_source: Mutex<Option<Arc<EffectConsoleSource>>>,
     access: Mutex<PageAccess>,
     reported_refusals: Mutex<HashSet<String>>,
-    /// Why the page being loaded was not let through to where it redirected.
-    refused_redirect: Mutex<Option<Refusal>>,
+    /// Why the document of the page being loaded was refused.
+    refused_document: Mutex<Option<Refusal>>,
 }
 
 impl HypercolorWebViewDelegate {
@@ -71,7 +71,7 @@ impl HypercolorWebViewDelegate {
             console_source: Mutex::new(None),
             access: Mutex::new(PageAccess::Blank),
             reported_refusals: Mutex::new(HashSet::new()),
-            refused_redirect: Mutex::new(None),
+            refused_document: Mutex::new(None),
         }
     }
 
@@ -101,10 +101,13 @@ impl HypercolorWebViewDelegate {
         verdict
     }
 
-    /// Why the redirect a page load followed was refused, if one was. Servo
-    /// shows nothing for such a load and does not call it finished.
-    pub(super) fn refused_redirect(&self) -> Option<Refusal> {
-        self.refused_redirect
+    /// Why the page load was refused its document, at its own address or at
+    /// one it redirected to. Servo shows nothing for such a load and does not
+    /// call it finished.
+    ///
+    /// Where a page sends itself is decided in `request_navigation` instead.
+    pub(super) fn refused_document(&self) -> Option<Refusal> {
+        self.refused_document
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -183,7 +186,7 @@ impl HypercolorWebViewDelegate {
         });
         self.with_console_messages(VecDeque::clear);
         *self
-            .refused_redirect
+            .refused_document
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
@@ -345,9 +348,9 @@ impl WebViewDelegate for HypercolorWebViewDelegate {
             page.main_frame_goes_to(url);
         }
         if let Err(refusal) = self.admit(url) {
-            if request.is_for_main_frame && request.is_redirect {
+            if request.is_for_main_frame {
                 *self
-                    .refused_redirect
+                    .refused_document
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(refusal);
             }

@@ -1404,8 +1404,8 @@ impl ServoWorkerRuntime {
                 );
                 return Ok(());
             }
-            if let Some(refusal) = delegate.refused_redirect() {
-                bail!("the page redirects to an address it may not open: {refusal}");
+            if let Some(refusal) = delegate.refused_document() {
+                bail!("the page leads to an address it may not open: {refusal}");
             }
 
             if Instant::now() >= deadline {

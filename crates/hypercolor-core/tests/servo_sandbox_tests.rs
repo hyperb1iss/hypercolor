@@ -1331,10 +1331,50 @@ fn a_redirect_home_is_not_the_owners_choice() {
     assert!(INTERNET_PLACE.heard("redirect.open.test"));
     assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
     assert!(
-        failure.contains("redirects to an address it may not open"),
+        failure.contains("leads to an address it may not open"),
         "{failure}"
     );
     assert_eq!(home_access::refusal_for(&url), None, "nothing to ask");
+}
+
+/// Neither is an address at home that a page elsewhere sends itself to,
+/// while it loads or once it shows. Nobody is asked about it.
+fn a_page_that_sends_itself_home_raises_no_question() {
+    let home = format!("http://{}/", dashboard());
+    let hold = format!(
+        "new WebSocket('ws://page.open.test:{}{HELD_SOCKET}');",
+        INTERNET_PLACE.port()
+    );
+    let leave = format!("location.href = '{home}';");
+    serve("/leaves-at-once", &format!("{hold} {leave}"));
+    serve(
+        "/leaves-later",
+        &format!("{hold} setTimeout(() => {{ {leave} }}, 1500);"),
+    );
+    let nobody_allowed: &[&HomeAddress] = &[];
+    let allowed_elsewhere = &[&dashboard()];
+    // Servo only learns where a name leads by connecting, so its error page
+    // has taken this one's place by then. An address the owner allowed for
+    // another viewport is refused before that, and the page stays.
+    for (path, answers, pages_left) in [
+        ("/leaves-at-once", nobody_allowed, 0),
+        ("/leaves-later", nobody_allowed, 0),
+        ("/leaves-later", allowed_elsewhere, 1),
+    ] {
+        let _answers = Answers::allow(answers);
+        let url = format!("http://page.open.test:{}{path}", INTERNET_PLACE.port());
+        let mut browser = Browser::open(&url);
+        browser.show();
+        browser.render_for(Duration::from_secs(3));
+        assert_eq!(held_connections(), pages_left, "{path}, {answers:?}");
+        assert_eq!(browser.failure(), None, "{path}, {answers:?}");
+        assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+        for address in [&url, &home] {
+            assert_eq!(home_access::refusal_for(address), None, "nothing to ask");
+        }
+        drop(browser);
+        wait_until("the page outlived its viewport", || held_connections() == 0);
+    }
 }
 
 /// A page elsewhere cannot use the answer, and neither can what it leads
@@ -1524,6 +1564,39 @@ fn allowing_again_right_after_stopping_loads_a_new_page() {
             browser.render();
             held_connections() == 2
         });
+    }
+    assert_eq!(browser.failure(), None);
+}
+
+/// After Stop the viewport opens its page once more, to say why it shows
+/// nothing. The next answer can arrive before that page is refused, and it
+/// must not have to wait for it.
+fn allowing_again_while_the_refused_page_opens_loads_at_once() {
+    serve("/back-at-once", "");
+    let mut answers = Answers::allow(&[&dashboard()]);
+    let mut browser = Browser::open(&format!("http://{}/back-at-once", dashboard()));
+    browser.show();
+    for _ in 0..5 {
+        drop(answers);
+        HOME_PLACE.forget();
+        // This frame starts the load that has no answer.
+        browser.render();
+        answers = Answers::allow(&[&dashboard()]);
+        let allowed = Instant::now();
+        // The viewport drops a load that has not begun, so the next frame has
+        // to come after it has.
+        thread::sleep(Duration::from_millis(300));
+        assert!(reached_home().is_empty(), "{:?}", HOME_PLACE.paths());
+        wait_until("no new page was loaded", || {
+            browser.render();
+            HOME_PLACE.paths() == ["/back-at-once"]
+        });
+        assert!(
+            allowed.elapsed() < Duration::from_secs(5),
+            "the new page waited {:?} for the refused one",
+            allowed.elapsed()
+        );
+        browser.show();
     }
     assert_eq!(browser.failure(), None);
 }
@@ -1847,6 +1920,10 @@ const CASES: &[(&str, fn())] = &[
         a_redirect_home_is_not_the_owners_choice,
     ),
     (
+        "a_page_that_sends_itself_home_raises_no_question",
+        a_page_that_sends_itself_home_raises_no_question,
+    ),
+    (
         "the_answer_ends_when_the_page_leaves",
         the_answer_ends_when_the_page_leaves,
     ),
@@ -1869,6 +1946,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "allowing_again_right_after_stopping_loads_a_new_page",
         allowing_again_right_after_stopping_loads_a_new_page,
+    ),
+    (
+        "allowing_again_while_the_refused_page_opens_loads_at_once",
+        allowing_again_while_the_refused_page_opens_loads_at_once,
     ),
     (
         "an_ip_address_at_home_can_be_allowed_too",
