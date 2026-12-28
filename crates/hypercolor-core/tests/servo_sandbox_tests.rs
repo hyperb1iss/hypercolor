@@ -839,6 +839,19 @@ fn a_page_whose_script_never_pauses_is_not_refreshed() {
     assert_eq!(INTERNET_PLACE.connections(), 1, "loads of the page");
 }
 
+fn closing_a_page_leaves_the_others_drawing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let staying = write_effect(dir.path(), "staying", EffectNetwork::default(), "");
+    let leaving = write_effect(dir.path(), "leaving", EffectNetwork::default(), "");
+    let (mut leaver, mut leaver_frames) = start_effect(&leaving);
+    draw_frames("leaving", &mut leaver, &mut leaver_frames, 1);
+    let (mut stayer, mut stayer_frames) = start_effect(&staying);
+    draw_frames("staying", &mut stayer, &mut stayer_frames, 1);
+    leaver.destroy();
+    draw_frames("staying", &mut stayer, &mut stayer_frames, 10);
+    stayer.destroy();
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "an_allowed_effect_reaches_the_site_it_named",
@@ -895,6 +908,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_page_whose_script_never_pauses_is_not_refreshed",
         a_page_whose_script_never_pauses_is_not_refreshed,
+    ),
+    (
+        "closing_a_page_leaves_the_others_drawing",
+        closing_a_page_leaves_the_others_drawing,
     ),
 ];
 

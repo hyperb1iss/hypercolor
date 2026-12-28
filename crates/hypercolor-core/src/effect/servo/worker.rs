@@ -880,6 +880,15 @@ impl ServoWorkerRuntime {
             self.servo.spin_event_loop();
         }
 
+        // Closing the page can leave another session's context current, and its
+        // framebuffer would be deleted in place of this one's.
+        if let Err(error) = session.rendering_context.make_current() {
+            debug!(
+                ?session_id,
+                ?error,
+                "Closing a Servo session without its own context"
+            );
+        }
         drop(session);
         Ok(())
     }
