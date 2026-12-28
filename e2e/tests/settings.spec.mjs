@@ -63,18 +63,16 @@ test("macOS permissions ask first and open System Settings second", async ({ pag
     ["capture", "screen", "Screen Recording"],
     ["input", "interaction", "Input Monitoring"],
   ];
-  await page.route("**/api/v1/system", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    body.data.status.input.sources = permissions.map(([, kind]) => ({
-      source_id: kind, kind, backend: "macos", configured: true, consented: true, demanded: false,
-      active_consumer_count: 0, state: "starting", freshness: "awaiting_sample",
-      source_graph_generation: 1, session_generation: 1, resource_count: 0,
-      denied_resource_count: 0, retired: false,
-      action_issue: { code: "authorization_required", message: "Permission needed", retryable: true },
-    }));
-    await route.fulfill({ response, json: body });
-  });
+  const response = await page.request.get(`${getStack().appOrigin}/api/v1/system`);
+  const system = await response.json();
+  system.data.status.input.sources = permissions.map(([, kind]) => ({
+    source_id: kind, kind, backend: "macos", configured: true, consented: true, demanded: false,
+    active_consumer_count: 0, state: "starting", freshness: "awaiting_sample",
+    source_graph_generation: 1, session_generation: 1, resource_count: 0,
+    denied_resource_count: 0, retired: false,
+    action_issue: { code: "authorization_required", message: "Permission needed", retryable: true },
+  }));
+  await page.route("**/api/v1/system", (route) => route.fulfill({ json: system }));
   await page.goto(`${getStack().appOrigin}/settings`, { waitUntil: "domcontentloaded" });
   for (const [section, , permission] of permissions) {
     const row = page.locator(`#section-${section} .setting-row`).filter({ hasText: permission });
