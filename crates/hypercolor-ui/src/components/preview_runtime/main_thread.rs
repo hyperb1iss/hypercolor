@@ -1,5 +1,5 @@
 //! JPEG preview decoded on the main thread, for pages where the preview
-//! worker cannot start. A Remote session streams JPEG on every path, so
+//! worker cannot start. A remote session streams JPEG on every path, so
 //! this keeps its preview moving without falling back to raw pixels.
 
 use std::cell::{Cell, RefCell};

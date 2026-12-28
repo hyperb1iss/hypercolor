@@ -51,7 +51,7 @@ async function settingControls(section) {
   return controls;
 }
 
-test("Settings over Remote shows its values, locks them, and says where they change", async ({ page }) => {
+test("Settings in a remote session shows its values, locks them, and says where they change", async ({ page }) => {
   await page.route("**/api/v1/drivers", (route) => route.fulfill({
     json: envelope({ items: [DRIVER], total: 1 }),
   }));
@@ -78,14 +78,14 @@ test("Settings over Remote shows its values, locks them, and says where they cha
   expect(await refused(page)).toEqual([]);
 });
 
-test("a settings search over Remote keeps saying where the found setting changes", async ({ page }) => {
+test("a settings search in a remote session keeps saying where the found setting changes", async ({ page }) => {
   await openRemote(page, "/settings");
   await page.locator("#page-search-input").fill("frame rate");
   await expect(page.locator("#section-rendering").getByRole("note")).toBeVisible();
   await expect(page.locator("#section-network")).toBeHidden();
 });
 
-test("what to mirror can still be chosen over Remote", async ({ page }) => {
+test("what to mirror can still be chosen in a remote session", async ({ page }) => {
   await changeConfig(page, (config) => { config.capture.enabled = true; });
   await page.route("**/api/v1/capture/monitors", (route) => route.fulfill({
     json: envelope({ items: [], total: 0 }),
@@ -105,7 +105,7 @@ test("what to mirror can still be chosen over Remote", async ({ page }) => {
   expect(await refused(page)).toEqual([]);
 });
 
-test("macOS permissions can't be asked for over Remote", async ({ page }) => {
+test("macOS permissions can't be asked for in a remote session", async ({ page }) => {
   const response = await page.request.get(`${getStack().appOrigin}/api/v1/system`);
   const system = await response.json();
   system.data.status.input.sources = ["screen", "interaction"].map((kind) => ({
@@ -164,7 +164,7 @@ for (const [audio, name] of [
   [true, "Audio is on. Change this on the installation itself."],
   [false, "Audio is off. Change this on the installation itself."],
 ]) {
-  test(`over Remote the effect page leaves input, capture, and audio ${audio ? "on" : "off"} alone`, async ({ page }) => {
+  test(`in a remote session the effect page leaves input, capture, and audio ${audio ? "on" : "off"} alone`, async ({ page }) => {
     await playReactiveEffect(page, { audio });
     await openRemote(page, "/effects");
 

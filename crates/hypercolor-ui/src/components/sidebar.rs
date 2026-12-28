@@ -259,8 +259,7 @@ pub fn Sidebar(#[prop(into)] on_search: Callback<()>) -> impl IntoView {
             </div>
 
             // Sponsor link — above Now Playing, accent-styled. Hidden when
-            // an embedder's chrome flags say so (a signed-in Hypercolor+
-            // user is already supporting the project).
+            // an embedder's chrome flags say so.
             <a
                 class:hidden=move || !sponsor_visible()
                 href=SPONSOR_URL

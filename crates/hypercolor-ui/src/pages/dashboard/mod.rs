@@ -138,7 +138,7 @@ pub fn DashboardPage() -> impl IntoView {
     let drag_start_width = StoredValue::new(0.0_f64);
 
     // The picture's shape: the frame's, or the render canvas's before the
-    // first frame (and under Remote, where frames arrive as video).
+    // first frame (and under a bridge, where frames arrive as video).
     let render_canvas = crate::render_canvas::use_render_canvas_size();
     let preview_source = Memo::new(move |_| {
         let decoded = ws

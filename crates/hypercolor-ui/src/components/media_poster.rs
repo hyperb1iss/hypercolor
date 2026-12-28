@@ -21,7 +21,7 @@ pub struct ClipPoster {
 }
 
 /// The still for the clip `id`, `None` until it is drawn and for good when
-/// the browser cannot play the clip. Under a Remote bridge it stays `None`:
+/// the browser cannot play the clip. Under a remote bridge it stays `None`:
 /// there a clip arrives whole or not at all, which is far too much to fetch
 /// for a picture of it.
 pub fn use_clip_poster(id: AssetId, route: String) -> Signal<Option<ClipPoster>> {

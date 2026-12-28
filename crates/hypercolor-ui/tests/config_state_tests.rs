@@ -354,8 +354,8 @@ fn a_refused_section_reset_says_reset_and_stays_singular() {
 
 // ── Who may write ───────────────────────────────────────────────────
 
-/// Remote reads settings and never writes them, so neither the daemon's
-/// protection nor a credential decides anything there.
+/// A remote session reads settings and never writes them, so neither the
+/// daemon's protection nor a credential decides anything there.
 #[test]
 fn a_remote_session_locks_every_setting() {
     for protected in [false, true] {

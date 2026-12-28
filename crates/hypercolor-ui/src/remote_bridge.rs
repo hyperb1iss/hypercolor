@@ -1,4 +1,4 @@
-//! Generic browser bridge for Remote UI builds.
+//! Generic browser bridge for remote UI builds.
 //!
 //! The module knows only the JavaScript transport contract. Cloud identity,
 //! tickets, encryption, and account policy remain in the embedding loader.
@@ -162,19 +162,19 @@ pub const fn preview_channel() -> Option<PreviewChannel> {
     None
 }
 
-/// Whether this browser page exposes the Remote host bridge.
+/// Whether this browser page exposes the remote host bridge.
 ///
 /// Callers may use this before [`crate::run_with_extensions`] initializes the
-/// transport to avoid issuing ordinary same-origin requests from a Remote
+/// transport to avoid issuing ordinary same-origin requests from a remote
 /// page. The full contract is still validated by [`initialize`].
-/// Native builds never expose the browser Remote bridge.
+/// Native builds never expose the browser remote bridge.
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub const fn is_available() -> bool {
     false
 }
 
-/// Resolve a daemon API path inside the host-provided Remote mount.
+/// Resolve a daemon API path inside the host-provided remote mount.
 ///
 /// Only relative `/api/v1` routes are accepted. Browser normalization never
 /// gets an opportunity to turn encoded traversal or separators into a route

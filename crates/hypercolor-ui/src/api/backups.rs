@@ -3,7 +3,7 @@
 use super::{ApiError, ApiResult, client};
 pub use hypercolor_types::api::backups::{BackupApplyRequest, BackupApplyResponse, BackupPreview};
 
-/// An embedding Remote app advertises downloads only after checking the peer.
+/// An embedding remote app advertises downloads only after checking the peer.
 #[derive(Clone, Copy)]
 pub struct BackupAccess {
     pub download: leptos::prelude::Signal<bool>,

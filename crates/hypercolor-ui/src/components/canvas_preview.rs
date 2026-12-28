@@ -398,9 +398,9 @@ pub fn CanvasPreview(
     #[prop(default = false)]
     allow_interactive: bool,
     #[prop(default = "main".to_owned())] interactive_preview_id: String,
-    /// This surface shows the main composed canvas. Under a Remote bridge it
+    /// This surface shows the main composed canvas. Under a remote bridge it
     /// plays the bridge's video track, or shows a still, instead of `frame`,
-    /// since no canvas frames stream over Remote. Other surfaces keep
+    /// since no canvas frames stream over the bridge. Other surfaces keep
     /// `frame`.
     #[prop(default = false)]
     main_canvas: bool,

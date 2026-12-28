@@ -3,10 +3,10 @@ import { getStack } from "./helpers.mjs";
 const INSTALLATION = "018f4c36-4a44-7cc9-9f57-0d2e9224d2f1";
 
 /**
- * Open `path` the way a Remote session shows it. The page finds the bridge
- * the Hypercolor+ web app installs, stood in for by one that passes reads,
- * the socket, and every other request to the harness daemon. Like Remote,
- * it refuses to write config; `refused` lists what the page asked for
+ * Open `path` the way a remote session shows it. The page finds the bridge
+ * an embedding page installs, stood in for by one that passes reads,
+ * the socket, and every other request to the harness daemon. It
+ * refuses to write config; `refused` lists what the page asked for
  * anyway.
  */
 export async function openRemote(page, path) {
@@ -23,7 +23,7 @@ export async function openRemote(page, path) {
             status: 403,
             headers: [["content-type", "application/json"]],
             body: new Response(JSON.stringify({
-              error: { code: "remote_path_not_allowed", message: "Not available over Remote" },
+              error: { code: "remote_path_not_allowed", message: "Not available in a remote session" },
             })).body,
           };
         }
@@ -50,7 +50,7 @@ export async function openRemote(page, path) {
         return bridged;
       },
       ready() {},
-      fatal(code) { throw new Error(`Remote refused to start: ${code}`); },
+      fatal(code) { throw new Error(`The remote page refused to start: ${code}`); },
     };
   }, INSTALLATION);
   await page.goto(`${getStack().appOrigin}/remote/${INSTALLATION}${path}`, { waitUntil: "domcontentloaded" });

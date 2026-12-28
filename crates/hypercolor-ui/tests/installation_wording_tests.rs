@@ -1,5 +1,5 @@
 //! One running Hypercolor is an installation wherever the UI names it. The
-//! page may be open somewhere else entirely, over Remote or from a phone,
+//! page may be open somewhere else entirely, in a remote session or on a phone,
 //! and there "this computer" is the wrong one.
 
 use std::fs;

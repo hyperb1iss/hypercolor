@@ -44,7 +44,7 @@ pub enum AnswerFrom {
     Here,
     /// The page has no credential to present.
     App,
-    /// A Remote session: only the installation itself opens the network.
+    /// A remote session: only the installation itself opens the network.
     Installation,
 }
 

@@ -38,7 +38,7 @@ impl UiMount {
     /// Keep this mount's asset base and take the route base from `routes`.
     ///
     /// An embedder that relocates the application's routes, such as a
-    /// bridged Remote page, must not move the static assets the application
+    /// bridged remote page, must not move the static assets the application
     /// was built to load.
     #[must_use]
     pub fn with_routes_from(&self, routes: &Self) -> Self {

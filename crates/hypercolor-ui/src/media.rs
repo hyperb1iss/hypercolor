@@ -1,7 +1,7 @@
 //! Daemon media at `<img>` and `<video>` sites.
 //!
 //! On a local page a daemon media route is an ordinary URL the browser loads
-//! itself. Under a Remote bridge no daemon URL is loadable: the bytes travel
+//! itself. Under a remote bridge no daemon URL is loadable: the bytes travel
 //! through the installed transport as an ordinary request, so they ride the
 //! bridge's streams and may span any number of frames. They are checked
 //! against a raster or video allowlist, both by the declared media type and by
@@ -575,7 +575,7 @@ pub fn direct_media_source(route: &str) -> MediaSource {
 
 /// Follow `route` and render it at a media site.
 ///
-/// A local page gets the daemon URL. Under a Remote bridge each route
+/// A local page gets the daemon URL. Under a remote bridge each route
 /// resolves through the transport into a `blob:` URL this call owns: it is
 /// revoked when the route changes and when the owning component unmounts,
 /// and a fetch still in flight at either moment is cancelled.
