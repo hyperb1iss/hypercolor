@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use hypercolor_types::home_address::HomeAddress;
-use net::guarded_connect::{ConnectionPolicy, Destination};
+use net::guarded_connect::{Access, ConnectionPolicy, Destination};
 use servo::WebViewId;
 use url::Url;
 
@@ -134,20 +134,24 @@ fn host_of(url: &Url) -> Option<String> {
     home_access::address_of(url).map(|address| address.host().to_owned())
 }
 
-/// Whether a page may open this connection.
-fn allows(destination: Destination<'_>, ip: IpAddr) -> bool {
+/// Whether a page may open this connection. One into the home network lasts
+/// as long as the answer that lets it through.
+fn allows(destination: Destination<'_>, ip: IpAddr) -> Access {
     if is_outside_home(ip) {
-        return true;
+        return Access::Allowed;
     }
     let Ok(address) = HomeAddress::new(destination.host, destination.port) else {
-        return false;
+        return Access::Refused;
     };
     let own_api = home_access::is_own_api(ip, destination.port);
-    if destination.home && !own_api && home_access::is_allowed(&address) {
-        return true;
+    if destination.home
+        && !own_api
+        && let Some(answer) = home_access::answer_about(&address)
+    {
+        return Access::AllowedUntil(Box::pin(home_access::until_withdrawn(address, answer)));
     }
     note_refusal(&HomeRefusal { address, own_api });
-    false
+    Access::Refused
 }
 
 fn note_refusal(refusal: &HomeRefusal) {
@@ -193,6 +197,7 @@ impl ChosenPage {
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
+    use std::task::{Context, Waker};
 
     use serde_json::json;
 
@@ -214,9 +219,13 @@ mod tests {
     }
 
     /// Servo's two questions about one connection, in its order.
-    fn connects(webview: WebViewId, host: &str, port: u16, ip: IpAddr) -> bool {
+    fn access(webview: WebViewId, host: &str, port: u16, ip: IpAddr) -> Access {
         let home = (CONNECTION_POLICY.may_reach_home)(webview, host, port);
         (CONNECTION_POLICY.allows)(Destination { host, port, home }, ip)
+    }
+
+    fn connects(webview: WebViewId, host: &str, port: u16, ip: IpAddr) -> bool {
+        !matches!(access(webview, host, port, ip), Access::Refused)
     }
 
     /// The page check cannot refuse a name before it is known to lead home,
@@ -259,6 +268,28 @@ mod tests {
         assert!(!connects(second, "nas.lan", 5000, AT_HOME));
         drop(answers);
         assert!(before.lost_an_answer());
+    }
+
+    #[test]
+    fn a_connection_home_ends_with_the_answer_it_was_opened_with() {
+        let _answers = TestAnswers::allow(&["nas.lan:5000"]);
+        let nas: HomeAddress = "nas.lan:5000".parse().expect("address");
+        let _page = open(webview(8), "http://nas.lan:5000/");
+        let Access::AllowedUntil(mut end) = access(webview(8), "nas.lan", 5000, AT_HOME) else {
+            panic!("a connection home should not be allowed for good");
+        };
+        let mut over = || {
+            let mut context = Context::from_waker(Waker::noop());
+            end.as_mut().poll(&mut context).is_ready()
+        };
+        assert!(!over());
+        let printer = "printer.lan:80".parse().expect("address");
+        home_access::set_allowed([nas.clone(), printer].into());
+        assert!(!over(), "another answer changes nothing here");
+
+        home_access::set_allowed([].into());
+        home_access::set_allowed([nas].into());
+        assert!(over(), "the new answer is not the one it was opened with");
     }
 
     #[test]

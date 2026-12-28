@@ -55,6 +55,12 @@ that `may_reach_home` said yes to therefore get a client of their own, and
 no other page is ever handed a connection from its pool. That client is
 otherwise the same.
 
+The policy can also allow a connection only until something happens, and the
+`GuardedStream` around it then fails every read and write, which closes it.
+Closing the page would not be enough when an owner takes an answer back:
+Servo cannot stop a running script, and one that has a WebSocket goes on
+sending. A request that waits for its answer is not cancelled either.
+
 `document_failed` tells the embedder which address kept a webview's main
 frame from loading. Servo shows an error page for it and reports the load as
 finished.

@@ -28,10 +28,10 @@ use rustls::crypto::CryptoProvider;
 use rustls::{CipherSuite, ClientConfig, NamedGroup, ProtocolVersion};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use servo_config::pref;
-use tokio::net::TcpStream;
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
+use crate::guarded_connect::GuardedStream;
 use crate::hosts::replace_host;
 
 pub const BUF_SIZE: usize = 32768;
@@ -54,10 +54,10 @@ impl ServoHttpConnector {
 }
 
 impl Service<Destination> for ServoHttpConnector {
-    type Response = TokioIo<TcpStream>;
+    type Response = TokioIo<GuardedStream>;
     type Error = ConnectionError;
     type Future =
-        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
+        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<GuardedStream>, ConnectionError>> + Send>>;
 
     fn call(&mut self, dest: Destination) -> Self::Future {
         let home = self.home;
@@ -638,10 +638,10 @@ impl ProxyConnector {
 
 // Just forward everything to the inner type except that we modify the errors returned.
 impl Service<Destination> for ProxyConnector {
-    type Response = TokioIo<TcpStream>;
+    type Response = TokioIo<GuardedStream>;
     type Error = ConnectionError;
     type Future =
-        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
+        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<GuardedStream>, ConnectionError>> + Send>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.client

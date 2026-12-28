@@ -661,7 +661,12 @@ port, for the page of a viewport whose own URL names that host, until the
 page goes to another host. A load takes the owner's answers for its host
 with it, and its page can use no others. A new answer therefore opens the
 page again, and one the owner takes back closes every page that was opened
-with it, also one still loading. Hypercolor's own API cannot be allowed.
+with it, also one still loading and one kept open after it failed to load.
+Hypercolor's own API cannot be allowed.
+
+Servo cannot stop a running script, so a closed page can still use what it
+has open. Every connection to an allowed address therefore ends by itself
+as soon as the owner takes the answer back.
 
 The effect description states this plainly:
 

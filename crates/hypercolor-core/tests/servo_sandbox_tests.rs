@@ -45,7 +45,7 @@ use hypercolor_types::control::{ControlDeltaBatch, ControlId, ControlValue, SetR
 use hypercolor_types::effect::{EffectCategory, EffectId, EffectMetadata, EffectSource};
 use hypercolor_types::effect_network::EffectNetwork;
 use hypercolor_types::home_address::HomeAddress;
-use net::guarded_connect::{ConnectionPolicy, Destination};
+use net::guarded_connect::{Access, ConnectionPolicy, Destination};
 use tokio_tungstenite::tungstenite;
 use uuid::Uuid;
 
@@ -228,7 +228,13 @@ fn greet(
         let _ = stream.set_read_timeout(None);
         if let Ok(mut socket) = tungstenite::accept(stream) {
             held.fetch_add(1, Ordering::SeqCst);
-            while socket.read().is_ok() {}
+            // What a page sends is a greeting too.
+            while let Ok(message) = socket.read() {
+                if message.is_text() {
+                    let mut greetings = recorded.lock().expect("greetings");
+                    greetings.push(message.into_data().to_vec());
+                }
+            }
             held.fetch_sub(1, Ordering::SeqCst);
         }
         return;
@@ -352,8 +358,12 @@ static HOME_NEIGHBOR: LazyLock<Place> =
 
 /// The shipped policy, with one loopback address let through to play the
 /// internet.
-fn allows(destination: Destination<'_>, ip: IpAddr) -> bool {
-    ip == INTERNET || (CONNECTION_POLICY.allows)(destination, ip)
+fn allows(destination: Destination<'_>, ip: IpAddr) -> Access {
+    if ip == INTERNET {
+        Access::Allowed
+    } else {
+        (CONNECTION_POLICY.allows)(destination, ip)
+    }
 }
 
 fn host_file() -> String {
@@ -1192,6 +1202,22 @@ fn dashboard() -> HomeAddress {
     HomeAddress::new("page.home.test", HOME_PLACE.port()).expect("test address")
 }
 
+/// A script that opens a connection home and one to the internet. The first
+/// ends with the owner's answer, the second only with the page.
+fn hold_connections() -> String {
+    format!(
+        "new WebSocket('ws://{}{HELD_SOCKET}');
+new WebSocket('ws://page.open.test:{}{HELD_SOCKET}');",
+        dashboard(),
+        INTERNET_PLACE.port()
+    )
+}
+
+/// How many connections pages hold in both places.
+fn held_connections() -> usize {
+    HOME_PLACE.open_sockets() + INTERNET_PLACE.open_sockets()
+}
+
 /// Every way out, each to a path of its own on the dashboard's address.
 fn at_the_dashboard(scheme: &str) -> String {
     format!("{scheme}://{}/${{way}}", dashboard())
@@ -1408,24 +1434,19 @@ fn hypercolors_own_api_stays_out_of_reach_when_allowed() {
 }
 
 fn an_answer_takes_effect_at_once_both_ways() {
-    serve(
-        "/live",
-        &format!("new WebSocket('ws://{}{HELD_SOCKET}');", dashboard()),
-    );
+    serve("/live", &hold_connections());
     let mut browser = Browser::open(&format!("http://{}/live", dashboard()));
     browser.fail();
     assert!(reached_home().is_empty());
 
     let answers = Answers::allow(&[&dashboard()]);
-    browser.render_until(|| HOME_PLACE.open_sockets() == 1);
+    browser.render_until(|| held_connections() == 2);
     browser.show();
     assert_eq!(browser.failure(), None);
 
     drop(answers);
     // Nothing renders here. A viewport out of sight has to close as well.
-    wait_until("the page kept its connection home", || {
-        HOME_PLACE.open_sockets() == 0
-    });
+    wait_until("the page kept its connections", || held_connections() == 0);
     HOME_PLACE.forget();
     assert!(
         !shows(&browser.render()),
@@ -1481,20 +1502,15 @@ fn an_ip_address_at_home_can_be_allowed_too() {
 /// The owner can change their mind twice before the viewport draws again. The
 /// page from before still has to go, and the viewport has to load a new one.
 fn allowing_again_right_after_stopping_loads_a_new_page() {
-    serve(
-        "/again",
-        &format!("new WebSocket('ws://{}{HELD_SOCKET}');", dashboard()),
-    );
+    serve("/again", &hold_connections());
     let answers = Answers::allow(&[&dashboard()]);
     let mut browser = Browser::open(&format!("http://{}/again", dashboard()));
-    browser.render_until(|| HOME_PLACE.open_sockets() == 1);
+    browser.render_until(|| held_connections() == 2);
 
     drop(answers);
-    wait_until("the page kept its connection home", || {
-        HOME_PLACE.open_sockets() == 0
-    });
+    wait_until("the page kept its connections", || held_connections() == 0);
     let mut answers = Answers::allow(&[&dashboard()]);
-    browser.render_until(|| HOME_PLACE.open_sockets() == 1);
+    browser.render_until(|| held_connections() == 2);
 
     // Servo often notices Stop before Allow follows. Only when both have
     // happened by then does it matter that the answer was gone in between.
@@ -1502,11 +1518,11 @@ fn allowing_again_right_after_stopping_loads_a_new_page() {
         drop(answers);
         answers = Answers::allow(&[&dashboard()]);
         wait_until("a page outlived the answer it was opened with", || {
-            HOME_PLACE.open_sockets() == 0
+            held_connections() == 0
         });
         wait_until("no new page was loaded", || {
             browser.render();
-            HOME_PLACE.open_sockets() == 1
+            held_connections() == 2
         });
     }
     assert_eq!(browser.failure(), None);
@@ -1518,11 +1534,12 @@ fn a_page_still_opening_ends_with_its_answer() {
     serve(
         "/never-done",
         &format!(
-            "new WebSocket('ws://{}{HELD_SOCKET}');
+            "{}
 const script = document.createElement('script');
-script.src = '{HELD_STREAM}';
+script.src = 'http://page.open.test:{}{HELD_STREAM}';
 document.body.append(script);",
-            dashboard()
+            hold_connections(),
+            INTERNET_PLACE.port()
         ),
     );
     let mut answers = Answers::allow(&[&dashboard()]);
@@ -1530,14 +1547,12 @@ document.body.append(script);",
     for _ in 0..10 {
         wait_until("the page did not start to load", || {
             browser.render();
-            HOME_PLACE.open_sockets() == 2
+            held_connections() == 3
         });
         drop(answers);
         let stopped = Instant::now();
         answers = Answers::allow(&[&dashboard()]);
-        wait_until("the page kept its connections home", || {
-            HOME_PLACE.open_sockets() == 0
-        });
+        wait_until("the page kept its connections", || held_connections() == 0);
         // Servo gives up on the page by itself in the end.
         assert!(
             stopped.elapsed() < Duration::from_secs(2),
@@ -1546,6 +1561,71 @@ document.body.append(script);",
         );
     }
     assert_eq!(browser.failure(), None);
+}
+
+/// A page that fails to load stays open if a script keeps it busy, so that a
+/// refresh can wait for the script. Nothing shows that page, but it still runs.
+fn a_page_that_failed_to_load_ends_with_its_answer() {
+    serve(
+        "/late",
+        &format!(
+            "{}
+const script = document.createElement('script');
+script.src = '{HELD_STREAM}';
+document.body.append(script);
+setTimeout(() => {{ while (performance.now() < 12000); }}, 500);",
+            hold_connections()
+        ),
+    );
+    let answers = Answers::allow(&[&dashboard()]);
+    let mut browser = Browser::open(&format!("http://{}/late", dashboard()));
+    browser.fail();
+    browser.render_for(Duration::from_millis(500));
+    assert_eq!(held_connections(), 3, "the page is still open");
+
+    drop(answers);
+    wait_until("the page outlived its answer", || held_connections() == 0);
+    let failure = browser.fail();
+    assert!(!failure.contains("busy"), "{failure}");
+    assert!(failure.contains("home network"), "{failure}");
+}
+
+/// A script that never pauses goes on after its page closed, since Servo cannot
+/// stop it. Its ways home have to end regardless.
+fn a_busy_page_falls_silent_when_its_answer_ends() {
+    serve(
+        "/chatty",
+        &format!(
+            "const script = document.createElement('script');
+script.src = '{HELD_STREAM}';
+document.body.append(script);
+const socket = new WebSocket('ws://{}{HELD_SOCKET}');
+socket.onopen = () => {{
+    for (;;) {{
+        const pause = performance.now() + 20;
+        while (performance.now() < pause);
+        socket.send('still here');
+        fetch('/again');
+    }}
+}};",
+            dashboard()
+        ),
+    );
+    let answers = Answers::allow(&[&dashboard()]);
+    let mut browser = Browser::open(&format!("http://{}/chatty", dashboard()));
+    browser.set("refresh_interval", ControlValue::Float(1000.0));
+    browser.fail();
+    let talks = || {
+        let before = HOME_PLACE.connections();
+        thread::sleep(Duration::from_millis(500));
+        HOME_PLACE.connections() - before
+    };
+    assert!(talks() > 5, "the page talks to its host");
+
+    drop(answers);
+    browser.render_for(Duration::from_millis(500));
+    assert_eq!(talks(), 0, "messages after the owner stopped the page");
+    assert_eq!(HOME_PLACE.open_sockets(), 0);
 }
 
 /// A page can be ready before the viewport draws again, and the owner change
@@ -1579,10 +1659,7 @@ fn a_page_from_before_stopping_never_shows() {
 
 /// The page of the last URL shows until the next one is ready.
 fn stopping_ends_a_page_that_is_about_to_be_replaced() {
-    serve(
-        "/outgoing",
-        &format!("new WebSocket('ws://{}{HELD_SOCKET}');", dashboard()),
-    );
+    serve("/outgoing", &hold_connections());
     serve("/slow-next", "");
     let answers = Answers::allow(&[&dashboard()]);
     let mut browser = Browser::open(&format!("http://{}/outgoing", dashboard()));
@@ -1594,18 +1671,17 @@ fn stopping_ends_a_page_that_is_about_to_be_replaced() {
     assert!(shows(&browser.render()), "the page still shows");
 
     drop(answers);
-    wait_until("the page kept its connection home", || {
-        HOME_PLACE.open_sockets() == 0
-    });
+    wait_until("the page kept its connections", || held_connections() == 0);
     assert!(!shows(&browser.render()), "the page is gone");
     browser.show();
     assert_eq!(browser.failure(), None);
 }
 
-/// Nothing loads such a page again by itself. Its owner can.
+/// A refresh waits for as long as the script keeps the page busy. A new answer
+/// does not ask the page.
 fn an_answer_is_a_new_attempt_after_a_script_that_never_paused() {
     serve("/endless-at-home", "for (;;) {}");
-    let answers = Answers::allow(&[&dashboard()]);
+    let _answers = Answers::allow(&[&dashboard()]);
     let mut browser = Browser::open(&format!("http://{}/endless-at-home", dashboard()));
     browser.set("refresh_interval", ControlValue::Float(0.1));
     browser.fail();
@@ -1613,8 +1689,8 @@ fn an_answer_is_a_new_attempt_after_a_script_that_never_paused() {
     assert_eq!(HOME_PLACE.paths(), ["/endless-at-home"]);
 
     serve("/endless-at-home", "");
-    drop(answers);
-    let _answers = Answers::allow(&[&dashboard()]);
+    let neighbor = HomeAddress::new("page.home.test", HOME_NEIGHBOR.port()).expect("test address");
+    let _answers = Answers::allow(&[&dashboard(), &neighbor]);
     browser.show();
     assert_eq!(browser.failure(), None);
 }
@@ -1805,6 +1881,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_page_still_opening_ends_with_its_answer",
         a_page_still_opening_ends_with_its_answer,
+    ),
+    (
+        "a_page_that_failed_to_load_ends_with_its_answer",
+        a_page_that_failed_to_load_ends_with_its_answer,
+    ),
+    (
+        "a_busy_page_falls_silent_when_its_answer_ends",
+        a_busy_page_falls_silent_when_its_answer_ends,
     ),
     (
         "a_page_from_before_stopping_never_shows",

@@ -9,15 +9,20 @@
 //! host names that resolve to a private address, answers that change between
 //! two lookups, and redirects.
 
+use std::future::Future;
 use std::io;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::OnceLock;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use hyper_util::client::legacy::connect::{Connected, Connection};
 use net_traits::request::Request;
 use servo_base::id::WebViewId;
 use servo_config::pref;
 use servo_url::ServoUrl;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::request_interceptor::is_for_main_frame;
@@ -33,11 +38,19 @@ pub struct Destination<'a> {
     pub home: bool,
 }
 
+/// The embedder's answer about one connection.
+pub enum Access {
+    Refused,
+    Allowed,
+    /// Allowed until this is done. The connection ends then.
+    AllowedUntil(Pin<Box<dyn Future<Output = ()> + Send>>),
+}
+
 /// What the embedder decides about the connections pages open.
 #[derive(Clone, Copy)]
 pub struct ConnectionPolicy {
     /// Whether a page may connect to an address its destination resolved to.
-    pub allows: fn(Destination<'_>, IpAddr) -> bool,
+    pub allows: fn(Destination<'_>, IpAddr) -> Access,
     /// Whether the page in a webview may reach this host and port on the home
     /// network.
     pub may_reach_home: fn(WebViewId, &str, u16) -> bool,
@@ -85,6 +98,84 @@ pub(crate) fn note_failed_load(request: &Request, url: &ServoUrl) {
     }
 }
 
+/// A connection a page opened, which ends when the policy says so.
+///
+/// Closing the page is not enough for that. Servo cannot stop a running
+/// script, so the script goes on using the connections it has, and a request
+/// that waits for its answer is not cancelled either.
+pub struct GuardedStream {
+    stream: TcpStream,
+    access: Access,
+}
+
+impl GuardedStream {
+    /// Fails once the connection is no longer allowed. Until then, the task
+    /// that polls is woken for it.
+    fn poll_access(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        if let Access::AllowedUntil(end) = &mut self.access &&
+            end.as_mut().poll(cx).is_ready()
+        {
+            self.access = Access::Refused;
+        }
+        match self.access {
+            Access::Refused => Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "pages may no longer connect to this address",
+            )),
+            Access::Allowed | Access::AllowedUntil(_) => Ok(()),
+        }
+    }
+}
+
+impl AsyncRead for GuardedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.poll_access(cx)?;
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for GuardedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.poll_access(cx)?;
+        Pin::new(&mut self.stream).poll_write(cx, bytes)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        self.poll_access(cx)?;
+        Pin::new(&mut self.stream).poll_write_vectored(cx, bytes)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+impl Connection for GuardedStream {
+    fn connected(&self) -> Connected {
+        self.stream.connected()
+    }
+}
+
 /// Resolve `dialed_host` and connect to the first address that is allowed and
 /// answers. The address that was checked is the address that is dialed.
 ///
@@ -93,15 +184,17 @@ pub(crate) fn note_failed_load(request: &Request, url: &ServoUrl) {
 pub(crate) async fn connect(
     destination: Destination<'_>,
     dialed_host: &str,
-) -> io::Result<TcpStream> {
+) -> io::Result<GuardedStream> {
     let dialed_host = dialed_host.trim_start_matches('[').trim_end_matches(']');
     let timeout = Duration::from_secs(pref!(network_connection_timeout));
     let mut last_error = None;
     for address in tokio::net::lookup_host((dialed_host, destination.port)).await? {
-        if !CONNECTION_POLICY
+        let access = CONNECTION_POLICY
             .get()
-            .is_some_and(|policy| (policy.allows)(destination, address.ip()))
-        {
+            .map_or(Access::Refused, |policy| {
+                (policy.allows)(destination, address.ip())
+            });
+        if matches!(access, Access::Refused) {
             last_error = Some(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "pages may not connect to this address",
@@ -109,7 +202,7 @@ pub(crate) async fn connect(
             continue;
         }
         match tokio::time::timeout(timeout, TcpStream::connect(address)).await {
-            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Ok(stream)) => return Ok(GuardedStream { stream, access }),
             Ok(Err(error)) => last_error = Some(error),
             Err(_) => last_error = Some(io::ErrorKind::TimedOut.into()),
         }

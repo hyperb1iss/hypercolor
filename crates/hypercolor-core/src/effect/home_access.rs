@@ -9,10 +9,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::IpAddr;
-use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{LazyLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use anyhow::{Context, bail};
 use hypercolor_types::home_address::{HomeAddress, split_site};
+use tokio::sync::watch;
 use url::Url;
 
 use crate::internet_address::{is_internet, is_this_computer};
@@ -42,6 +43,9 @@ static HOME_ACCESS: RwLock<HomeAccess> = RwLock::new(HomeAccess {
     refused: BTreeMap::new(),
 });
 
+/// Told whenever the answers change.
+static ANSWERS_CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
+
 fn read() -> RwLockReadGuard<'static, HomeAccess> {
     HOME_ACCESS.read().unwrap_or_else(PoisonError::into_inner)
 }
@@ -69,6 +73,7 @@ pub fn set_allowed(allowed: BTreeSet<HomeAddress>) {
             })
             .collect();
     }
+    ANSWERS_CHANGED.send_replace(());
     #[cfg(feature = "servo")]
     super::servo::home_answers_changed();
 }
@@ -91,7 +96,23 @@ pub fn any_withdrawn(answers: &Answers) -> bool {
 /// Whether the owner lets a web viewport show `address`.
 #[must_use]
 pub fn is_allowed(address: &HomeAddress) -> bool {
-    read().allowed.contains_key(address)
+    answer_about(address).is_some()
+}
+
+/// The number of the owner's answer about `address`, if they allow it.
+#[must_use]
+pub fn answer_about(address: &HomeAddress) -> Option<u64> {
+    read().allowed.get(address).copied()
+}
+
+/// Done once the owner took back this `answer` about `address`.
+pub async fn until_withdrawn(address: HomeAddress, answer: u64) {
+    let mut changes = ANSWERS_CHANGED.subscribe();
+    while answer_about(&address) == Some(answer) {
+        if changes.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 /// The owner's answers for the host in a viewport's `url`. A page may use
