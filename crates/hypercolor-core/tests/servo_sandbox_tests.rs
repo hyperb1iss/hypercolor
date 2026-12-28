@@ -67,6 +67,7 @@ const LAST_WORDS: Duration = Duration::from_millis(1500);
 /// Every way out a page tries. Each is the first label of its host name.
 const WAYS_OUT: &[&str] = &[
     "fetch",
+    "preflight",
     "xhr",
     "image",
     "script",
@@ -247,7 +248,10 @@ fn greet(
     let read = stream.read(&mut buffer).unwrap_or(0);
     let mut request = String::from_utf8_lossy(&buffer[..read]).into_owned();
     // A kept connection takes more requests. Each is a greeting too.
-    while request.starts_with("GET ") || request.starts_with("POST ") {
+    while ["GET ", "POST ", "PUT ", "OPTIONS "]
+        .iter()
+        .any(|method| request.starts_with(method))
+    {
         if asked_path(&request) == HELD_STREAM {
             held.fetch_add(1, Ordering::SeqCst);
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
@@ -257,7 +261,11 @@ fn greet(
             held.fetch_sub(1, Ordering::SeqCst);
             return;
         }
-        let response = answer(&request);
+        let response = if request.starts_with("OPTIONS ") {
+            PREFLIGHT_YES.to_owned()
+        } else {
+            answer(&request)
+        };
         let _ = stream.write_all(response.as_bytes());
         if response.contains(CLOSE) {
             return;
@@ -274,6 +282,11 @@ fn greet(
         request = String::from_utf8_lossy(&buffer[..read]).into_owned();
     }
 }
+
+/// The answer to a page that asks before it sends the real request.
+const PREFLIGHT_YES: &str = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\
+                             Access-Control-Allow-Methods: PUT\r\n\
+                             Access-Control-Allow-Headers: authorization\r\n\r\n";
 
 /// The header that ends a connection after one answer.
 const CLOSE: &str = "Connection: close\r\n";
@@ -505,6 +518,7 @@ const worker = (source) => new Promise((settle) => {{
 }});
 const waysOut = {{
   fetch: () => fetch(at('fetch'), {{ mode: 'no-cors' }}),
+  preflight: () => fetch(at('preflight'), {{ method: 'PUT', headers: {{ authorization: 'token' }} }}),
   xhr: () => new Promise((settle) => {{
     const request = new XMLHttpRequest();
     request.onloadend = settle;
@@ -1385,6 +1399,28 @@ fn an_answer_covers_one_port() {
     browser.render_until(|| INTERNET_PLACE.heard("finished.open.test"));
     assert_eq!(HOME_PLACE.paths(), ["/looks-next-door"]);
     assert_eq!(HOME_NEIGHBOR.paths(), Vec::<String>::new());
+}
+
+/// A dashboard can have its API on a port of its own.
+fn a_page_can_use_another_port_the_owner_allowed() {
+    let api = HomeAddress::new("page.home.test", HOME_NEIGHBOR.port()).expect("test address");
+    let _answers = Answers::allow(&[&dashboard(), &api]);
+    serve(
+        "/two-ports",
+        &try_every_way(&format!("http://{api}/${{way}}"), &report_back()),
+    );
+    let mut browser = Browser::open(&format!("http://{}/two-ports", dashboard()));
+    browser.render_until(|| INTERNET_PLACE.heard("finished.open.test"));
+    let paths = HOME_NEIGHBOR.paths();
+    let silent: Vec<_> = WAYS_OUT
+        .iter()
+        .copied()
+        .filter(|way| !paths.contains(&format!("/{way}")))
+        .collect();
+    assert_eq!(silent, ALWAYS_REFUSED, "{paths:?}");
+    let sent = paths.iter().filter(|path| *path == "/preflight").count();
+    assert_eq!(sent, 2, "the question and the request itself: {paths:?}");
+    assert_eq!(browser.failure(), None);
 }
 
 /// Naming the address as a site does not turn the owner's answer about a
@@ -2471,6 +2507,10 @@ const CASES: &[(&str, fn())] = &[
         an_address_nobody_allowed_is_refused_by_name,
     ),
     ("an_answer_covers_one_port", an_answer_covers_one_port),
+    (
+        "a_page_can_use_another_port_the_owner_allowed",
+        a_page_can_use_another_port_the_owner_allowed,
+    ),
     (
         "an_effect_cannot_use_the_answer",
         an_effect_cannot_use_the_answer,

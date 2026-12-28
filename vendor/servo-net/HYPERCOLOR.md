@@ -33,9 +33,9 @@ connection knows the address, and Servo gives embedders no say there.
 
 Files: `guarded_connect.rs` (new), `lib.rs`, `connector.rs`
 (`ServoHttpConnector` and `create_http_client`), `http_loader.rs`
-(`HttpState.tls_config` and `http_network_fetch`), `resource_thread.rs`,
-`websocket_loader.rs`, `tests/main.rs`, and `hosts.rs` (its table can be
-replaced from outside, for tests in which a name moves).
+(`HttpState.tls_config`, `http_network_fetch`, and `cors_preflight_fetch`),
+`resource_thread.rs`, `websocket_loader.rs`, `tests/main.rs`, and `hosts.rs`
+(its table can be replaced from outside, for tests in which a name moves).
 
 `servo-net` opens TCP connections in two places, the HTTP connector and the
 WebSocket loader, and no other Servo 0.9.0 crate this build enables opens
@@ -58,7 +58,8 @@ started it, so the origin has to do without that. A request that came by way
 of another site is not from the host either, and an opaque origin, such as a
 sandboxed frame's, belongs to no host. The embedder's own loads count as the
 host's because patch 3 in `vendor/servo-script` gives them the origin of their
-address.
+address. A CORS preflight had no client at all. It now has that of the request
+it is sent for.
 
 `connected` tells the policy where a connection leads once it is open. The
 embedder ends a page's way home once the page's host has led to the internet.

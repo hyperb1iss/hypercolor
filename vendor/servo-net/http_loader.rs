@@ -2574,6 +2574,9 @@ async fn cors_preflight_fetch(request: &Request, context: &FetchContext) -> Resp
     .url_list(request.url_list.clone())
     .build();
 
+    // Hypercolor: `guarded_connect` goes by the client to tell who asks.
+    preflight.client = request.client.clone();
+
     // Step 2. Append (`Accept`, `*/*`) to preflight’s header list.
     preflight
         .headers
