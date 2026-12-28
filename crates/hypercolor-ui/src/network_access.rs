@@ -128,7 +128,8 @@ impl HomeAddressNotice {
     }
 }
 
-/// What to tell the owner, the refused address first.
+/// What to tell the owner, the refused address first. An answer does not
+/// count for an address that turned out to be Hypercolor's own.
 #[must_use]
 pub fn home_address_notices(addresses: &WebViewportHomeAddresses) -> Vec<HomeAddressNotice> {
     let refused = addresses.refused.iter().map(|refused| {
@@ -142,6 +143,12 @@ pub fn home_address_notices(addresses: &WebViewportHomeAddresses) -> Vec<HomeAdd
     let allowed = addresses
         .allowed
         .iter()
+        .filter(|allowed| {
+            addresses
+                .refused
+                .as_ref()
+                .is_none_or(|refused| refused.address != **allowed)
+        })
         .cloned()
         .map(HomeAddressNotice::Allowed);
     refused.chain(allowed).collect()

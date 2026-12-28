@@ -219,7 +219,8 @@ pub fn site_of(url: &str) -> Option<HomeAddress> {
 /// The address at home that a viewport given `url` is refused.
 ///
 /// Nothing is resolved here. A name that leads home is known once a viewport
-/// was refused it.
+/// was refused it. An answer ends that, except where Hypercolor's own API
+/// answers: its port can change after the owner allowed the address.
 #[must_use]
 pub fn refusal_for(url: &str) -> Option<HomeRefusal> {
     let site = site_of(url)?;
@@ -228,8 +229,7 @@ pub fn refusal_for(url: &str) -> Option<HomeRefusal> {
         .get(&site)
         .map(|(refusal, _)| refusal.clone());
     known
-        // The answer can be newer than the refusal.
-        .filter(|refusal| !is_allowed(&refusal.address))
+        .filter(|refusal| refusal.own_api || !is_allowed(&refusal.address))
         .or_else(|| {
             check_viewport_url(&normalize_url_input(url))
                 .err()?
@@ -548,6 +548,20 @@ mod tests {
         assert_eq!(refusal_for(url), Some(refusal));
         drop(second);
         assert_eq!(refusal_for(url), None);
+    }
+
+    #[test]
+    fn an_answer_ends_a_refusal_unless_the_address_is_hypercolors_own() {
+        let url = "http://answered-viewport.lan:8123/";
+        let _answers = TestAnswers::allow(&["answered-viewport.lan:8123"]);
+        for own_api in [false, true] {
+            let refusal = HomeRefusal {
+                address: address("answered-viewport.lan:8123"),
+                own_api,
+            };
+            let _viewport = RefusedViewport::new(url, refusal.clone());
+            assert_eq!(refusal_for(url), own_api.then_some(refusal));
+        }
     }
 
     #[test]

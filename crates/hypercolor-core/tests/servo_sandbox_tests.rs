@@ -1466,11 +1466,18 @@ fn hypercolors_own_api_stays_out_of_reach_when_allowed() {
         HomeAddress::new("finished.home.test", HOME_NEIGHBOR.port()).expect("test address");
     let _answers = Answers::allow(&[&address]);
     home_access::set_api_ports([address.port()]);
-    let mut browser = Browser::open(&format!("http://{address}/dashboard"));
+    let url = format!("http://{address}/dashboard");
+    let mut browser = Browser::open(&url);
     let failure = browser.fail();
+    let told = home_access::refusal_for(&url);
     home_access::set_api_ports([]);
     assert!(reached_home().is_empty(), "{:?}", HOME_NEIGHBOR.paths());
     assert!(failure.contains("belongs to Hypercolor"), "{failure}");
+    let own_api = HomeRefusal {
+        address,
+        own_api: true,
+    };
+    assert_eq!(told, Some(own_api), "the answer from before hides nothing");
 }
 
 fn an_answer_takes_effect_at_once_both_ways() {

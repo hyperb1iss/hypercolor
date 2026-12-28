@@ -96,12 +96,10 @@ impl EffectContext {
         let Some(site) = home_access::site_of(url) else {
             return WebViewportHomeAddresses::default();
         };
-        let refused = home_access::refusal_for(url)
-            .filter(|refusal| refusal.own_api || !allowed.contains(&refusal.address))
-            .map(|refusal| RefusedHomeAddress {
-                address: refusal.address,
-                can_allow: !refusal.own_api,
-            });
+        let refused = home_access::refusal_for(url).map(|refusal| RefusedHomeAddress {
+            address: refusal.address,
+            can_allow: !refusal.own_api,
+        });
         WebViewportHomeAddresses {
             allowed: allowed
                 .into_iter()

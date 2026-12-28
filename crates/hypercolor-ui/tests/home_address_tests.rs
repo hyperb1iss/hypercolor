@@ -68,6 +68,25 @@ fn hypercolors_own_address_is_never_a_question() {
 }
 
 #[test]
+fn an_older_answer_is_not_shown_for_hypercolors_own_address() {
+    let own = address("desktop.lan:8123");
+    let addresses = WebViewportHomeAddresses {
+        allowed: vec![own.clone(), address("desktop.lan:3000")],
+        refused: Some(RefusedHomeAddress {
+            address: own.clone(),
+            can_allow: false,
+        }),
+    };
+    assert_eq!(
+        home_address_notices(&addresses),
+        [
+            HomeAddressNotice::OwnApi(own),
+            HomeAddressNotice::Allowed(address("desktop.lan:3000")),
+        ]
+    );
+}
+
+#[test]
 fn a_refused_viewport_says_what_to_do_about_it() {
     let nas = address("nas.lan:5000");
     assert_eq!(
