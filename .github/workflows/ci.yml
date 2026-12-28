@@ -644,7 +644,7 @@ jobs:
             -E 'test(/^(macos_bundle|macho_cdhash)::/)'
           ./scripts/cargo-cache-build.sh \
             cargo nextest run --locked --no-tests=fail \
-            -p hypercolor --test macos_launcher_role_tests
+            -p hypercolor --test macos_launcher_role_tests --test skill_tests
 
       # Only the official release builds the adoption code, so this is where
       # it compiles; no other lane sets the feature.
