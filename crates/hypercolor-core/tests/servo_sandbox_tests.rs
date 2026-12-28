@@ -1887,6 +1887,34 @@ fn the_answer_ends_when_the_page_leaves() {
     assert_eq!(HOME_PLACE.paths(), ["/leaves"]);
 }
 
+/// The next site can take its time to answer, and the page runs until then.
+fn what_a_page_has_open_at_home_ends_when_it_leaves() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    let internet = format!("page.open.test:{}", INTERNET_PLACE.port());
+    serve(
+        "/leaves-with-sockets",
+        &format!(
+            "const opened = ['{}', '{internet}'].map((place) => new Promise((open) => {{
+  new WebSocket(`ws://${{place}}{HELD_SOCKET}`).onopen = open;
+}}));
+Promise.all(opened).then(() => {{ location.href = 'http://{internet}/slow-goodbye'; }});",
+            dashboard()
+        ),
+    );
+    serve("/slow-goodbye", "");
+    let mut browser = Browser::open(&format!("http://{}/leaves-with-sockets", dashboard()));
+    wait_until("the page did not leave", || {
+        browser.render();
+        INTERNET_PLACE.paths().contains(&"/slow-goodbye".to_owned())
+    });
+    browser.render_for(SLOW / 2);
+    assert_eq!(INTERNET_PLACE.open_sockets(), 1, "the page still runs");
+    assert_eq!(HOME_PLACE.open_sockets(), 0);
+
+    browser.show();
+    assert_eq!(browser.failure(), None);
+}
+
 /// The page being replaced stays alive until the next one has loaded.
 fn a_site_cannot_use_the_answer_while_the_next_page_loads() {
     let _answers = Answers::allow(&[&dashboard()]);
@@ -2502,6 +2530,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "the_answer_ends_when_the_page_leaves",
         the_answer_ends_when_the_page_leaves,
+    ),
+    (
+        "what_a_page_has_open_at_home_ends_when_it_leaves",
+        what_a_page_has_open_at_home_ends_when_it_leaves,
     ),
     (
         "a_site_cannot_use_the_answer_while_the_next_page_loads",

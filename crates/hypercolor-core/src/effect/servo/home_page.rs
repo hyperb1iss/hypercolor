@@ -38,10 +38,9 @@ pub(super) struct ChosenPage {
     answers: Answers,
     /// What connections to this host are known by, and kept in.
     connections: Arc<HomePage>,
-    /// Set once this host led to the internet. Whoever answers there wrote
-    /// what runs on the page now, and could point the name at anything at
-    /// home next.
-    led_outside: watch::Sender<bool>,
+    /// Set once this page may connect to nothing more at home, which also ends
+    /// what it has open there. Its main frame left, or its host led outside.
+    way_home_over: watch::Sender<bool>,
     /// Set once the main frame has gone to another host. The page there was
     /// not the owner's choice, and neither is one it leads back to.
     left: AtomicBool,
@@ -75,7 +74,7 @@ impl ChosenPage {
             host: host_of(url),
             answers,
             connections: Arc::new(HomePage::new(number)),
-            led_outside: watch::Sender::new(false),
+            way_home_over: watch::Sender::new(false),
             left: AtomicBool::new(false),
             refused: Mutex::new(Vec::new()),
             failed_document: Mutex::new(None),
@@ -139,13 +138,17 @@ impl ChosenPage {
         self.answers
             .get(address)
             .copied()
-            .filter(|_| self.is_the_owners_choice() && !*self.led_outside.borrow())
+            .filter(|_| self.is_the_owners_choice() && !*self.way_home_over.borrow())
     }
 
     /// The main frame is about to load `url`.
+    ///
+    /// The page there now runs on until the next one has loaded, which can
+    /// take as long as another site likes.
     pub(super) fn main_frame_goes_to(&self, url: &Url) {
         if host_of(url) != self.host {
             self.left.store(true, Ordering::Release);
+            self.way_home_over.send_replace(true);
         }
     }
 
@@ -191,8 +194,8 @@ fn host_of(url: &Url) -> Option<String> {
 }
 
 /// Whether a page may open this connection. One into the home network ends
-/// with the answer that lets it through, with the page, and once the page's
-/// host leads outside.
+/// with the answer that lets it through, with the page, and once the page has
+/// left its host or that host leads outside.
 fn allows(destination: Destination<'_>, ip: IpAddr) -> Access {
     access_to(destination, ip, whereabouts(ip))
 }
@@ -213,11 +216,11 @@ fn access_to(destination: Destination<'_>, ip: IpAddr, whereabouts: Whereabouts)
         && let Some(page) = ChosenPage::numbered(asker.page)
         && let Some(answer) = page.answer_for(&address)
     {
-        let led_outside = page.led_outside.subscribe();
+        let way_home_over = page.way_home_over.subscribe();
         return Access::AllowedUntil(Box::pin(async move {
             tokio::select! {
                 () = home_access::until_withdrawn(address, answer) => {}
-                () = until_outside_or_gone(led_outside) => {}
+                () = until_over_or_gone(way_home_over) => {}
             }
         }));
     }
@@ -239,12 +242,14 @@ fn note_refusal(refusal: &HomeRefusal) {
     }
 }
 
-/// Done once the page's host has led outside, or the page is gone.
-async fn until_outside_or_gone(mut led_outside: watch::Receiver<bool>) {
-    let _ = led_outside.wait_for(|outside| *outside).await;
+/// Done once the page has no way home any more, or is gone.
+async fn until_over_or_gone(mut way_home_over: watch::Receiver<bool>) {
+    let _ = way_home_over.wait_for(|over| *over).await;
 }
 
 /// A page keeps its way home only while its own host never led out of it.
+/// Whoever answers outside wrote what runs on the page now, and could point
+/// the name at anything at home next.
 ///
 /// This counts for every port, and for what the page embeds from elsewhere: a
 /// frame can hold a page from the host too, which is then as good as this one.
@@ -257,7 +262,7 @@ fn note_where_it_led(destination: Destination<'_>, whereabouts: Whereabouts) {
         && let Some(asker) = destination.asker
         && let Some(page) = ChosenPage::numbered(asker.page)
     {
-        page.led_outside.send_replace(true);
+        page.way_home_over.send_replace(true);
     }
 }
 
@@ -413,6 +418,21 @@ mod tests {
             is_over(&mut end),
             "the new answer is not the one it was opened with"
         );
+    }
+
+    #[test]
+    fn a_connection_home_ends_when_the_page_leaves_its_host() {
+        let _answers = TestAnswers::allow(&["nas.lan:5000"]);
+        let page = open(webview(16), "http://nas.lan:5000/");
+        let Access::AllowedUntil(mut end) = access(webview(16), "nas.lan", 5000, AT_HOME) else {
+            panic!("the owner allowed this address");
+        };
+        page.main_frame_goes_to(&Url::parse("http://nas.lan:5000/next").expect("URL"));
+        assert!(!is_over(&mut end), "that is still its host");
+        assert!(connects(webview(16), "nas.lan", 5000, AT_HOME));
+
+        page.main_frame_goes_to(&Url::parse("https://example.com/").expect("URL"));
+        assert!(is_over(&mut end));
     }
 
     /// Looking a name up takes a while, and the owner can choose Stop and Allow

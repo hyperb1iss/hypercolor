@@ -686,8 +686,9 @@ viewport loads again. The page itself stays, since a name may well lead
 elsewhere on another network.
 
 Servo cannot stop a running script, so a closed page can still use what it
-has open. Every connection to an allowed address therefore ends by itself
-as soon as the owner takes the answer back or the page is gone.
+has open, and a page that leaves runs on until the next one has loaded. Every
+connection to an allowed address therefore ends by itself as soon as the owner
+takes the answer back, the page leaves for another host, or the page is gone.
 
 The effect description states this plainly:
 
