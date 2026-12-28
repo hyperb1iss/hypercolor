@@ -359,6 +359,7 @@ impl WsManager {
         // connected reads as healthy until its next health transition. A
         // health snapshot in `hello`/`list_layers` is the daemon-side fix.
         let (layer_health, set_layer_health) = signal(HashMap::<String, LayerHealth>::new());
+        let failed_layer = StoredValue::new(None);
         let (audio_level, set_audio_level) = signal(AudioLevel::default());
         let (preview_target_fps, set_preview_target_fps) = signal(0_u32);
         let (wanted_preview_zone, set_preview_zone) = signal(None::<String>);
@@ -770,6 +771,7 @@ impl WsManager {
                             &set_last_input_source_status_event,
                             &set_last_service_identity_event,
                             &set_layer_health,
+                            failed_layer,
                             &set_audio_level,
                             &set_engine_preview_target,
                             &set_preview_target_fps,

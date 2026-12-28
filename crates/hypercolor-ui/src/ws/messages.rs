@@ -497,32 +497,36 @@ pub struct EffectErrorHint {
     pub effect_id: String,
     pub error: String,
     pub fallback: Option<String>,
+    /// The health key of the layer this is about, when a layer failed.
+    pub layer: Option<String>,
 }
 
 impl EffectErrorHint {
-    /// Whether this is the error of a layer that failed for `reason`, which
-    /// the daemon puts at the end of it.
+    /// Say which layer this is about. The daemon reports a layer's failure
+    /// right before the error, which ends with the same reason.
+    #[must_use]
+    pub fn about(mut self, failed: Option<FailedLayer>) -> Self {
+        self.layer = failed
+            .filter(|failed| self.error.ends_with(&failed.reason))
+            .map(|failed| failed.key);
+        self
+    }
+
+    /// Whether this is over once the layer at `key` no longer fails.
     ///
-    /// Once a fallback took the effect's place, what happened to the effect
+    /// After a fallback took the effect's place, what happened to the effect
     /// stays news, whatever plays there now.
     #[must_use]
-    pub fn is_about_failure(&self, reason: &str) -> bool {
-        self.fallback.as_deref().is_none_or(str::is_empty) && self.error.ends_with(reason)
+    pub fn ends_with_layer(&self, key: &str) -> bool {
+        self.fallback.as_deref().is_none_or(str::is_empty) && self.layer.as_deref() == Some(key)
     }
 }
 
-/// Take in one layer's health. Returns why the layer had failed when it no
-/// longer does.
-pub fn note_layer_health(
-    layers: &mut HashMap<String, LayerHealth>,
-    key: String,
-    health: LayerHealth,
-) -> Option<String> {
-    let failed = matches!(health, LayerHealth::Failed { .. });
-    match layers.insert(key, health) {
-        Some(LayerHealth::Failed { reason }) if !failed => Some(reason),
-        _ => None,
-    }
+/// The last layer that was reported as failed, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedLayer {
+    pub key: String,
+    pub reason: String,
 }
 
 /// Hint from an `extension_state_changed` event: a daemon extension's owned
@@ -955,6 +959,7 @@ pub(super) fn handle_json_message(
     set_last_input_source_status_event: &WriteSignal<Option<InputSourceStatusEventHint>>,
     set_last_service_identity_event: &WriteSignal<Option<ServiceIdentityEventHint>>,
     set_layer_health: &WriteSignal<HashMap<String, LayerHealth>>,
+    failed_layer: StoredValue<Option<FailedLayer>>,
     set_audio_level: &WriteSignal<AudioLevel>,
     set_engine_preview_target: &WriteSignal<u32>,
     set_preview_target_fps: &WriteSignal<u32>,
@@ -1113,7 +1118,11 @@ pub(super) fn handle_json_message(
                     update_scene_event_hint(set_last_scene_event, event_type, scene_data);
                 } else if EFFECT_ERROR_EVENTS.contains(&event_type) {
                     let effect_data = msg.get("data").unwrap_or(&serde_json::Value::Null);
-                    set_last_effect_error.set(extract_effect_error_hint(event_type, effect_data));
+                    let failed = failed_layer.try_update_value(Option::take).flatten();
+                    set_last_effect_error.set(
+                        extract_effect_error_hint(event_type, effect_data)
+                            .map(|error| error.about(failed)),
+                    );
                 } else if CONTROL_SURFACE_EVENTS.contains(&event_type) {
                     let data = msg.get("data").unwrap_or(&serde_json::Value::Null);
                     set_last_control_surface_event
@@ -1152,15 +1161,19 @@ pub(super) fn handle_json_message(
                     && let Some((key, health)) =
                         extract_layer_health(msg.get("data").unwrap_or(&serde_json::Value::Null))
                 {
-                    let over = set_layer_health
-                        .try_update(|layers| note_layer_health(layers, key, health));
-                    if let Some(reason) = over.flatten() {
+                    if let LayerHealth::Failed { reason } = &health {
+                        failed_layer.set_value(Some(FailedLayer {
+                            key: key.clone(),
+                            reason: reason.clone(),
+                        }));
+                    } else {
                         set_last_effect_error.maybe_update(|error| {
-                            error
-                                .take_if(|error| error.is_about_failure(&reason))
-                                .is_some()
+                            error.take_if(|error| error.ends_with_layer(&key)).is_some()
                         });
                     }
+                    set_layer_health.update(|layers| {
+                        layers.insert(key, health);
+                    });
                 }
             }
         }
@@ -1264,6 +1277,7 @@ pub fn extract_effect_error_hint(
         effect_id,
         error,
         fallback,
+        layer: None,
     })
 }
 
