@@ -666,7 +666,11 @@ Hypercolor's own API cannot be allowed.
 
 A page may use the exception only for what is from its own host. A frame from
 another site in it, and any worker that frame starts, has no way home, and
-neither has a request that another site redirects there.
+neither has a request that another site redirects there. What counts is who
+starts a load, not which frame shows it, so a frame gains nothing by sending
+the page or another frame to the address. A frame that is sandboxed without
+`allow-same-origin` belongs to no host: a page from the address can show in it,
+but that page can load nothing more from there.
 
 An answer covers a name wherever it leads at home, because addresses at home
 change. Whoever controls the name could abuse that: point it home for the

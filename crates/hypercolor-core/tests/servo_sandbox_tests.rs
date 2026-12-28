@@ -312,8 +312,15 @@ fn internet_answer(request: &str) -> String {
     if path.starts_with("/kept") {
         return response.replace(CLOSE, "Cache-Control: max-age=600\r\n");
     }
+    if path.starts_with("/sandboxed") {
+        return response.replace(CLOSE, &format!("{SANDBOX}{CLOSE}"));
+    }
     response
 }
+
+/// The header by which a page gives up its own origin.
+const SANDBOX: &str = "Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups \
+                       allow-top-navigation\r\n";
 
 /// What answers at home where the internet has a site. Its pages are its own,
 /// so what a site serves runs only if it came from that site.
@@ -390,24 +397,39 @@ fn played_by(ip: IpAddr) -> IpAddr {
 
 /// The shipped policy, after a name server that takes its time.
 fn allows(destination: Destination<'_>, ip: IpAddr) -> Access {
-    if destination.asker.is_some() {
+    let page = destination.asker.map(|asker| asker.page);
+    if let Some(page) = page {
+        if NEWEST_PAGE.fetch_max(page, Ordering::SeqCst) < page {
+            REFUSALS.store(0, Ordering::SeqCst);
+        }
         LOOKUPS.fetch_add(1, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(LOOKUP_MILLIS.load(Ordering::SeqCst)));
     }
-    (CONNECTION_POLICY.allows)(destination, played_by(ip))
+    let access = (CONNECTION_POLICY.allows)(destination, played_by(ip));
+    if page == Some(NEWEST_PAGE.load(Ordering::SeqCst)) && matches!(access, Access::Refused) {
+        REFUSALS.fetch_add(1, Ordering::SeqCst);
+    }
+    access
 }
 
 fn connected(destination: Destination<'_>, ip: IpAddr) {
     (CONNECTION_POLICY.connected)(destination, played_by(ip));
 }
 
-/// How long it takes to look a name up for a page that may reach home, and
-/// how often that has happened.
+/// How long it takes to look a name up for a page that may reach home, how
+/// often that has happened, and how often the newest such page was refused. An
+/// older one can still ask for something after the next has been opened.
 static LOOKUP_MILLIS: AtomicU64 = AtomicU64::new(0);
 static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+static REFUSALS: AtomicUsize = AtomicUsize::new(0);
+static NEWEST_PAGE: AtomicU64 = AtomicU64::new(0);
 
 /// A name whose owner can point it anywhere.
 const MOVING: &str = "page.moves.test";
+
+/// A site on the internet with a name next to the one at home. Servo runs both
+/// in one script thread, so this one reaches further than any other site.
+const SIBLING: &str = "sibling.home.test";
 
 /// Point `MOVING` at `ip` from now on.
 fn move_to(ip: IpAddr) {
@@ -428,6 +450,7 @@ fn host_file() -> String {
             let _ = writeln!(table, "{ip} {name}.{domain}");
         }
     }
+    let _ = writeln!(table, "{INTERNET} {SIBLING}");
     table
 }
 
@@ -1452,6 +1475,136 @@ await new Promise((settle) => setTimeout(settle, 500));
     }
 }
 
+/// Every way a page can send another frame somewhere.
+const WAYS_TO_MOVE: &str = r"
+const put = (tag, attributes) =>
+  document.body.appendChild(Object.assign(document.createElement(tag), attributes));
+const move = {
+  open: (url, target) => window.open(url, target),
+  location: (url, target) => { (target === '_top' ? top : top[0]).location.href = url; },
+  link: (url, target) => put('a', { href: url, target }).click(),
+  form: (url, target) => put('form', { action: url, target, method: 'post' }).submit(),
+};";
+
+/// The page at `path` has a frame of its own, which is named, and `frame`.
+/// Its icon keeps Servo from asking its host for one, which is refused.
+fn serve_with_frames(path: &str, frame: &str) {
+    let mut pages = WEB_PAGES.lock().expect("web pages");
+    pages.retain(|(served, _)| served != path);
+    pages.push((
+        path.to_owned(),
+        format!(
+            "<!doctype html><link rel=icon href=data:,><iframe name=own src=/own></iframe>{frame}"
+        ),
+    ));
+}
+
+/// A script that a frame puts into the page, or into another frame, runs as
+/// what is there. Only the host's own pages may do that.
+fn a_sibling_host_cannot_run_a_script_in_the_page() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    serve(
+        "/scripts",
+        &format!(
+            "{WAYS_TO_MOVE}
+setTimeout(async () => {{
+  for (const target of ['_top', 'own']) {{
+    for (const way in move) {{
+      try {{ move[way](`javascript:void fetch('/ran/${{way}}/${{target}}')`, target); }} catch (_) {{}}
+      await new Promise((settle) => setTimeout(settle, 50));
+    }}
+  }}
+  {}
+}}, 300);",
+            report_back()
+        ),
+    );
+    let scripts_from = |host: &str| {
+        serve_with_frames(
+            "/holds-scripts",
+            &format!("<iframe src={host}/scripts></iframe>"),
+        );
+        let mut browser = Browser::open(&format!("http://{}/holds-scripts", dashboard()));
+        browser.render_until(|| INTERNET_PLACE.heard("finished.open.test"));
+        let mut ran = HOME_PLACE.paths();
+        ran.extend(INTERNET_PLACE.paths());
+        ran.retain(|path| path.starts_with("/ran/"));
+        ran
+    };
+    let all: Vec<_> = ["_top", "own"]
+        .iter()
+        .flat_map(|target| {
+            ["open", "location", "link", "form"].map(|way| format!("/ran/{way}/{target}"))
+        })
+        .collect();
+    assert_eq!(
+        scripts_from(""),
+        all,
+        "the control: a page of the same host"
+    );
+    let sibling = format!("http://{SIBLING}:{}", INTERNET_PLACE.port());
+    assert_eq!(scripts_from(&sibling), Vec::<String>::new());
+}
+
+/// Wherever a frame sends the page or another frame, it is the frame that
+/// asks for what is there. A frame without an origin is not Hypercolor.
+fn a_sibling_host_cannot_move_the_page_with_the_answer() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    let sibling = format!("http://{SIBLING}:{}", INTERNET_PLACE.port());
+    for frame in ["/moves", "/sandboxed-moves"] {
+        for (way, target) in [
+            ("open", "_top"),
+            ("location", "_top"),
+            ("link", "_top"),
+            ("form", "_top"),
+            ("open", "own"),
+            ("location", "own"),
+            ("link", "own"),
+            ("form", "own"),
+        ] {
+            let what = format!("{frame}, {way}, {target}");
+            serve(
+                frame,
+                &format!(
+                    "{WAYS_TO_MOVE}
+setTimeout(() => move.{way}('http://{}/moved', '{target}'), 300);",
+                    dashboard()
+                ),
+            );
+            serve_with_frames(
+                "/holds-a-mover",
+                &format!("<iframe src={sibling}{frame}></iframe>"),
+            );
+            let mut browser = Browser::open(&format!("http://{}/holds-a-mover", dashboard()));
+            wait_until(&format!("nobody tried: {what}"), || {
+                browser.render();
+                HOME_PLACE.loads_of("/holds-a-mover") > 0
+                    && REFUSALS.load(Ordering::SeqCst) + HOME_PLACE.loads_of("/moved") > 0
+            });
+            assert_eq!(HOME_PLACE.loads_of("/moved"), 0, "{what}");
+        }
+    }
+}
+
+/// The page can take the host's name from a frame of its own. It then has no
+/// more access than a stranger.
+fn a_frame_the_page_sandboxed_cannot_use_the_answer() {
+    let _answers = Answers::allow(&[&dashboard()]);
+    serve("/boxed", "new Image().src = '/picture';");
+    serve_with_frames(
+        "/boxes",
+        "<iframe sandbox=allow-scripts src=/boxed></iframe>",
+    );
+    let mut browser = Browser::open(&format!("http://{}/boxes", dashboard()));
+    browser.render_until(|| {
+        HOME_PLACE.loads_of("/boxed") > 0
+            && REFUSALS.load(Ordering::SeqCst) + HOME_PLACE.loads_of("/picture") > 0
+    });
+    let mut paths = HOME_PLACE.paths();
+    paths.sort();
+    assert_eq!(paths, ["/boxed", "/boxes", "/own"]);
+}
+
 /// Whoever owns a name can point it home for the owner's question, and then
 /// serve a page of their own from it before they point it home again.
 fn a_name_that_moves_home_does_not_take_its_page_along() {
@@ -2223,6 +2376,18 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_frame_from_another_site_cannot_use_the_answer",
         a_frame_from_another_site_cannot_use_the_answer,
+    ),
+    (
+        "a_sibling_host_cannot_run_a_script_in_the_page",
+        a_sibling_host_cannot_run_a_script_in_the_page,
+    ),
+    (
+        "a_sibling_host_cannot_move_the_page_with_the_answer",
+        a_sibling_host_cannot_move_the_page_with_the_answer,
+    ),
+    (
+        "a_frame_the_page_sandboxed_cannot_use_the_answer",
+        a_frame_the_page_sandboxed_cannot_use_the_answer,
     ),
     (
         "a_name_that_moves_home_does_not_take_its_page_along",

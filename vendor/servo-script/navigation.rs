@@ -222,7 +222,9 @@ impl InProgressLoad {
     pub(crate) fn request_builder(&mut self) -> RequestBuilder {
         let client_origin = match self.load_data.load_origin {
             LoadOrigin::Script(ref initiator_origin) => initiator_origin.immutable().clone(),
-            _ => ImmutableOrigin::new_opaque(),
+            // Hypercolor: the embedder's own load, which no document started. An
+            // opaque origin would make it look like one a sandboxed document did.
+            LoadOrigin::Constellation | LoadOrigin::WebDriver => self.load_data.url.origin(),
         };
 
         let id = self.pipeline_id;

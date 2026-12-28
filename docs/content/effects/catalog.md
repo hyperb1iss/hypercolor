@@ -133,6 +133,7 @@ A page in a web viewport cannot reach your own computer or network, even through
 - Only a viewport whose URL has that host can use it. Effects cannot, and neither can a page on another site, even when your page shows it in a frame. If the page goes to another host, it loses the permission until the viewport loads again.
 - A name that leads home now can lead to the internet later. The page still loads then, but it cannot use your permission until the viewport loads again.
 - A dashboard that loads things from a second port or a second name at home stays without them. You can allow another port of the same host by entering it as the URL once.
+- A page inside a sandboxed frame without `allow-same-origin` shows, but it cannot load anything more from the address.
 - Hypercolor's own port can never be allowed.
 - You can answer in the Hypercolor app, or with a control key. Agents and Remote sessions cannot.
 

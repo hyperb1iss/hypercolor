@@ -55,9 +55,10 @@ A webview also runs what its page embeds. So the policy is told as well
 whether what asks is from the page's host, going by the origin of the
 request's client. Servo reports a worker as part of no frame, whichever frame
 started it, so the origin has to do without that. A request that came by way
-of another site is not from the host either. The embedder's own loads
-have an opaque origin, and so does a sandboxed frame. If a page lets such a
-frame navigate the top, that load counts as the embedder's.
+of another site is not from the host either, and an opaque origin, such as a
+sandboxed frame's, belongs to no host. The embedder's own loads count as the
+host's because patch 3 in `vendor/servo-script` gives them the origin of their
+address.
 
 `connected` tells the policy where a connection leads once it is open. The
 embedder ends a page's way home once the page's host has led to the internet.

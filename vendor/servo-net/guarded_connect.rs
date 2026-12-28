@@ -130,17 +130,17 @@ pub(crate) fn home_page(request: &Request, url: &ServoUrl) -> Option<(Arc<HomePa
 /// Whether what asks comes from `host`.
 ///
 /// A frame from another site has that site's origin, and so has a worker it
-/// starts, which Servo does not report as part of a frame. A request that
-/// another site redirected here is that site's choice, whoever made it.
+/// starts, which Servo does not report as part of a frame. The embedder's own
+/// load has the origin of its address. An opaque origin, such as a sandboxed
+/// frame's, could be anyone's. A request that another site redirected here is
+/// that site's choice, whoever made it.
 fn is_from_host(request: &Request, host: &str) -> bool {
-    if request.url_list.iter().any(|url| url.host_str() != Some(host)) {
+    let Some(Origin::Origin(ImmutableOrigin::Tuple(_, asking, _))) =
+        request.client.as_ref().map(|client| &client.origin)
+    else {
         return false;
-    }
-    match request.client.as_ref().map(|client| &client.origin) {
-        Some(Origin::Origin(ImmutableOrigin::Tuple(_, asking, _))) => asking.to_string() == host,
-        // The embedder loads a page without naming an origin.
-        _ => is_for_main_frame(request),
-    }
+    };
+    asking.to_string() == host && request.url_list.iter().all(|url| url.host_str() == Some(host))
 }
 
 /// Tell the embedder that `url` could not be fetched, if it is what the main

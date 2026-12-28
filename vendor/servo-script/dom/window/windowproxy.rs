@@ -613,7 +613,7 @@ impl WindowProxy {
                 // with referrerPolicy set to referrerPolicy and exceptionsEnabled set to true.
                 // FIXME: exceptionsEnabled not used.
                 let mut load_data =
-                    target_window.load_data_for_document(url_record, source_document.pipeline_id());
+                    load_data_for_target(&source_document, &target_document, url_record);
                 load_data.referrer = referrer;
                 load_data.referrer_policy = referrer_policy;
                 load_data.has_trustworthy_ancestor_origin = has_trustworthy_ancestor_origin;
@@ -633,7 +633,7 @@ impl WindowProxy {
             // and exceptionsEnabled set to true.
             if let Some(url_record) = url_record {
                 let mut load_data =
-                    target_window.load_data_for_document(url_record, target_window.pipeline_id());
+                    load_data_for_target(&source_document, &target_document, url_record);
                 load_data.referrer = referrer;
                 load_data.referrer_policy = referrer_policy;
                 navigate(
@@ -1178,6 +1178,23 @@ impl CreatorBrowsingContextInfo {
 
         CreatorBrowsingContextInfo { url, origin }
     }
+}
+
+/// The load of `url` that `source` starts in the navigable that shows `target`.
+///
+/// Hypercolor: the load is the source document's, so it has that document's
+/// origin. With the origin of the target, a document could run a `javascript:`
+/// URL in one from another host, as that host. Only what the navigable imposes
+/// on whatever it shows comes from the target.
+fn load_data_for_target(source: &Document, target: &Document, url: ServoUrl) -> LoadData {
+    let target_window = target.window();
+    let mut load_data = source.window().load_data_for_document(url, source.pipeline_id());
+    load_data.inherited_secure_context =
+        (!target_window.is_top_level()).then(|| target_window.IsSecureContext());
+    load_data.has_trustworthy_ancestor_origin = target.has_trustworthy_ancestor_origin();
+    load_data.creation_sandboxing_flag_set =
+        target.creation_sandboxing_flag_set_considering_parent_iframe();
+    load_data
 }
 
 /// <https://html.spec.whatwg.org/multipage/#concept-window-open-features-tokenize>
