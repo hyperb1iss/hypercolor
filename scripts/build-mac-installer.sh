@@ -9,7 +9,7 @@
 # Signing + notarization activate automatically when the relevant env vars are
 # present. To produce a release-ready artifact locally:
 #
-#   APPLE_SIGNING_IDENTITY="Developer ID Application: Stefanie Jane (TEAMID)" \
+#   APPLE_SIGNING_IDENTITY="Developer ID Application: <team name> (TEAMID)" \
 #   APPLE_TEAM_ID="TEAMID" \
 #   APPLE_API_KEY_ID="KEYID" \
 #   APPLE_API_ISSUER="issuer-uuid" \

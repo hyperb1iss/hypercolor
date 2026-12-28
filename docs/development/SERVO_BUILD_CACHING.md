@@ -255,11 +255,7 @@ Two keys keep untrusted code out of the cache that release builds trust:
   environment's branch policy allows only `main`, so a branch that edits the
   workflow to name it is refused before the job starts.
 
-Both keys reach only that one bucket. The proprietary repository uses its own
-bucket and keys, so public CI can never write an entry a proprietary build
-consumes. The 1Password items "Cloudflare R2 sccache:
-hypercolor-oss-sccache-ci" and its `-lighting-` counterpart in the Hyperbliss
-vault hold the credentials and the rotation steps.
+Both keys reach only that one bucket.
 
 The `servo` cache key belongs to one CI job, `rust-test-servo` ("Rust Servo +
 E2E Build"). It runs on every change that touches Rust, pull requests included:

@@ -618,7 +618,7 @@ Dependency graph: 0 → everything; **1.1 → 2.0** (the canonical ControlValue'
 
 ## 9. Decisions resolved at lock
 
-1. **Spec number:** 76 — confirmed against `docs/specs/` (highest existing: 75). Internal-repo numbering is independent; the internal repo consumes this repo as the `oss/` submodule.
+1. **Spec number:** 76 — confirmed against `docs/specs/` (highest existing: 75).
 2. **Legacy Zone serde codec retirement:** superseded by decision 4 — deleted outright in wave 5.1.
 3. **RGBW white extraction:** out of scope for this program. It ships as its own feature with its own `DevicePixelLayout` variant after Phase 1; `RgbwZeroWhite` names today's behavior honestly until then.
 4. **Compat doctrine replaced (owner directive, 2026-08-16):** the original §0 compat doctrine (frozen v1, read-both/write-old, dual-accept, deprecation windows) is replaced by the lockstep doctrine. Already-merged transitional glue is scheduled for deletion in wave C1.

@@ -1,14 +1,13 @@
-# 67: macOS Installer Packaging and Release Boundary
+# 67: macOS Installer Packaging and Signing
 
-> Captures the macOS bundle pipeline, the public OSS validation surface, and the
-> private release boundary for Developer ID signing and notarization.
+> Captures the macOS bundle pipeline, what CI validates, and how Developer ID
+> signing and notarization stay apart from the build.
 
-**Status:** Implemented. Public CI validates unsigned app packaging without
-release credentials. Proprietary builds sign, notarize, accept, and promote
-macOS release artifacts.
+**Status:** Implemented. CI builds the app unsigned, then a separate job signs
+and notarizes it for a release.
 **Scope:** `scripts/build-mac-installer.sh`, `scripts/generate-mac-icons.sh`,
 `crates/hypercolor-app/icons/`, `crates/hypercolor-app/tauri.conf.json`,
-`.github/workflows/ci.yml` (mac branches of `build-native-app`)
+`.github/workflows/ci.yml` (mac branches of `build-native-app`, and `sign-macos`)
 **Author:** Nova
 **Date:** 2026-05-24
 **Companion to:** [`docs/design/46-cross-platform-packaging.md`](../design/46-cross-platform-packaging.md),
@@ -20,9 +19,9 @@ macOS release artifacts.
 
 ### 1.1 Bundle assembly
 
-Local and CI builds produce per-architecture `.app` artifacts through Tauri 2's
-bundler. Public CI retains them only as short-lived unsigned packaging fixtures.
-The proprietary release pipeline produces the signed and notarized DMGs.
+Local and CI builds produce the `.app` through Tauri 2's bundler. CI hands it
+to the signing job as a short-lived unsigned payload, and that job produces the
+signed and notarized DMG.
 
 | Surface | File | Status |
 |---|---|---|
@@ -32,10 +31,10 @@ The proprietary release pipeline produces the signed and notarized DMGs.
 | Exact seven-key daemon hardened-runtime entitlement profile | `packaging/macos/daemon.entitlements.plist` | Live |
 | App-sidecar entitlement profile with media Automation access | `packaging/macos/daemon-sidecar.entitlements.plist` | Live |
 | Sidecar staging (daemon + CLI under `target/bundle-stage/binaries/`) | `scripts/stage-app-bundle-assets.sh` | Live |
-| Apple silicon CI build (`macos-arm64`; Intel Macs are not a release target) | `.github/workflows/ci.yml` § `build-native-app` | Live; uploads short-lived unsigned `.app` fixtures only |
-| Manifest-driven Developer ID signing and notarization actor | `scripts/sign-macos-artifacts.sh` | Live; invoked only by local or proprietary builds |
+| Apple silicon CI build (`macos-arm64`; Intel Macs are not a release target) | `.github/workflows/ci.yml` § `build-native-app` | Live; uploads a short-lived unsigned payload and holds no Apple credentials |
+| Manifest-driven Developer ID signing and notarization actor | `scripts/sign-macos-artifacts.sh` | Live; invoked by local builds and the `sign-macos` job |
 | Homebrew Cask template with the arm64 SHA placeholder and `depends_on arch: :arm64` | `packaging/homebrew/hypercolor-app.rb` | Live |
-| Signed DMG and Homebrew Cask promotion | Proprietary release pipeline | Private; never receives credentials from OSS CI |
+| Signed DMG and Homebrew Cask publication | `.github/workflows/ci.yml` § `sign-macos`, `attach-macos`, `update-homebrew` | Live |
 
 ### 1.2 Local build script
 
@@ -77,7 +76,7 @@ committed so contributors without Quick Look tooling can still build.
 
 ---
 
-## 2. Signing and Notarization Boundary
+## 2. Signing and Notarization
 
 Distribution outside the Mac App Store still requires an Apple-issued Developer
 ID certificate and notarization service. Per [`46-cross-platform-packaging.md`
@@ -86,10 +85,9 @@ this requires an Apple Developer Program membership, a Developer ID identity,
 an App Store Connect API key, and the repository's manifest-driven signing
 actor.
 
-Apple release credentials belong exclusively to local private keychains and
-the proprietary release system. They are never configured as secrets in the
-public OSS repository. Public workflows never sign, notarize, or publish a
-macOS artifact.
+Apple credentials live in local private keychains and in the repository secrets
+that [Releasing](../development/RELEASING.md#required-configuration) lists. The
+job that builds the app never holds them.
 
 ### 2.1 One-time setup
 
@@ -98,8 +96,8 @@ macOS artifact.
    certificate (do **not** use "Mac App Distribution"; that's MAS-specific).
 3. Export the cert + private key as a `.p12` with a password. Note the password.
 4. Provision an App Store Connect API key at
-   <https://appstoreconnect.apple.com/access/api>. Store it only in the
-   proprietary release system.
+   <https://appstoreconnect.apple.com/access/api>. Store it only in a
+   password manager and the repository secrets.
 5. Note the Team ID from <https://developer.apple.com/account>.
 
 Local Apple ID notarization uses a stored `notarytool` profile. Run
@@ -107,10 +105,10 @@ Local Apple ID notarization uses a stored `notarytool` profile. Run
 Team ID, and app-specific password at the secure prompts. Never pass the
 password to `notarytool submit`.
 
-### 2.2 Proprietary release inputs
+### 2.2 Release inputs
 
-The proprietary pipeline provides the signing identity, team identifier,
-certificate material, and a private App Store Connect API-key file to
+The signing job provides the signing identity, team identifier, certificate
+material, and a private App Store Connect API-key file to
 `scripts/sign-macos-artifacts.sh`. The API key must be a non-symlink regular
 file with mode `0400` or `0600`.
 
@@ -119,22 +117,22 @@ bounded stdin frame into Security.framework. Neither password enters a process
 argument. Raw Apple ID passwords are rejected. Interactive local signing may
 use a stored `notarytool` keychain profile.
 
-### 2.3 Public OSS validation
+### 2.3 CI validation
 
-The public `build-native-app` matrix builds macOS app bundles with `--no-sign`,
-checks the deployment target, and uploads the result under an `oss-ci-*` name
-with seven-day retention. The release job downloads only `hypercolor-*`
-artifacts, and its allowlist contains no macOS artifact type. Public CI also
-runs the signing transport regression test without using real credentials.
+On tags and full dispatches, `build-native-app` builds the macOS app bundle
+with `--no-sign` and uploads it as `unsigned-macos-arm64`, kept for seven days.
+`sign-macos` signs and notarizes that payload and verifies every signature
+before it uploads the release artifacts. The macOS lane also runs the signing
+transport regression test without using real credentials.
 
 ---
 
-## 3. Proprietary or Local Signed Build
+## 3. Local Signed Build
 
 Once the cert is in your local keychain (System keychain → "My Certificates"):
 
 ```bash
-export APPLE_SIGNING_IDENTITY="Developer ID Application: Stefanie Jane (TEAMID)"
+export APPLE_SIGNING_IDENTITY="Developer ID Application: <team name> (TEAMID)"
 export APPLE_TEAM_ID="TEAMID"
 export APPLE_API_KEY_ID="KEYID"
 export APPLE_API_ISSUER="issuer-uuid"
@@ -182,12 +180,10 @@ hardened-runtime entitlements applied via `codesign --deep`).
 
 ## 5. Cask Publication
 
-The proprietary release pipeline templates
-`packaging/homebrew/hypercolor-app.rb` with the accepted per-architecture DMG
-digests and promotes the cask only after receipt validation. Public OSS CI does
-not hold the tap token and cannot update the cask. `brew install --cask` reads
-the promoted URLs, downloads the notarized DMG, and preserves the stapled
-ticket through Homebrew's mount-and-copy flow.
+`update-homebrew` renders `packaging/homebrew/hypercolor-app.rb` with the digest
+of the notarized DMG and pushes it to the tap once `attach-macos` has added that
+DMG to the release. `brew install --cask` reads the published URL, downloads
+the notarized DMG, and preserves the stapled ticket through Homebrew's mount-and-copy flow.
 
 ---
 
