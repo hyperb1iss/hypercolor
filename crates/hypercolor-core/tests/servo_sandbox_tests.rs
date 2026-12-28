@@ -450,8 +450,7 @@ impl Drop for HeldLookups {
 /// A name whose owner can point it anywhere.
 const MOVING: &str = "page.moves.test";
 
-/// A site on the internet with a name next to the one at home. Servo runs both
-/// in one script thread, so this one reaches further than any other site.
+/// A site on the internet with a name next to the one at home.
 const SIBLING: &str = "sibling.home.test";
 
 /// Point `MOVING` at `ip` from now on.
@@ -1522,8 +1521,8 @@ fn serve_with_frames(path: &str, frame: &str) {
     ));
 }
 
-/// A script that a frame puts into the page, or into another frame, runs as
-/// what is there. Only the host's own pages may do that.
+/// Only a page of the same host may run a script in the page or in another
+/// frame of it.
 fn a_sibling_host_cannot_run_a_script_in_the_page() {
     let _answers = Answers::allow(&[&dashboard()]);
     serve(

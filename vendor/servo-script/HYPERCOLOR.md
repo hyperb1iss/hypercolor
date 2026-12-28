@@ -129,16 +129,11 @@ Files: `dom/window/windowproxy.rs` (`load_data_for_target`, used twice in
 The connection guard in `vendor/servo-net` lets a page reach home by the
 origin of its requests, so that origin has to be right.
 
-Upstream builds what `window.open` loads from the window it is going to
-replace, with that window's origin. Any frame could pass a `javascript:` URL
-and the name of another frame, or `_top`, and its script ran there as that
-page. This worked wherever both share a script thread, which Servo gives to
-all pages of one registrable domain: `a.example.com` could act as
-`b.example.com`. The HTML standard navigates with the source document
-instead, and the `location` setters, links, forms, and iframes of Servo 0.9.0
-already take the origin from there. The patch does the same here. What a
-navigable imposes on every document in it (its sandbox flags, and whether its
-ancestors are secure and trustworthy) still comes from the target.
+Upstream builds what `window.open` loads from the window it targets, and so
+with that window's origin. The HTML standard navigates with the source
+document instead, and the patch does that here. What a navigable imposes on
+every document in it (its sandbox flags, and whether its ancestors are secure
+and trustworthy) still comes from the target.
 
 A load that the embedder starts has no document behind it. Upstream gives its
 request a new opaque origin, and so a sandboxed document that navigates the

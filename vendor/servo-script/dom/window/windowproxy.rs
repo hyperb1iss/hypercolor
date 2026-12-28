@@ -1183,9 +1183,8 @@ impl CreatorBrowsingContextInfo {
 /// The load of `url` that `source` starts in the navigable that shows `target`.
 ///
 /// Hypercolor: the load is the source document's, so it has that document's
-/// origin. With the origin of the target, a document could run a `javascript:`
-/// URL in one from another host, as that host. Only what the navigable imposes
-/// on whatever it shows comes from the target.
+/// origin. Only what the navigable imposes on whatever it shows comes from the
+/// target.
 fn load_data_for_target(source: &Document, target: &Document, url: ServoUrl) -> LoadData {
     let target_window = target.window();
     let mut load_data = source.window().load_data_for_document(url, source.pipeline_id());
