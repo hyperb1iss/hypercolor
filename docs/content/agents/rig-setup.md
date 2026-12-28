@@ -19,13 +19,13 @@ edit the specification and apply it again when you move a fan or replace a contr
 - **Python 3.11 or newer.** The scripts need nothing else.
 - **Hypercolor running, with your devices connected.** `hypercolor devices list` should show your controllers.
 
-Install the skill:
+Install the skills:
 
 ```bash
-npx skills add hyperb1iss/hypercolor --skill rig-setup hypercolor-control -a claude-code -y
+hypercolor skill install
 ```
 
-Put your own agent after `-a`. [Skills](@/agents/skills.md) covers the others, and installing without `npx`.
+This needs a Hypercolor newer than 0.13.0. [Skills](@/agents/skills.md#with-npx) has the way for older versions.
 
 ## Give the agent your build
 

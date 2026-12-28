@@ -12,6 +12,7 @@ says otherwise) and prints a styled table, plain text, or JSON.
 ## Position in the Workspace
 
 - Depends on: `hypercolor-types` and `hypercolor-color` for shared vocabulary,
+  `hypercolor-skills` for the guides that `hypercolor skill` prints,
   `hypercolor-core` and `hypercolor-platform-fs` for config paths, `hypercolor-install` for
   the hidden installer commands, `hypercolor-openrgb-host` for `hypercolor openrgb`,
   `hypercolor-tui` behind the `tui` feature, and `hypercolor-macos-owner` on macOS for

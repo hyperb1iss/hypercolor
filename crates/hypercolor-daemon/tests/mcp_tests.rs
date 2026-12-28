@@ -992,8 +992,8 @@ async fn mcp_http_resources_and_prompts_roundtrip() {
             .filter(|uri| uri.starts_with("skill://"))
             .collect::<Vec<_>>(),
         [
-            "skill://effect-livecoding/SKILL.md",
             "skill://hypercolor-control/SKILL.md",
+            "skill://effect-livecoding/SKILL.md",
             "skill://rig-setup/SKILL.md",
         ]
     );
@@ -1076,44 +1076,6 @@ async fn mcp_http_resources_and_prompts_roundtrip() {
     );
 }
 
-/// Everything the daemon should compile in: each skill's own files, without
-/// its unit tests or what running them leaves behind.
-fn skill_files_on_disk(directory: &std::path::Path, root: &std::path::Path) -> Vec<String> {
-    let mut files = Vec::new();
-    for entry in fs::read_dir(directory).expect("read skill directory") {
-        let entry_path = entry.expect("read skill entry").path();
-        let name = entry_path.file_name().expect("entry name");
-        if entry_path.is_dir() {
-            if name != "tests" && name != "__pycache__" {
-                files.extend(skill_files_on_disk(&entry_path, root));
-            }
-        } else if directory != root {
-            files.push(
-                entry_path
-                    .strip_prefix(root)
-                    .expect("entry below the skills directory")
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/"),
-            );
-        }
-    }
-    files.sort();
-    files
-}
-
-#[test]
-fn every_skill_file_is_compiled_in() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-    let mut compiled = mcp::skills::SKILL_FILES
-        .iter()
-        .map(|file| file.path.to_owned())
-        .collect::<Vec<_>>();
-    compiled.sort();
-    assert_eq!(compiled, skill_files_on_disk(&root, &root));
-}
-
 #[tokio::test]
 async fn mcp_http_serves_the_skills_and_their_files() {
     let (state, _tempdir) = isolated_state_with_tempdir();
@@ -1151,7 +1113,7 @@ async fn mcp_http_serves_the_skills_and_their_files() {
             .iter()
             .map(|skill| skill["frontmatter"]["name"].as_str().expect("skill name"))
             .collect::<Vec<_>>(),
-        ["effect-livecoding", "hypercolor-control", "rig-setup"]
+        ["hypercolor-control", "effect-livecoding", "rig-setup"]
     );
 
     for skill in skills {

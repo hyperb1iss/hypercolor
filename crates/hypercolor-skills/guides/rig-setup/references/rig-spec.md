@@ -171,7 +171,8 @@ A 180° rotation reverses both axes of a matrix. If the user says "still wrong" 
 
 ## Checking a change to the generator
 
-If you edit `scripts/gen_layout.py`, run its tests from the skill folder:
+The tests of `scripts/gen_layout.py` are in the Hypercolor repository and not in this folder. To
+contribute a change, run them from `crates/hypercolor-skills/guides/rig-setup`:
 `python3 -m unittest discover -s tests`. They check generated geometry, preview placement,
 and the requests `apply` sends. They cannot tell you which physical fan is which; only
 the lit hardware can.

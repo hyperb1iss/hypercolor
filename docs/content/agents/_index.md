@@ -22,15 +22,13 @@ There are three ways in, and they all reach the same running Hypercolor. A chang
 
 You need Hypercolor [installed](@/guide/installation.md) and running, with lights you can control from the web UI.
 
-**1. Give your agent the skills.** In the folder you work in:
+**1. Give your agent the skills.**
 
 ```bash
-npx skills add hyperb1iss/hypercolor \
-  --skill hypercolor-control effect-livecoding rig-setup \
-  -a claude-code -a codex -y
+hypercolor skill install
 ```
 
-Name your own agents after `-a`. [Skills](@/agents/skills.md) covers the others, and installing without `npx`. An agent that supports MCP skills gets them with step 2 and can skip this one.
+That covers Claude Code, Codex, Cursor, and others. It needs a Hypercolor newer than 0.13.0; [with an older one, use `npx`](@/agents/skills.md#with-npx). An agent that supports MCP skills gets them with step 2 and can skip this one.
 
 **2. Connect MCP, if you want it.** An agent with a terminal can skip this. Turn on **AI assistants** in the web UI under **Settings → Network → Advanced**, restart Hypercolor, then register it with your agent:
 

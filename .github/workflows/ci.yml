@@ -175,7 +175,7 @@ jobs:
               - '.gitattributes'
               # Embedded with include_str! and asserted on by the HAL tests.
               - 'data/drivers/**'
-              # Embedded with include_str! by the daemon's MCP server.
+              # Compared with the stubs that hypercolor-skills builds.
               - 'skills/**'
               # Embedded with include_str! by hypercolor-color's vector tests.
               # Without this the Rust half of the cross-language color fence
@@ -261,6 +261,7 @@ jobs:
               - 'docs/**'
               - '.agents/**/*.md'
               - 'skills/**/*.md'
+              - 'crates/hypercolor-skills/guides/**/*.md'
               - 'AGENTS.md'
               - 'README.md'
               - 'CONTRIBUTING.md'

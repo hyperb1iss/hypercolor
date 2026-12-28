@@ -50,7 +50,7 @@ class ReleaseArtifactTests(unittest.TestCase):
             shutil.copy2(SOURCE / name, fixture / name)
         for path in (
             ".agents/skills/probe/SKILL.md", ".agents/agents/probe.md",
-            "skills/probe/SKILL.md",
+            "crates/hypercolor-skills/guides/probe/SKILL.md",
         ):
             file = fixture / path
             file.parent.mkdir(parents=True, exist_ok=True)

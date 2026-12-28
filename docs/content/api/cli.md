@@ -20,8 +20,9 @@ server alternative.
 **The daemon must be running.** The CLI talks to the daemon on `:9420`. If
 nothing is listening, you will get a connection error. Launch the
 desktop app, or run `hypercolor service start` on Linux or `brew services start
-hypercolor` with Homebrew, and verify with `hypercolor status`. The one exception is `hypercolor service`, which manages
-the daemon process directly and never touches the API.
+hypercolor` with Homebrew, and verify with `hypercolor status`. `hypercolor service`, which manages
+the daemon process directly, and `hypercolor skill`, which prints built-in guides, never touch the
+API.
 {% </callout> %}
 
 ## Global flags
@@ -128,6 +129,7 @@ hypercolor
 ├── config            {show | get | set | reset | path | profile {…}}
 ├── diagnose          Health checks and diagnostic reports
 ├── completions       {bash | zsh | fish | powershell}
+├── skill             {list | get | install}
 └── tui               Launch the interactive terminal dashboard
 ```
 
@@ -715,6 +717,25 @@ hypercolor completions powershell | Out-String | Invoke-Expression
 ```
 
 Supported shells: `bash`, `zsh`, `fish`, `powershell`.
+
+### skill
+
+Print the guides that teach an AI agent to run Hypercolor, or tell your agents about them. The
+guides are part of the program, so this works offline and without a daemon.
+
+```bash
+hypercolor skill                                          # the everyday guide
+hypercolor skill list                                     # all of them
+hypercolor skill get effect-livecoding                    # another guide
+hypercolor skill get hypercolor-control references/automation.md
+hypercolor skill get rig-setup --output my-skills         # the whole folder, scripts included
+hypercolor skill install                                  # for the agents you use
+```
+
+`install` writes a short `SKILL.md` per guide into `~/.agents/skills`, and into Claude Code's
+skills folder if you have one. `--dir <DIR>` picks another skills folder. Both `install` and
+`get --output` leave files alone that they would have to overwrite, unless you add `--force`.
+[Skills](@/agents/skills.md) explains how agents use them.
 
 ### tui
 

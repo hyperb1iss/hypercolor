@@ -18,6 +18,7 @@ pub mod scenes;
 pub mod server;
 pub mod servers;
 pub mod service;
+pub mod skill;
 pub mod status;
 #[cfg(feature = "tui")]
 pub mod tui;

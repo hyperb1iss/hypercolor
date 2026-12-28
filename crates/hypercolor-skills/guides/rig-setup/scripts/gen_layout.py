@@ -648,7 +648,7 @@ def warn_unsized_bridge_zones(api: Api, rig: dict, zones: list[dict]) -> None:
             print(f"  ! {dev['name']}: no segment matches zone '{z['zone_name']}' ({', '.join(s['name'] for s in dev.get('segments', []))})")
         elif seg["led_count"] == 0:
             print(f"  ! {dev['name']} '{seg['name']}' has 0 LEDs: frames will land dark until it is sized "
-                  f"(hypercolor openrgb resize, or bridge.zone_sizes in this rig)")
+                  f"(run `hypercolor openrgb resize`, or set bridge.zone_sizes in this rig)")
 
 
 def cli(base: str) -> str:

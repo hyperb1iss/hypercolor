@@ -236,6 +236,10 @@ pub enum Commands {
     #[command(display_order = 42)]
     Completions(commands::completions::CompletionsArgs),
 
+    /// Guides for AI agents: print one, or tell your agents about them
+    #[command(display_order = 43)]
+    Skill(commands::skill::SkillArgs),
+
     // ── Interactive ──────────────────────────────────────────
     /// Launch the interactive terminal dashboard
     #[cfg(feature = "tui")]
@@ -407,8 +411,6 @@ pub async fn run_with_extensions(extensions: &[&dyn CliExtension]) -> Result<()>
 
     init_tracing(cli.verbose);
 
-    let conn = config::resolve_connection(&cli.connection_request())?;
-
     let ctx = OutputContext::new(
         cli.format,
         cli.json,
@@ -416,6 +418,14 @@ pub async fn run_with_extensions(extensions: &[&dyn CliExtension]) -> Result<()>
         cli.no_color,
         cli.theme.as_deref(),
     );
+
+    // The guides explain how to fix a connection, so they print without one.
+    if let Commands::Skill(args) = &cli.command {
+        exit_on_error(commands::skill::execute(args, &ctx), &ctx);
+        return Ok(());
+    }
+
+    let conn = config::resolve_connection(&cli.connection_request())?;
     let client = DaemonClient::new(&conn.host, conn.port, conn.api_key.as_deref());
 
     let result = match &cli.command {
@@ -441,6 +451,7 @@ pub async fn run_with_extensions(extensions: &[&dyn CliExtension]) -> Result<()>
         Commands::Diagnose(args) => commands::diagnose::execute(args, &client, &ctx).await,
         Commands::Servers(args) => commands::servers::execute(args, &ctx).await,
         Commands::External(args) => execute_external_command(args, extensions, &client, &ctx).await,
+        Commands::Skill(_) => unreachable!(),
         #[cfg(feature = "tui")]
         Commands::Tui(_) => unreachable!(),
         Commands::Completions(args) => {
@@ -450,12 +461,15 @@ pub async fn run_with_extensions(extensions: &[&dyn CliExtension]) -> Result<()>
         }
     };
 
+    exit_on_error(result, &ctx);
+    Ok(())
+}
+
+fn exit_on_error(result: Result<()>, ctx: &OutputContext) {
     if let Err(e) = result {
         ctx.error(&format!("{e:#}"));
         std::process::exit(commands::status::exit_code_for_error(&e).unwrap_or(1));
     }
-
-    Ok(())
 }
 
 async fn execute_external_command(

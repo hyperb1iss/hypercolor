@@ -36,6 +36,7 @@ hypercolor-color = { workspace = true }
 hypercolor-core = { workspace = true }
 hypercolor-platform-fs = { workspace = true }
 hypercolor-install = { workspace = true }
+hypercolor-skills = { workspace = true }
 hypercolor-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -1,0 +1,12 @@
+[package]
+name = "hypercolor-skills"
+description = "The guides that teach an AI agent to run Hypercolor, compiled into its programs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

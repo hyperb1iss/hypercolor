@@ -51,6 +51,7 @@ build misses the caches every worktree shares.
 ```
 crates/
   hypercolor-color/                # Color kernel: pixel types, conversions, hex, blending, device encoding; bottom of the graph
+  hypercolor-skills/               # Leaf: the guides for AI agents that run Hypercolor, compiled into the daemon (MCP) and the CLI (`hypercolor skill`)
   hypercolor-types/                # Shared data vocabulary above the color kernel, for everything that crosses a crate boundary
   hypercolor-core/                 # Engine: render loop, device backends, Servo effect renderer, event bus, spatial sampler, input pipeline, scene/session management
   hypercolor-hal/                  # Hardware abstraction: USB/HID/SMBus protocol encoding and transport for the local driver families
@@ -115,7 +116,7 @@ docs/design/               # Design documents (numbered)
 docs/archive/              # Superseded plans, shipped decisions, stale snapshots
 docs/content/              # Public documentation (Zola site at https://hyperb1iss.github.io/hypercolor)
 .agents/                   # AI agent skills and agent definitions (`.claude` links here)
-skills/                    # Skills for people running Hypercolor, shipped in the release bundle
+skills/                    # Generated stubs that send an agent to `hypercolor skill get`; the guides are in crates/hypercolor-skills
 ```
 
 ## Crate Dependency Graph
@@ -132,6 +133,7 @@ graph TD
     T --> LI & MC & MI & MO & WT & WI & OH
     HAL --> CORE
     GF[hypercolor-gpu-frame] --> LGI & MGI & WGI & CORE & D
+    SK[hypercolor-skills] --> D & CLI
     WR[hypercolor-worker-retention] --> HAL & CORE & LI & MI & WI & MS
     VD[hypercolor-video-decode] --> CORE
     PWI[hypercolor-pipewire-interop] --> CORE & LGI
@@ -511,8 +513,15 @@ Multiple agents may work simultaneously. Follow these rules:
 Domain-specific knowledge lives in `.agents/`. Skills trigger automatically based on the
 work being done. Each skill's `SKILL.md` contains core knowledge; `references/` subdirectories
 hold detailed deep-dives. Skills for people running Hypercolor (no source checkout, REST,
-MCP, or CLI only) live in top-level `skills/` and ship in the release bundle under
-`share/hypercolor/skills`; `.agents/skills/` symlinks them so they stay discoverable in-repo.
+MCP, or CLI only) live in `crates/hypercolor-skills/guides/`; `.agents/skills/` symlinks them so
+they stay discoverable in-repo. The daemon serves them over MCP, `hypercolor skill get` prints
+them, and the release bundle carries them as `share/hypercolor/skills`.
+
+`skills/` is what `npx skills add` and `hypercolor skill install` give an agent: a stub with the
+guide's frontmatter and the command that prints the guide. Never edit it. Run `just skill-stubs`
+after changing a guide's frontmatter or the stub text. A new file of a guide needs a row in
+`SKILL_FILES`, and every `hypercolor` command a guide mentions must parse
+(`hypercolor-cli/tests/skill_command_tests.rs`), so renaming one fails until the guides follow.
 
 ```
 .agents/skills/
@@ -524,11 +533,11 @@ MCP, or CLI only) live in top-level `skills/` and ship in the release bundle und
   leptos-ui-development/      # Leptos 0.8 signals, WebSocket binary protocol, Luminary tokens
   daemon-development/         # AppState, REST API, event bus, render pipeline, MCP
   running-hypercolor/         # Launch, verify, and screenshot the daemon, web UI, and TUI from a checkout
-  effect-livecoding/  -> ../../skills/effect-livecoding
-  hypercolor-control/ -> ../../skills/hypercolor-control
-  rig-setup/          -> ../../skills/rig-setup
+  effect-livecoding/  -> ../../crates/hypercolor-skills/guides/effect-livecoding
+  hypercolor-control/ -> ../../crates/hypercolor-skills/guides/hypercolor-control
+  rig-setup/          -> ../../crates/hypercolor-skills/guides/rig-setup
 
-skills/                       # User-facing skills (shipped)
+crates/hypercolor-skills/guides/  # User-facing skills (shipped)
   hypercolor-control/         # Drive a running daemon: apply effects, patch controls, and scenes
   effect-livecoding/          # Write and tune an effect live: install, read errors, capture, hot swap
   rig-setup/                  # Case research, device inventory, generated layout + scene, dial-in loop

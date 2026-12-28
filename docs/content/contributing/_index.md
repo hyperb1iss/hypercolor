@@ -143,7 +143,7 @@ If you work with a coding agent, the repository teaches it what it cannot guess.
 
 `.agents/agents/` has agents to hand work to. `driver-porter` takes a device from research to tests, and `effect-reviewer` checks an effect against LED hardware.
 
-The skills in the top-level `skills/` folder are for people using Hypercolor, and ship with it. [Agents and MCP](@/agents/_index.md) covers those.
+The skills in `crates/hypercolor-skills/guides/` are for people using Hypercolor, and are built into it. [Agents and MCP](@/agents/_index.md) covers those.
 
 You are responsible for what an agent writes. Read the diff, and say in the pull request what you tested on real hardware.
 
