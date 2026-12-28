@@ -455,9 +455,12 @@ The page opens again `refresh_interval` seconds (when non-zero) after its
 last load ended, whether or not that load worked. Useful for pages that
 don't auto-update (news sites, status dashboards). Zero disables this.
 
-A page whose script never pauses is the exception. Servo cannot stop such
-a script even after the page closes, so each refresh would keep one more
-processor core busy. It opens again only when its URL changes.
+A page whose script does not pause is the exception. Servo cannot stop a
+script even after the page closes, so each refresh would keep one more
+processor core busy. Before a refresh the page gets one second to run a
+script of ours. If it does not, it stays as it is and is asked again at the
+next refresh. A page that did not load stays open for that question too, as
+long as an interval is set.
 
 ### 7.5 No Input Injection
 

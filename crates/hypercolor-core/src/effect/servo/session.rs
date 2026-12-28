@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Weak;
 use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
 
@@ -52,6 +53,21 @@ pub struct ServoSessionHandle {
     inject_engine_globals: bool,
 }
 
+pub(crate) struct PageBusyCheck {
+    worker: ServoWorkerClient,
+    session_id: super::worker_client::ServoSessionId,
+}
+
+impl PageBusyCheck {
+    /// # Errors
+    ///
+    /// Returns [`PageBusy`](super::PageBusy) while a script on the page does
+    /// not pause.
+    pub(crate) fn run(&self) -> Result<()> {
+        self.worker.check_page_busy(self.session_id)
+    }
+}
+
 impl ServoSessionHandle {
     pub fn new_shared(config: SessionConfig) -> Result<Self> {
         let worker = acquire_servo_worker()?;
@@ -76,9 +92,23 @@ impl ServoSessionHandle {
         })
     }
 
-    pub fn load_url(&mut self, url: &str) -> Result<()> {
-        self.worker
-            .load_url(self.session_id, url, self.render_width, self.render_height)
+    /// Load a web page, unless `wanted` is gone by the time its turn comes.
+    pub fn load_url(&mut self, url: &str, wanted: Weak<()>) -> Result<()> {
+        self.worker.load_url(
+            self.session_id,
+            url,
+            wanted,
+            self.render_width,
+            self.render_height,
+        )
+    }
+
+    /// A way to ask this page from another thread whether it is busy.
+    pub(crate) fn busy_check(&self) -> PageBusyCheck {
+        PageBusyCheck {
+            worker: self.worker.clone(),
+            session_id: self.session_id,
+        }
     }
 
     /// Load an HTML file, journaling its console output under `console`.

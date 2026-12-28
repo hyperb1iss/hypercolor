@@ -18,8 +18,8 @@ use super::common::{
     builtin_effect_id, dropdown_control, rect_control, slider_control, text_control,
 };
 use crate::effect::servo::{
-    ScriptNeverPauses, ServoProducerRole, ServoRenderStatus, ServoSessionHandle, SessionConfig,
-    note_servo_session_error,
+    PageBusy, PageBusyCheck, ServoProducerRole, ServoRenderStatus, ServoSessionHandle,
+    SessionConfig, note_servo_session_error,
 };
 use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
 use crate::internet_address::is_internet;
@@ -33,13 +33,34 @@ const URL_LOAD_DEBOUNCE: Duration = Duration::from_millis(250);
 /// Dropping this closes the page as soon as it is ready.
 struct OpeningPage {
     url: String,
-    opened: Receiver<anyhow::Result<ServoSessionHandle>>,
+    opened: Receiver<Result<ServoSessionHandle, UnopenedPage>>,
     /// Tells the thread that somebody still waits for the page.
     _wanted: Arc<()>,
 }
 
+struct UnopenedPage {
+    error: anyhow::Error,
+    /// The page itself, if it was asked for. Its scripts may run even so.
+    session: Option<ServoSessionHandle>,
+}
+
+impl From<anyhow::Error> for UnopenedPage {
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            error,
+            session: None,
+        }
+    }
+}
+
 impl OpeningPage {
-    fn start(config: SessionConfig, url: String) -> anyhow::Result<Self> {
+    /// `refreshed` is the page that an automatic refresh replaces. The new one
+    /// opens only if no script keeps that page busy.
+    fn start(
+        config: SessionConfig,
+        url: String,
+        refreshed: Option<PageBusyCheck>,
+    ) -> anyhow::Result<Self> {
         // Without a buffer, a page is either taken or handed back here.
         let (opened_tx, opened) = mpsc::sync_channel(0);
         let address = url.clone();
@@ -48,12 +69,14 @@ impl OpeningPage {
         thread::Builder::new()
             .name("hypercolor-viewport-load".to_owned())
             .spawn(move || {
-                let page = open_page(config, &address, &still_wanted);
-                if let Err(error) = &page {
+                let page = open_page(config, &address, still_wanted, refreshed);
+                if let Err(UnopenedPage { error, .. }) = &page {
                     note_servo_session_error("web viewport page load failed", error);
                 }
-                if let Err(SendError(Ok(unwanted))) = opened_tx.send(page) {
-                    close_page(unwanted);
+                if let Err(SendError(unwanted)) = opened_tx.send(page)
+                    && let Some(session) = unwanted.map_or_else(|page| page.session, Some)
+                {
+                    close_page(session);
                 }
             })
             .context("failed to start loading the page")?;
@@ -68,22 +91,19 @@ impl OpeningPage {
 fn open_page(
     config: SessionConfig,
     url: &str,
-    wanted: &Weak<()>,
-) -> anyhow::Result<ServoSessionHandle> {
+    wanted: Weak<()>,
+    refreshed: Option<PageBusyCheck>,
+) -> Result<ServoSessionHandle, UnopenedPage> {
+    if let Some(page) = refreshed {
+        page.run()?;
+    }
     let mut session = ServoSessionHandle::new_shared(config)?;
-    // Opening a session waits behind other pages, long enough for the URL to
-    // change. Loading the old one anyway would hold up the page after it.
-    let loaded = if wanted.strong_count() == 0 {
-        Err(anyhow!("nobody waits for this page any more"))
-    } else {
-        session.load_url(url)
-    };
-    match loaded {
+    match session.load_url(url, wanted) {
         Ok(()) => Ok(session),
-        Err(error) => {
-            close_page(session);
-            Err(error)
-        }
+        Err(error) => Err(UnopenedPage {
+            error,
+            session: Some(session),
+        }),
     }
 }
 
@@ -93,9 +113,17 @@ fn close_page(session: ServoSessionHandle) {
     }
 }
 
+fn park_page(session: &ServoSessionHandle) {
+    if let Err(error) = session.park() {
+        tracing::debug!(%error, "Could not throttle the parked web viewport page");
+    }
+}
+
 pub struct WebViewportRenderer {
     /// The page that shows. It stays until the next one is ready.
     session: Option<ServoSessionHandle>,
+    /// The page that did not load. A refresh asks it whether it is busy.
+    failed_page: Option<ServoSessionHandle>,
     opening: Option<OpeningPage>,
     url: String,
     viewport: ViewportRect,
@@ -112,7 +140,7 @@ pub struct WebViewportRenderer {
     /// and avoids redundant work for pages sitting at the top.
     last_applied_scroll: Option<(i32, i32)>,
     /// When the last load ended, which is what an automatic refresh counts
-    /// from. Empty when the page must not be loaded again on its own.
+    /// from.
     last_load_time_secs: Option<f64>,
     url_dirty_at: Option<Instant>,
     loaded_url: Option<String>,
@@ -133,6 +161,7 @@ impl WebViewportRenderer {
     pub fn new() -> Self {
         Self {
             session: None,
+            failed_page: None,
             opening: None,
             url: "https://example.com".to_owned(),
             viewport: ViewportRect::full(),
@@ -191,10 +220,18 @@ impl WebViewportRenderer {
     /// Start loading the current URL. An address this refuses fails like a page
     /// that cannot load, so neither is awaited.
     fn start_load(&mut self, time_secs: f64) {
-        self.url_dirty_at = None;
+        let is_refresh = self.url_dirty_at.take().is_none();
         self.opening = None;
+        let refreshed = self
+            .session
+            .as_ref()
+            .or(self.failed_page.as_ref())
+            .filter(|_| is_refresh)
+            .map(ServoSessionHandle::busy_check);
         let url = normalize_web_url_input(&self.url);
-        match validate_web_url(&url).and_then(|()| OpeningPage::start(self.session_config(), url)) {
+        match validate_web_url(&url)
+            .and_then(|()| OpeningPage::start(self.session_config(), url, refreshed))
+        {
             Ok(opening) => self.opening = Some(opening),
             Err(error) => self.fail_load(&error, time_secs),
         }
@@ -208,16 +245,26 @@ impl WebViewportRenderer {
         let page = match opening.opened.try_recv() {
             Ok(page) => page,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(anyhow!("the page stopped loading")),
+            Err(TryRecvError::Disconnected) => Err(anyhow!("the page stopped loading").into()),
         };
         let url = opening.url.clone();
         self.opening = None;
         let mut page = match page {
             Ok(page) => page,
-            Err(error) => return self.fail_load(&error, time_secs),
+            Err(UnopenedPage { error, .. }) if error.is::<PageBusy>() => {
+                return self.put_off_refresh(&error, time_secs);
+            }
+            Err(UnopenedPage { error, session }) => {
+                self.fail_load(&error, time_secs);
+                if let Some(session) = session {
+                    self.keep_failed_page(session);
+                }
+                return;
+            }
         };
         page.resize(self.render_width, self.render_height);
-        if let Some(previous) = self.session.replace(page) {
+        let shown = self.session.replace(page);
+        for previous in shown.into_iter().chain(self.failed_page.take()) {
             close_page(previous);
         }
         if self.loaded_url.as_deref() != Some(url.as_str()) {
@@ -235,13 +282,35 @@ impl WebViewportRenderer {
     fn fail_load(&mut self, error: &anyhow::Error, time_secs: f64) {
         self.close_pages();
         self.load_failed = Some(format!("{error:#}"));
-        self.last_load_time_secs = (!error.is::<ScriptNeverPauses>()).then_some(time_secs);
+        self.last_load_time_secs = Some(time_secs);
+    }
+
+    /// The page stays as it is until the next refresh.
+    fn put_off_refresh(&mut self, error: &anyhow::Error, time_secs: f64) {
+        tracing::debug!(url = %self.url, %error, "Web viewport refresh put off");
+        self.last_load_time_secs = Some(time_secs);
+        if self.load_failed.is_some() {
+            self.load_failed = Some(format!("{error:#}"));
+        }
+    }
+
+    fn keep_failed_page(&mut self, page: ServoSessionHandle) {
+        if self.refresh_interval_secs <= 0.0 {
+            return close_page(page);
+        }
+        park_page(&page);
+        self.failed_page = Some(page);
     }
 
     fn close_pages(&mut self) {
         self.opening = None;
-        if let Some(session) = self.session.take() {
-            close_page(session);
+        for page in self
+            .session
+            .take()
+            .into_iter()
+            .chain(self.failed_page.take())
+        {
+            close_page(page);
         }
         self.loaded_url = None;
         self.preview_canvas = None;
@@ -376,10 +445,8 @@ impl EffectRenderer for WebViewportRenderer {
     fn park(&mut self) {
         // A live web page keeps animating between renders; throttling it
         // stops its self-scheduled animation frames until the next render.
-        if let Some(session) = self.session.as_ref()
-            && let Err(error) = session.park()
-        {
-            tracing::debug!(%error, "Could not throttle the parked web viewport page");
+        if let Some(session) = self.session.as_ref() {
+            park_page(session);
         }
     }
 
@@ -706,7 +773,7 @@ mod tests {
         WebViewportRenderer, default_scheme_for_host_input, looks_like_host_input,
         normalize_web_url_input, validate_web_url,
     };
-    use crate::effect::servo::ScriptNeverPauses;
+    use crate::effect::servo::PageBusy;
     use crate::effect::traits::EffectRenderer;
     use hypercolor_types::control::{ControlDeltaBatch, ControlId, ControlValue, SetRevision};
 
@@ -805,14 +872,22 @@ mod tests {
     }
 
     #[test]
-    fn a_page_whose_script_never_pauses_is_not_loaded_again() {
+    fn a_busy_page_stays_as_it_is_until_the_next_refresh() {
         let mut renderer = WebViewportRenderer::new();
         apply_control(&mut renderer, "refresh_interval", ControlValue::Float(30.0));
-        let error = anyhow::anyhow!("timed out")
-            .context(ScriptNeverPauses)
-            .context("failed to load");
-        renderer.fail_load(&error, 100.0);
-        assert!(!renderer.load_is_due(10_000.0));
+        renderer.preview_canvas = Some(hypercolor_types::canvas::Canvas::new(1, 1));
+        renderer.put_off_refresh(&PageBusy.into(), 100.0);
+        assert!(!renderer.has_failed(), "the page still shows");
+        assert!(renderer.preview_canvas().is_some());
+        assert!(!renderer.load_is_due(129.0));
+        assert!(renderer.load_is_due(130.0));
+
+        renderer.fail_load(&anyhow::anyhow!("timed out"), 130.0);
+        renderer.put_off_refresh(&PageBusy.into(), 160.0);
+        assert_eq!(
+            renderer.failure().as_deref(),
+            Some("a script keeps the page busy, so it cannot be refreshed")
+        );
     }
 
     #[test]

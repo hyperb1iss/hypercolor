@@ -1347,8 +1347,9 @@ fn render_queued_behind_a_slow_command_is_not_stalled_until_it_starts() {
             },
         )
         .expect("neighbor session should initialize");
+        let wanted = Arc::new(());
         session
-            .load_url("about:blank")
+            .load_url("about:blank", Arc::downgrade(&wanted))
             .expect("neighbor page should load once released");
         session
     });

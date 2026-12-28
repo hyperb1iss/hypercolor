@@ -19,11 +19,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use super::memory::ServoMemoryReportSnapshot;
@@ -182,11 +182,18 @@ pub(super) enum WorkerCommand {
         height: u32,
         response_tx: SyncSender<Result<()>>,
     },
+    /// Load a web page, unless `wanted` is gone by the time its turn comes.
     LoadUrl {
         session_id: ServoSessionId,
         url: String,
+        wanted: Weak<()>,
         width: u32,
         height: u32,
+        response_tx: SyncSender<Result<()>>,
+    },
+    /// Fails with [`PageBusy`] while a script on the page does not pause.
+    CheckPageBusy {
+        session_id: ServoSessionId,
         response_tx: SyncSender<Result<()>>,
     },
     Render {
@@ -232,10 +239,10 @@ impl ServoWorkerLost {
 }
 
 /// Servo cannot stop a running script, and closing the page leaves it running.
-/// Loading such a page again adds one more that never ends.
+/// Loading the page again meanwhile adds one more, and it may never end.
 #[derive(Debug, Error)]
-#[error("a script on the page never pauses, so the page is not refreshed on its own")]
-pub(crate) struct ScriptNeverPauses;
+#[error("a script keeps the page busy, so it cannot be refreshed")]
+pub(crate) struct PageBusy;
 
 #[derive(Debug, Error)]
 #[error("Servo worker control queue is saturated while queuing {command}")]
@@ -662,6 +669,7 @@ impl ServoWorkerClient {
         &self,
         session_id: ServoSessionId,
         url: &str,
+        wanted: Weak<()>,
         width: u32,
         height: u32,
     ) -> Result<()> {
@@ -672,6 +680,7 @@ impl ServoWorkerClient {
             WorkerCommand::LoadUrl {
                 session_id,
                 url: url.to_owned(),
+                wanted,
                 width,
                 height,
                 response_tx,
@@ -702,6 +711,19 @@ impl ServoWorkerClient {
             },
         )?;
         loaded
+    }
+
+    pub(super) fn check_page_busy(&self, session_id: ServoSessionId) -> Result<()> {
+        let (response_tx, response_rx) = mpsc::sync_channel(1);
+        self.try_send_command(
+            WorkerCommand::CheckPageBusy {
+                session_id,
+                response_tx,
+            },
+            "check-page-busy",
+        )?;
+        self.shared
+            .await_answer(&response_rx, PROGRESS_CHECK, "asking a page")
     }
 
     pub(super) fn submit_render_with_payloads_and_mode(

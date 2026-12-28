@@ -110,6 +110,17 @@ impl Place {
         self.greetings.lock().expect("greetings").len()
     }
 
+    /// How often the page at `path` was asked for over plain HTTP.
+    fn loads_of(&self, path: &str) -> usize {
+        let request = format!("GET {path} ");
+        self.greetings
+            .lock()
+            .expect("greetings")
+            .iter()
+            .filter(|greeting| greeting.starts_with(request.as_bytes()))
+            .count()
+    }
+
     /// Whether any connection greeted this place as `host`.
     fn heard(&self, host: &str) -> bool {
         self.greetings
@@ -416,12 +427,20 @@ fn start_effect(effect: &EffectMetadata) -> (ServoRenderer, TestFrameState) {
     (renderer, frames)
 }
 
-/// Render until the page itself has painted `count` more frames.
-fn draw_frames(name: &str, renderer: &mut ServoRenderer, frames: &mut TestFrameState, count: u64) {
-    let wanted = renderer.presented_frames() + count;
+/// Render until `count` frames show the effect of [`write_effect`] in another
+/// shade than the frame before.
+fn draw_frames(name: &str, renderer: &mut ServoRenderer, frames: &mut TestFrameState, count: u32) {
     let deadline = Instant::now() + PAGE_DEADLINE;
-    while renderer.presented_frames() < wanted {
-        let _ = frames.render(renderer, 1.0 / 60.0, &AudioData::silence());
+    let mut drawn = 0;
+    let mut last_shade = None;
+    while drawn < count {
+        if let Ok(canvas) = frames.render(renderer, 1.0 / 60.0, &AudioData::silence()) {
+            let pixel = canvas.get_pixel(32, 32);
+            if (pixel.g, pixel.b) == (120, 200) && last_shade != Some(pixel.r) {
+                last_shade = Some(pixel.r);
+                drawn += 1;
+            }
+        }
         assert!(Instant::now() < deadline, "{name}: no more frames");
         thread::sleep(Duration::from_millis(16));
     }
@@ -431,6 +450,15 @@ fn assert_draws(effect: &EffectMetadata) {
     let (mut renderer, mut frames) = start_effect(effect);
     draw_frames(&effect.name, &mut renderer, &mut frames, 1);
     renderer.destroy();
+}
+
+/// Put a page on the internet and return its URL.
+fn serve_page(path: &str, html: String) -> String {
+    WEB_PAGES
+        .lock()
+        .expect("web pages")
+        .push((path.to_owned(), html));
+    format!("http://page.open.test:{}{path}", INTERNET_PLACE.port())
 }
 
 fn open_viewport(
@@ -780,7 +808,10 @@ fn a_site_that_never_answers_stops_no_effect() {
     let bystander = write_effect(dir.path(), "bystander", EffectNetwork::default(), "");
 
     let url = format!("http://page.open.test:{port}/");
-    let (mut viewport, mut frames) = open_viewport(dir.path(), url, 0.0);
+    let (mut viewport, mut frames) = open_viewport(dir.path(), url.clone(), 0.0);
+    let mut removed: Vec<_> = (0..2)
+        .map(|_| open_viewport(dir.path(), url.clone(), 0.0))
+        .collect();
     let started = Instant::now();
     let mut held_open = None;
     let mut longest_frame = Duration::ZERO;
@@ -795,10 +826,16 @@ fn a_site_that_never_answers_stops_no_effect() {
             "a page that shows nothing yet should not cover the layers below"
         );
         longest_frame = longest_frame.max(frame.elapsed());
+        for (viewport, frames) in &mut removed {
+            let _ = frames.render(viewport, 1.0 / 60.0, &AudioData::silence());
+        }
         if held_open.is_none()
             && let Ok((connection, _)) = silent.accept()
         {
             held_open = Some(connection);
+            for (mut viewport, _) in removed.drain(..) {
+                viewport.destroy();
+            }
             assert_draws(&bystander);
         }
         thread::sleep(Duration::from_millis(16));
@@ -806,37 +843,75 @@ fn a_site_that_never_answers_stops_no_effect() {
     viewport.destroy();
     assert!(held_open.is_some(), "the page should be asked for");
     assert!(
+        silent.accept().is_err(),
+        "a viewport that was removed should not have its page loaded"
+    );
+    assert!(
         longest_frame < Duration::from_secs(1),
         "a frame waited {longest_frame:?} for the page"
     );
 }
 
-/// Servo cannot stop a script, so every load of such a page keeps one more
-/// processor core busy until the daemon exits.
-fn a_page_whose_script_never_pauses_is_not_refreshed() {
-    WEB_PAGES.lock().expect("web pages").push((
-        "/endless".to_owned(),
-        "<title>endless</title><script>for (;;) {}</script>".to_owned(),
-    ));
-    INTERNET_PLACE.forget();
-    let dir = tempfile::tempdir().expect("temp dir");
-    let url = format!(
-        "http://page.open.test:{port}/endless",
-        port = INTERNET_PLACE.port()
+/// A computer that is still starting can keep a page busy for longer than it
+/// gets to load.
+fn a_busy_page_is_refreshed_once_it_pauses() {
+    const BUSY: Duration = Duration::from_secs(12);
+    let url = serve_page(
+        "/busy",
+        format!(
+            "<title>busy</title><body style='background:#f80'><script>
+            if (!document.cookie.includes('been=here')) {{
+                document.cookie = 'been=here';
+                for (const start = Date.now(); Date.now() - start < {}; ) {{}}
+            }}
+            </script>",
+            BUSY.as_millis()
+        ),
     );
+    let dir = tempfile::tempdir().expect("temp dir");
     let (mut viewport, mut frames) = open_viewport(dir.path(), url, 0.1);
     let started = Instant::now();
-    let mut failed_at = None;
-    while failed_at.is_none_or(|at: Instant| at.elapsed() < LAST_WORDS) {
-        assert!(started.elapsed() < PAGE_DEADLINE, "the page never gave up");
+    let mut failed = false;
+    while !failed || viewport.has_failed() {
+        assert!(
+            started.elapsed() < PAGE_DEADLINE,
+            "the page never came back"
+        );
         let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
-        if failed_at.is_none() && viewport.has_failed() {
-            failed_at = Some(Instant::now());
-        }
+        failed |= viewport.has_failed();
+        assert!(
+            started.elapsed() > BUSY || INTERNET_PLACE.loads_of("/busy") <= 1,
+            "the page was loaded again while its script ran"
+        );
         thread::sleep(Duration::from_millis(16));
     }
     viewport.destroy();
-    assert_eq!(INTERNET_PLACE.connections(), 1, "loads of the page");
+}
+
+/// Servo cannot stop a script, so every load of such a page keeps one more
+/// processor core busy until the daemon exits.
+fn a_page_whose_script_never_pauses_is_not_refreshed() {
+    let url = serve_page(
+        "/endless",
+        "<title>endless</title>
+        <script>addEventListener('load', () => setTimeout(() => { for (;;) {} }))</script>"
+            .to_owned(),
+    );
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut viewport, mut frames) = open_viewport(dir.path(), url, 1.0);
+    let started = Instant::now();
+    let mut loaded_at = None;
+    while loaded_at.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(4)) {
+        assert!(started.elapsed() < PAGE_DEADLINE, "the page never loaded");
+        let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+        if loaded_at.is_none() && INTERNET_PLACE.loads_of("/endless") > 0 {
+            loaded_at = Some(Instant::now());
+        }
+        thread::sleep(Duration::from_millis(16));
+    }
+    assert_eq!(INTERNET_PLACE.loads_of("/endless"), 1, "loads of the page");
+    assert!(!viewport.has_failed(), "the page loaded once");
+    viewport.destroy();
 }
 
 fn closing_a_page_leaves_the_others_drawing() {
@@ -904,6 +979,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_site_that_never_answers_stops_no_effect",
         a_site_that_never_answers_stops_no_effect,
+    ),
+    (
+        "a_busy_page_is_refreshed_once_it_pauses",
+        a_busy_page_is_refreshed_once_it_pauses,
     ),
     (
         "a_page_whose_script_never_pauses_is_not_refreshed",
