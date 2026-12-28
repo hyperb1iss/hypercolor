@@ -24,7 +24,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::panic;
 use std::path::Path;
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -46,6 +46,7 @@ use hypercolor_types::effect::{EffectCategory, EffectId, EffectMetadata, EffectS
 use hypercolor_types::effect_network::EffectNetwork;
 use hypercolor_types::home_address::HomeAddress;
 use net::guarded_connect::{Access, ConnectionPolicy, Destination};
+use tokio::net::TcpSocket;
 use tokio_tungstenite::tungstenite;
 use uuid::Uuid;
 
@@ -395,7 +396,7 @@ fn played_by(ip: IpAddr) -> IpAddr {
     if ip == INTERNET { PUBLIC_ADDRESS } else { ip }
 }
 
-/// The shipped policy, after a name server that takes its time.
+/// The shipped policy, after a name server that can keep a page waiting.
 fn allows(destination: Destination<'_>, ip: IpAddr) -> Access {
     let page = destination.asker.map(|asker| asker.page);
     if let Some(page) = page {
@@ -403,7 +404,12 @@ fn allows(destination: Destination<'_>, ip: IpAddr) -> Access {
             REFUSALS.store(0, Ordering::SeqCst);
         }
         LOOKUPS.fetch_add(1, Ordering::SeqCst);
-        thread::sleep(Duration::from_millis(LOOKUP_MILLIS.load(Ordering::SeqCst)));
+        // Servo has other connections to make on this thread meanwhile.
+        tokio::task::block_in_place(|| {
+            while LOOKUPS_WAIT.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
     }
     let access = (CONNECTION_POLICY.allows)(destination, played_by(ip));
     if page == Some(NEWEST_PAGE.load(Ordering::SeqCst)) && matches!(access, Access::Refused) {
@@ -416,13 +422,30 @@ fn connected(destination: Destination<'_>, ip: IpAddr) {
     (CONNECTION_POLICY.connected)(destination, played_by(ip));
 }
 
-/// How long it takes to look a name up for a page that may reach home, how
-/// often that has happened, and how often the newest such page was refused. An
+/// How often the host of a page that may reach home was looked up for
+/// something in that page, and how often the newest such page was refused. An
 /// older one can still ask for something after the next has been opened.
-static LOOKUP_MILLIS: AtomicU64 = AtomicU64::new(0);
 static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 static REFUSALS: AtomicUsize = AtomicUsize::new(0);
 static NEWEST_PAGE: AtomicU64 = AtomicU64::new(0);
+static LOOKUPS_WAIT: AtomicBool = AtomicBool::new(false);
+
+/// Those lookups take for as long as this is held.
+struct HeldLookups;
+
+impl HeldLookups {
+    fn from_now_on() -> Self {
+        LOOKUPS.store(0, Ordering::SeqCst);
+        LOOKUPS_WAIT.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for HeldLookups {
+    fn drop(&mut self) {
+        LOOKUPS_WAIT.store(false, Ordering::SeqCst);
+    }
+}
 
 /// A name whose owner can point it anywhere.
 const MOVING: &str = "page.moves.test";
@@ -1757,7 +1780,17 @@ fn what_a_page_has_open_at_home_ends_when_its_name_moves_out() {
 /// A laptop away from home, or an address that does not answer, costs the page
 /// nothing. Only a connection that opened can have carried anything.
 fn a_name_that_leads_nowhere_for_a_while_costs_nothing() {
-    let at = HomeAddress::new(MOVING, HOME_PLACE.port()).expect("test address");
+    // A port that is bound and not listened on refuses every connection. Any
+    // other may belong to a program on this computer, and a page whose name
+    // leads to one of those has rightly lost its way home.
+    let nowhere = TcpSocket::new_v4().expect("a socket");
+    nowhere
+        .bind(SocketAddr::new(INTERNET, 0))
+        .expect("a port that refuses");
+    let port = nowhere.local_addr().expect("the port that refuses").port();
+    let place = Place::open_at(SocketAddr::new(home_address(), port), home_answer)
+        .expect("a listener at home");
+    let at = HomeAddress::new(MOVING, port).expect("test address");
     let _answers = Answers::allow(&[&at]);
     serve(
         "/away",
@@ -1766,14 +1799,14 @@ fn a_name_that_leads_nowhere_for_a_while_costs_nothing() {
     move_to(home_address());
     let mut browser = Browser::open(&format!("http://{at}/away"));
     browser.show();
-    browser.render_until(|| HOME_PLACE.open_sockets() > 0);
+    browser.render_until(|| place.open_sockets() > 0);
 
     move_to(INTERNET);
     LOOKUPS.store(0, Ordering::SeqCst);
     browser.render_until(|| LOOKUPS.load(Ordering::SeqCst) > 3);
-    let before = HOME_PLACE.open_sockets();
+    let before = place.open_sockets();
     move_to(home_address());
-    browser.render_until(|| HOME_PLACE.open_sockets() > before);
+    browser.render_until(|| place.open_sockets() > before);
 }
 
 /// A site that sends its viewport home was the choice, not what it leads to.
@@ -2074,23 +2107,32 @@ fn a_page_still_looking_up_its_host_gets_no_newer_answer() {
         &format!(
             "setTimeout(() => {{
   new WebSocket('ws://{}{HELD_SOCKET}');
-  setTimeout(() => {{ while (performance.now() < 8000); }}, 100);
+  setTimeout(() => {{
+    fetch('http://page.open.test:{}/busy', {{ mode: 'no-cors' }});
+    while (performance.now() < 8000);
+  }}, 100);
 }}, 1500);",
-            dashboard()
+            dashboard(),
+            INTERNET_PLACE.port()
         ),
     );
     let answers = Answers::allow(&[&dashboard()]);
     let mut browser = Browser::open(&format!("http://{}/dials-late", dashboard()));
     browser.show();
-    LOOKUPS.store(0, Ordering::SeqCst);
-    LOOKUP_MILLIS.store(1500, Ordering::SeqCst);
-    browser.render_until(|| LOOKUPS.load(Ordering::SeqCst) > 0);
-    thread::sleep(Duration::from_millis(400));
+    let held = HeldLookups::from_now_on();
+    wait_until("the page did not dial", || {
+        browser.render();
+        LOOKUPS.load(Ordering::SeqCst) > 0 && INTERNET_PLACE.loads_of("/busy") > 0
+    });
     serve("/dials-late", "");
     drop(answers);
     let _answers = Answers::allow(&[&dashboard()]);
-    LOOKUP_MILLIS.store(0, Ordering::SeqCst);
     HOME_PLACE.forget();
+    REFUSALS.store(0, Ordering::SeqCst);
+    drop(held);
+    wait_until("the lookup came to nothing", || {
+        REFUSALS.load(Ordering::SeqCst) + HOME_PLACE.open_sockets() > 0
+    });
     browser.render_for(Duration::from_secs(3));
     assert_eq!(HOME_PLACE.paths(), ["/dials-late"], "only the new page");
     assert_eq!(HOME_PLACE.open_sockets(), 0);
