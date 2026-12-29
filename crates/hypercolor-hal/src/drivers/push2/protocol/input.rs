@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use hypercolor_types::device_input::{DeviceInputEdge, TouchPosition};
 use hypercolor_types::event::InputButtonState;
+use tracing::info;
 
 use super::{
     PAD_NOTE_MAP, PUSH2_CMD_SET_MIDI_MODE, PUSH2_MANUFACTURER_PREFIX, PUSH2_MIDI_MODE_LIVE,
@@ -217,6 +218,11 @@ impl Push2InputDecoder {
                 index += length + 1;
                 running = None;
                 if leaves_user_mode(message) {
+                    // Palette acknowledgements keep succeeding in Live mode,
+                    // so nothing else would say why the pads went dark.
+                    info!(
+                        "Push 2 switched to Live mode; Hypercolor's pads and input stop until it reconnects"
+                    );
                     return self.lose();
                 }
                 continue;

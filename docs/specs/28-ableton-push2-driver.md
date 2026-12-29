@@ -813,8 +813,9 @@ Step  Command                               Purpose
 - **Dual mode** (`0x02`) allows both Live and the driver to send — risk of visual conflicts. Avoid unless explicitly requested.
 - The mode switch reply is echoed to **both** MIDI ports. The driver should expect and discard the echo on the Live port.
 - Initialization sets User mode and touch-strip host control once per connection. The host owns mode changes; pressing User emits an input event without changing mode. The LED stream uses palette acknowledgements (§10.4) to check liveness.
-- Repeated Set MIDI Mode commands are excluded from LED output. In one USB capture, input stopped after six of the nine bytes of the Live-port mode reply; the User-port copy never arrived. The preceding palette read had completed, and host input transfers remained submitted. The mode command is a candidate trigger; the internal cause and long-term effect of removing repeated requests remain unconfirmed.
-- Another MIDI client can change the device to Live mode while palette acknowledgements keep succeeding. Reconnect to select User mode again; the driver no longer periodically takes ownership back from another client.
+- The LED stream never repeats Set MIDI Mode. An earlier build re-sent it every 5 s and froze within 1 to 10 hours of connecting. In the one freeze recorded over USB, the last input was six of the nine bytes of the Live-port reply to a repeated mode request. The User-port copy never arrived and the device sent nothing more, while the host kept input transfers posted and display frames kept completing. Without the repeats the same unit ran 27 hours with no stall. That points at the command without proving a firmware cause.
+- One freeze looked different: pads stopped changing while the device still answered every request on both ports. Acknowledgements cannot detect that state, and its cause is unknown.
+- Another MIDI client can change the device to Live mode while palette acknowledgements keep succeeding. The driver logs the switch and does not take the device back; reconnect to select User mode again.
 
 ### 10.4 LED Flow Control
 
