@@ -378,10 +378,10 @@ impl Protocol for Push2Protocol {
         )]
     }
 
-    // User mode and touch-strip host control are re-asserted inside the
-    // acknowledged LED stream (see `flow`), not on a separate keepalive
-    // timer: a keepalive write that times out tears the device down, and it
-    // would bypass the flow control the LED lane depends on.
+    // Mode and touch-strip ownership persist until the host changes them.
+    // Configure them at connection only: repeatedly setting the same mode
+    // exercises the firmware's duplicated-reply path during LED delivery.
+    // Palette acknowledgements already check liveness within the LED lane.
     fn keepalive(&self) -> Option<ProtocolKeepalive> {
         None
     }

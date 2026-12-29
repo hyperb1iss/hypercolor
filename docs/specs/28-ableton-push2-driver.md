@@ -812,7 +812,10 @@ Step  Command                               Purpose
 - **User mode** (`0x01`) is required for external LED control. In Live mode, Ableton Live owns the LEDs.
 - **Dual mode** (`0x02`) allows both Live and the driver to send — risk of visual conflicts. Avoid unless explicitly requested.
 - The mode switch reply is echoed to **both** MIDI ports. The driver should expect and discard the echo on the Live port.
-- User mode and touch-strip host control are re-asserted every 5 s inside the acknowledged LED stream (§10.4), not on a separate keepalive timer. A keepalive write that times out ends the USB actor and tears the device down, and a timer-driven burst would bypass the LED lane's flow control.
+- Initialization sets User mode and touch-strip host control once per connection. The host owns mode changes; pressing User emits an input event without changing mode. The LED stream uses palette acknowledgements (§10.4) to check liveness.
+- The LED stream never repeats Set MIDI Mode. An earlier build re-sent it every 5 s and froze within 1 to 10 hours of connecting. In the one freeze recorded over USB, the last input was six of the nine bytes of the Live-port reply to a repeated mode request. The User-port copy never arrived and the device sent nothing more, while the host kept input transfers posted and display frames kept completing. Without the repeats the same unit ran 27 hours with no stall. That points at the command without proving a firmware cause.
+- One freeze looked different: pads stopped changing while the device still answered every request on both ports. Acknowledgements cannot detect that state, and its cause is unknown.
+- Another MIDI client can change the device to Live mode while palette acknowledgements keep succeeding. The driver logs the switch and does not take the device back; reconnect to select User mode again.
 
 ### 10.4 LED Flow Control
 
@@ -829,7 +832,7 @@ Before flow control, an animated effect kept the MIDI lane saturated indefinitel
 - splits the init clear and the shutdown palette restore into acknowledged chunks of the same size, counting whatever the LED lane left unconfirmed;
 - on Linux raw MIDI, writes a message only once the kernel buffer can take all of it, so a write that times out never leaves a truncated sysex on the wire.
 
-Apart from the 5 s mode re-assert and the 10 s resync, unchanged frames send nothing, and a single LED change to a color already in the palette is a single note or CC message.
+Apart from the 10 s resync, unchanged frames send nothing, and a single LED change to a color already in the palette is a single note or CC message.
 
 ---
 
@@ -1024,7 +1027,7 @@ impl Protocol for Push2Protocol {
 | Display brightness | ✓ (0–255)                       |
 | Animations         | Future (requires MIDI clock)    |
 | Input events       | ✓ (pads, touch strip, buttons)  |
-| Keepalive          | ✓ (mode/touch-strip reassert)   |
+| Keepalive          | None (LED palette acknowledgements check liveness) |
 
 ### 11.4 Input
 

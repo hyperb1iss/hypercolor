@@ -33,9 +33,7 @@ use tracing::{debug, info, warn};
 use crate::protocol::{CommandBuffer, ProtocolCommand, ResponseTolerance, TransferType};
 
 use super::{
-    PUSH2_CMD_GET_PALETTE_ENTRY, PUSH2_CMD_SET_MIDI_MODE, PUSH2_CMD_SET_TOUCH_STRIP_CONFIG,
-    PUSH2_MANUFACTURER_PREFIX, PUSH2_MIDI_MODE_USER, PUSH2_PALETTE_SIZE,
-    PUSH2_TOUCH_STRIP_HOST_CONFIG, Push2State,
+    PUSH2_CMD_GET_PALETTE_ENTRY, PUSH2_MANUFACTURER_PREFIX, PUSH2_PALETTE_SIZE, Push2State,
 };
 
 /// Bytes per USB-MIDI 1.0 event packet on the wire.
@@ -59,9 +57,6 @@ const ACK_REQUEST_LEN: usize = PUSH2_MANUFACTURER_PREFIX.len() + 3;
 
 /// How often the believed device state is re-sent in full.
 pub(super) const PUSH2_RESYNC_INTERVAL: Duration = Duration::from_secs(10);
-
-/// How often User mode and touch-strip host control are re-asserted.
-pub(super) const PUSH2_MODE_ASSERT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Palette writes accrue one credit per interval, up to a frame's worth.
 ///
@@ -146,7 +141,6 @@ pub(super) struct Push2Link {
     /// Next palette index to read back as an acknowledgement request.
     ack_cursor: u8,
     last_resync_at: Option<Instant>,
-    last_mode_assert_at: Option<Instant>,
     /// Time banked toward palette writes; see `PUSH2_PALETTE_WRITE_INTERVAL`.
     palette_credit: Option<Duration>,
     last_credit_at: Option<Instant>,
@@ -176,7 +170,7 @@ pub(super) enum BatchStart {
 }
 
 /// Open a batch: hold while an acknowledgement is outstanding, otherwise
-/// schedule any due resync or mode re-assert and hand back the budget.
+/// schedule any due resync and hand back the budget.
 pub(super) fn begin_batch(
     state: &mut Push2State,
     now: Instant,
@@ -187,8 +181,8 @@ pub(super) fn begin_batch(
         return BatchStart::Hold;
     }
 
-    // The init sequence already cleared every LED and set User mode, so the
-    // first frame starts both clocks instead of repeating that work.
+    // The init sequence already cleared every LED, so the first frame
+    // starts the resync clock instead of repeating that work.
     match state.link.last_resync_at {
         None => state.link.last_resync_at = Some(now),
         Some(at) if now.saturating_duration_since(at) >= PUSH2_RESYNC_INTERVAL => {
@@ -209,46 +203,11 @@ pub(super) fn begin_batch(
     state.link.palette_credit = Some((credit + earned).min(PALETTE_WRITE_CREDIT_CAP));
     state.link.last_credit_at = Some(now);
 
-    let mut budget = WireBudget::new(
+    let budget = WireBudget::new(
         PUSH2_MIDI_ENDPOINT_PACKET_BYTES
             .saturating_sub(state.link.unconfirmed_wire_bytes)
             .saturating_sub(usb_midi_wire_bytes(ACK_REQUEST_LEN)),
     );
-
-    let mode_due = match state.link.last_mode_assert_at {
-        None => {
-            state.link.last_mode_assert_at = Some(now);
-            false
-        }
-        Some(at) => now.saturating_duration_since(at) >= PUSH2_MODE_ASSERT_INTERVAL,
-    };
-    if mode_due {
-        let set_mode = mode_assert_message();
-        let strip_config = strip_config_message();
-        if budget.try_spend(set_mode.len()) && budget.try_spend(strip_config.len()) {
-            // Set MIDI Mode replies; waiting for that reply keeps the command
-            // from nesting with the next one, per the interface manual. A
-            // quiet device must not fail the batch, so the reply is optional.
-            buffer
-                .push_slice(
-                    &set_mode,
-                    true,
-                    Duration::ZERO,
-                    Duration::ZERO,
-                    TransferType::Primary,
-                )
-                .response
-                .tolerance = ResponseTolerance::Optional;
-            buffer.push_slice(
-                &strip_config,
-                false,
-                Duration::ZERO,
-                Duration::ZERO,
-                TransferType::Primary,
-            );
-            state.link.last_mode_assert_at = Some(now);
-        }
-    }
 
     BatchStart::Proceed(budget)
 }
@@ -482,24 +441,6 @@ fn ack_request_message(index: u8) -> [u8; ACK_REQUEST_LEN] {
     message[..6].copy_from_slice(&PUSH2_MANUFACTURER_PREFIX);
     message[6] = PUSH2_CMD_GET_PALETTE_ENTRY;
     message[7] = index;
-    message[8] = 0xF7;
-    message
-}
-
-fn mode_assert_message() -> [u8; 9] {
-    let mut message = [0_u8; 9];
-    message[..6].copy_from_slice(&PUSH2_MANUFACTURER_PREFIX);
-    message[6] = PUSH2_CMD_SET_MIDI_MODE;
-    message[7] = PUSH2_MIDI_MODE_USER;
-    message[8] = 0xF7;
-    message
-}
-
-fn strip_config_message() -> [u8; 9] {
-    let mut message = [0_u8; 9];
-    message[..6].copy_from_slice(&PUSH2_MANUFACTURER_PREFIX);
-    message[6] = PUSH2_CMD_SET_TOUCH_STRIP_CONFIG;
-    message[7] = PUSH2_TOUCH_STRIP_HOST_CONFIG;
     message[8] = 0xF7;
     message
 }
