@@ -307,6 +307,22 @@ jobs:
               - 'udev/**'
               - '.github/workflows/ci.yml'
 
+  # ── Public Boundary ───────────────────────────────────────────
+  # Runs on every pull request, documentation included: what it looks for is
+  # prose as often as code.
+  public-boundary:
+    name: Public Boundary
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install ripgrep
+        run: command -v rg || { sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep; }
+      - name: Keep private details out of the public tree
+        run: ./scripts/check-oss-boundary.sh --strict
+
   # ── Workflow Lint ─────────────────────────────────────────────
   workflow-lint:
     name: Workflow Lint

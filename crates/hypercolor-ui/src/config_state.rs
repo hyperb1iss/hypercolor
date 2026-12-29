@@ -352,7 +352,7 @@ pub fn report_config_write_failure(key: &str, write: ConfigWrite, error: &ApiErr
 /// Why this session can't write a setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigLock {
-    /// The page is a Remote session. Remote reads an installation's
+    /// The page is a remote session, which reads an installation's
     /// settings and never writes them, whatever the key.
     Installation,
     /// The daemon protects the key and the page has no credential to
@@ -362,7 +362,7 @@ pub enum ConfigLock {
 
 impl ConfigLock {
     /// The one rule every control that writes config follows. `remote` is
-    /// whether the page is a Remote session, `protected` whether the daemon
+    /// whether the page is a remote session, `protected` whether the daemon
     /// protects the key, and `may_hold_credential` whether the page has
     /// anything to present for it.
     #[must_use]

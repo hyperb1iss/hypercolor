@@ -19,9 +19,9 @@ const REMOTE_PREVIEW_WIDTH_MEDIUM: u32 = 640;
 const REMOTE_PREVIEW_WIDTH_LOW: u32 = 480;
 
 /// Whether the socket may carry the canvas frame topics (`canvas`,
-/// `screen_canvas` and `web_viewport_canvas`). Under a Remote bridge it never
+/// `screen_canvas` and `web_viewport_canvas`). Under a remote bridge it never
 /// does: the main canvas arrives as the bridge's video track, and no other
-/// canvas streams frame by frame over Remote.
+/// canvas streams frame by frame over the bridge.
 pub(super) const fn canvas_frame_topics_allowed(bridged: bool) -> bool {
     !bridged
 }

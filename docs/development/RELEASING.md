@@ -193,7 +193,7 @@ of them fails.
 | npm trusted publishers           | npmjs.com package settings                  | `publish-npm` uses OIDC (no token, automatic provenance); register repo `hyperb1iss/hypercolor`, workflow `ci.yml` on **both** `hypercolor` and `create-hypercolor`                                       |
 | PyPI trusted publisher           | pypi.org project settings                   | `publish-pypi` uses OIDC; register repo `hyperb1iss/hypercolor`, workflow `ci.yml`                                                                                                                        |
 | `HOMEBREW_TAP_TOKEN`             | repo secret                                 | `update-homebrew` pushes the rendered formula to `hyperb1iss/homebrew-tap`; a fine-grained PAT scoped to that repository with Contents read/write; the job fails loudly when it is missing or cannot push |
-| `AUR_SSH_PRIVATE_KEY`            | repo secret                                 | `update-aur` pushes `hypercolor-bin` to the AUR over SSH; the matching public key must be registered on the AUR account (1Password: "SSH Key: hypercolor AUR CI")                                         |
+| `AUR_SSH_PRIVATE_KEY`            | repo secret                                 | `update-aur` pushes `hypercolor-bin` to the AUR over SSH; the matching public key must be registered on the AUR account                                                                                         |
 | `GIT_IRIS_MODEL`                 | repo variable, optional                     | overrides the model that writes the notes; delete it to use the default in `release.yml` (`claude-opus-5-6`)                                                                                              |
 | `APPLE_TEAM_ID`                  | repo secret                                 | the ten-character Apple Developer team ID; every signature is verified against it                                                                                                                         |
 | `APPLE_SIGNING_IDENTITY`         | repo secret                                 | the certificate's full common name, `Developer ID Application: <team name> (<team id>)`                                                                                                                   |
@@ -250,8 +250,8 @@ below runs on any machine with OpenSSL; no Mac is needed.
    Keys**, generate a key with the **Developer** role, and download the
    `.p8`. Apple offers the download exactly once.
 5. Store the key, CSR, certificate, PKCS#12 bundle, its password, and the
-   `.p8` in 1Password, then set the secrets from the files so no value lands
-   in shell history: `openssl base64 -A -in developer-id.p12 | gh secret set APPLE_CERTIFICATE`,
+   `.p8` in a password manager, then set the secrets from the files so no
+   value lands in shell history: `openssl base64 -A -in developer-id.p12 | gh secret set APPLE_CERTIFICATE`,
    `gh secret set APPLE_API_KEY_CONTENT < AuthKey_<id>.p8`, and so on.
 
 The Developer ID certificate is valid for five years. Rotating it means
@@ -279,13 +279,11 @@ release day.
 
 Signing goes through
 [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/)
-(formerly Trusted Signing). It costs $9.99 a month on the Basic tier for
-5,000 signatures, keeps the key in Microsoft's HSMs, and authenticates CI
-with a federated credential, so no signing secret exists to leak or rotate.
-The certificate names Hyperbliss Technologies LLC as publisher. Microsoft
-says EV certificates
+(formerly Trusted Signing). It keeps the key in Microsoft's HSMs and
+authenticates CI with a federated credential, so no signing secret exists
+to leak or rotate. Microsoft says EV certificates
 [no longer bypass SmartScreen](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation),
-so EV's higher price buys this project nothing. The free
+so one would gain nothing here. The free
 [SignPath Foundation](https://signpath.org/terms) program names itself as
 publisher, approves every release by hand, and cannot sign the NSIS
 uninstaller in the middle of a Tauri build.
@@ -342,42 +340,17 @@ because the unsigned payload is kept for seven days.
 
 ### Provisioning Artifact Signing
 
-Everything except identity validation also works from the Azure CLI; the
+Signing needs an Artifact Signing account with a completed identity
+validation and a **Public Trust** certificate profile on it. Public Trust
+Test won't do: its signatures stop validating when the certificate expires.
+Microsoft's
 [quickstart](https://learn.microsoft.com/azure/artifact-signing/quickstart)
-covers both paths.
+covers creating all three. The validated name becomes the publisher Windows
+shows for every installer, and it can't be changed after the request is
+made. Use the endpoint of the account's own region; any other one fails
+with 403. Then connect CI:
 
-1. **Azure subscription.** Use a pay-as-you-go subscription. Free, trial,
-   and sponsored subscriptions are not supported. The billing account's type
-   doesn't matter for validating a company.
-2. **Resource provider.** `az provider register --namespace Microsoft.CodeSigning`.
-3. **Signing account.** Create a resource group, then an Artifact Signing
-   account on the Basic tier, for example
-   `az extension add --name artifact-signing` and
-   `az artifact-signing create -n <account> -l eastus -g <group> --sku Basic`.
-   Billing starts as soon as the account exists. Note the account's
-   regional endpoint (`https://eus.codesigning.azure.net` for East US); a
-   region and endpoint mismatch fails with 403.
-4. **Identity validation.** Assign yourself the
-   **Artifact Signing Identity Verifier** role on the account (Owner alone
-   does not include it). Validate the company, Hyperbliss Technologies LLC,
-   not a person: the certificate subject becomes the name Windows shows for
-   every installer. In the portal, open the account's **Identity
-   validations**, choose **Organization**, then **New identity**,
-   **Public**. Enter the legal name and address exactly as on the company's
-   D-U-N-S record, that number as the business identifier, the website, and
-   two different email addresses at its domain. The primary one must be a
-   person's own mailbox, not a shared one or a list, and accept mail from
-   outside, because the verification link goes there; the secondary one may
-   be a list. Check the certificate subject preview before creating the
-   request; it can't be changed afterwards. The email link expires after
-   seven days and can't be sent again. When the request turns to **Action
-   Required**, open it for the representative's ID check or any documents
-   Microsoft asks for. It takes between 1 and 30 business days.
-   Validation can be renewed from 60 days before it expires.
-5. **Certificate profile.** Create a **Public Trust** certificate profile
-   on the validated identity (not Public Trust Test, whose signatures stop
-   validating when the certificate expires).
-6. **CI identity.** Create an app registration and its service principal:
+1. **CI identity.** Create an app registration and its service principal:
    `az ad app create --display-name hypercolor-windows-signing`, then
    `az ad sp create --id <appId>`. Add the federated credential GitHub's
    tokens will match:
@@ -397,15 +370,15 @@ covers both paths.
    use the `repo:<owner>@<owner_id>/<repo>@<repo_id>:environment:windows-signing`
    form that `azure/login` prints in its log instead.
 
-7. **Signing role.** Give the CI identity
+2. **Signing role.** Give the CI identity
    **Artifact Signing Certificate Profile Signer**, scoped to the profile:
    `az role assignment create --assignee <appId> --role "Artifact Signing Certificate Profile Signer" --scope /subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.CodeSigning/codeSigningAccounts/<account>/certificateProfiles/<profile>`.
-8. **GitHub environment.** In **Settings → Environments**, create
+3. **GitHub environment.** In **Settings → Environments**, create
    `windows-signing`. Under **Deployment branches and tags**, choose
    **Selected branches and tags** and add the branch rule `main` and the
    tag rule `v*`. The environment holds no secrets; it exists so the
    federated credential trusts only runs GitHub let into it.
-9. **Repository variables.** In **Settings → Secrets and variables →
+4. **Repository variables.** In **Settings → Secrets and variables →
    Actions → Variables**, or with `gh variable set <name> --body <value>`,
    set these in order. Set `ARTIFACT_SIGNING_ACCOUNT` last, because
    it switches signing on. They are identifiers, not credentials; the
@@ -418,17 +391,17 @@ covers both paths.
    | `AZURE_SUBSCRIPTION_ID`                | the subscription that holds the signing account                           |
    | `ARTIFACT_SIGNING_ENDPOINT`            | the account's regional endpoint, e.g. `https://eus.codesigning.azure.net` |
    | `ARTIFACT_SIGNING_CERTIFICATE_PROFILE` | the certificate profile name                                              |
-   | `WINDOWS_SIGNING_PUBLISHER`            | the certificate's common name, the validated company name exactly         |
+   | `WINDOWS_SIGNING_PUBLISHER`            | the certificate's common name, exactly                                    |
    | `ARTIFACT_SIGNING_ACCOUNT`             | the signing account name; setting it turns signing on                     |
 
-10. **Selftest.** Run **Actions → Windows Signing Selftest → Run workflow**
-    from `main`. It signs a throwaway binary through the release script,
-    once directly and once through the command line makensis uses for the
-    uninstaller, and prints the signer it got. If that signer differs from
-    `WINDOWS_SIGNING_PUBLISHER`, the run fails and names the actual one.
-    Run it again after renewing the identity validation, changing the
-    federated credential or role, or editing
-    `scripts/sign-windows-artifacts.ps1`.
+5. **Selftest.** Run **Actions → Windows Signing Selftest → Run workflow**
+   from `main`. It signs a throwaway binary through the release script,
+   once directly and once through the command line makensis uses for the
+   uninstaller, and prints the signer it got. If that signer differs from
+   `WINDOWS_SIGNING_PUBLISHER`, the run fails and names the actual one.
+   Run it again after renewing the identity validation, changing the
+   federated credential or role, or editing
+   `scripts/sign-windows-artifacts.ps1`.
 
 ### Signed Windows smoke checkpoint
 
@@ -436,10 +409,10 @@ Before the first signed release, dispatch **CI/CD** with
 `release_artifacts: full` from `main` and check:
 
 - the `sign-windows` job passes, and the summary of its "Verify Windows
-  signatures" step lists every payload binary with your name as signer,
+  signatures" step lists every payload binary with the publisher as signer,
   the VC++ runtime with Microsoft, and `PawnIO_setup.exe` with its vendor;
 - on a clean Windows 11 machine, the installer downloaded through a
-  browser shows your name as the verified publisher in SmartScreen (which
+  browser shows the verified publisher in SmartScreen (which
   may still warn until the publisher builds reputation) and in the UAC
   prompt, and its **Properties → Digital Signatures** tab shows a
   timestamp;

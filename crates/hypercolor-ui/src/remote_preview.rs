@@ -1,4 +1,4 @@
-//! The live canvas preview under a Remote bridge.
+//! The live canvas preview under a remote bridge.
 //!
 //! A bridged page never streams canvas frames over its socket. A contract 2
 //! bridge carries the canvas as a video track: every preview surface plays

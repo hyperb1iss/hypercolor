@@ -144,7 +144,7 @@ impl DaemonTransport {
     }
 
     /// Whether a session on this transport could hold the daemon's
-    /// capture authority: a Remote session is admitted on the daemon's
+    /// capture authority: a remote session is admitted on the daemon's
     /// side, and any other session needs something to present.
     fn may_hold_protected_control(&self, stored_api_key: Option<String>) -> bool {
         self.remote || self.authorization_token(stored_api_key).is_some()
@@ -419,7 +419,7 @@ pub fn clear_verified_daemon_connection() {
     });
 }
 
-/// Install the host-provided Remote daemon route. Remote mode accepts only
+/// Install the host-provided remote daemon route. Remote mode accepts only
 /// `/api/v1` paths and never carries a local bearer credential.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn install_remote_daemon_connection(base_url: &str) {
@@ -452,7 +452,7 @@ pub fn authorization_token() -> Option<String> {
 ///
 /// False only when the page talks to the daemon directly and has nothing
 /// to present: a keyless browser session never holds it, whatever the
-/// daemon's security mode. A Remote session is admitted on the daemon's
+/// daemon's security mode. A remote session is admitted on the daemon's
 /// side, and a session with a credential may or may not be granted it,
 /// so both answer true and the daemon's reply decides.
 #[must_use]
@@ -535,7 +535,7 @@ impl HttpTransport for BrowserHttpTransport {
     }
 }
 
-/// Dispatch an incremental exchange through the installed desktop or Remote transport.
+/// Dispatch an incremental exchange through the installed desktop or remote transport.
 pub async fn send_stream(
     request: super::http_transport::HttpStreamRequest,
 ) -> ApiResult<super::http_transport::HttpStreamResponse> {
@@ -1349,7 +1349,7 @@ mod tests {
         };
         assert!(native_with_credential.may_hold_protected_control(None));
 
-        // Remote never carries a local bearer; the daemon admits it.
+        // A remote session never carries a local bearer; the daemon admits it.
         let remote = DaemonTransport {
             native_app: false,
             remote: true,

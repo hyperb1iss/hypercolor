@@ -109,7 +109,7 @@ fn print_banner() {
 /// are `Send` but not `Sync`, so `provide_context` cannot carry them. Nav items
 /// are plain data and are surfaced through context inside [`app::app_view`].
 ///
-/// Under a Remote bridge the routes move under the bridge's daemon mount,
+/// Under a remote bridge the routes move under the bridge's daemon mount,
 /// while static assets keep the base in `ext.mount`, so a bridged build
 /// loads its bundled images from wherever it was deployed.
 #[allow(unused_mut, reason = "Remote WASM discovery rebases the route mount")]

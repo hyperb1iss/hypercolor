@@ -398,7 +398,7 @@ impl WsManager {
         // The reactive owner keeps the window function alive with the app.
         let _ = StoredValue::new_local(publish_preview_counters(preview_counters));
 
-        // Under a Remote bridge the main canvas arrives as the bridge's video
+        // Under a remote bridge the main canvas arrives as the bridge's video
         // track, so the socket never subscribes to a canvas frame topic.
         let frame_topics = canvas_frame_topics_allowed(remote_bridge::is_available());
 

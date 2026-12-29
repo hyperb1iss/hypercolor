@@ -127,7 +127,7 @@ New work, scoped to the v1 unified-app vision.
 | First-run flow | 🆕 | PawnIO detection (Windows), permission walkthrough (macOS), SCM-service detection (Windows) |
 | Tauri NSIS bundler config | 🆕 | `bundle.windows.nsis` block in `tauri.conf.json` |
 | Tauri DMG bundler config | 🆕 | `bundle.macOS` block + Homebrew Cask formula |
-| Notarization workflow | 🆕 | Proprietary release step using `xcrun notarytool` |
+| Notarization workflow | 🆕 | Release signing job using `xcrun notarytool` |
 | AppImage build (deferred to v1.1) | 🆕 | Bundle WebKit2GTK 4.1 for old-distro reach |
 
 **Retired**: `crates/hypercolor-tray/` supplied the original menu and daemon-client logic.
@@ -893,7 +893,7 @@ bootstrapper). Unsigned for early alpha; signed for v1.
     "frameworks": [],
     "minimumSystemVersion": "15.2",
     "exceptionDomain": "",
-    "signingIdentity": "Developer ID Application: Stefanie Jane (TEAMID)",
+    "signingIdentity": "Developer ID Application: <team name> (TEAMID)",
     "providerShortName": "TEAMID",
     "entitlements": "entitlements.plist",
     "infoPlist": "Info.plist",
@@ -992,7 +992,6 @@ CLI users keep `brew install hyperb1iss/tap/hypercolor`. Desktop users get
 
 | Item | Detail |
 |---|---|
-| Cost | $9.99/month + ~$20 one-time identity verification |
 | Trust level | EV-equivalent identity, but **SmartScreen reputation is not instant** — it builds against the publisher certificate + the per-file hash; warnings can persist on new release binaries until enough installs accumulate. Verify behavior on a clean Windows VM after each rollout. |
 | Setup | Azure subscription → enroll Trusted Signing → identity validation (3-5 days) → cert provisioned in Azure HSM |
 | CI | First-class GitHub Actions: `azure/trusted-signing-action@v0` |
@@ -1006,9 +1005,9 @@ CLI users keep `brew install hyperb1iss/tap/hypercolor`. Desktop users get
     azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
     azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
     azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-    endpoint: https://wus2.codesigning.azure.net/
-    trusted-signing-account-name: hyperbliss
-    certificate-profile-name: hypercolor
+    endpoint: https://<region>.codesigning.azure.net/
+    trusted-signing-account-name: <account>
+    certificate-profile-name: <profile>
     files-folder: ${{ github.workspace }}/target/release/bundle/nsis
     files-folder-filter: exe
 ```
@@ -1026,24 +1025,19 @@ itself, and the uninstaller.
 
 | Item | Detail |
 |---|---|
-| Cost | $99/year Apple Developer Program |
 | Setup | Apply, identity check (1-2 days), provision Developer ID Application + Developer ID Installer in Keychain Access |
 | Notarization | Mandatory for distribution outside MAS. Free, automated via `xcrun notarytool` |
 | Stapling | `xcrun stapler staple` attaches notarization ticket for offline verification |
 
-**Release boundary:**
+**Release signing:**
 
-The public repository builds unsigned per-architecture `.app` fixtures with
-`--no-sign`. Those fixtures have short retention, use an `oss-ci-*` artifact
-namespace, and never enter a GitHub release. Public workflows contain no Apple
-release credentials or Homebrew promotion token.
-
-The proprietary release pipeline builds each candidate once, invokes
-`scripts/sign-macos-artifacts.sh`, notarizes and staples the result, runs the
-physical TCC acceptance matrix, and promotes the exact accepted bits. The
-pipeline supplies the App Store Connect API key as a private `0400` or `0600`
-file. PKCS#12 and ephemeral-keychain passwords reach Security.framework through
-a bounded stdin frame and never appear in process arguments.
+The build job compiles the unsigned `.app` and never holds Apple credentials.
+A separate job on a fresh runner signs that payload with
+`scripts/sign-macos-artifacts.sh`, notarizes and staples it, and publishes the
+result. The App Store Connect API key is a `0400` or `0600` file. PKCS#12 and
+ephemeral-keychain passwords reach Security.framework through a bounded stdin
+frame and never appear in process arguments. [Releasing](../development/RELEASING.md)
+describes the lane.
 
 Local Apple ID notarization uses a preconfigured `notarytool` keychain profile.
 The signing actor never accepts a raw Apple ID password.
@@ -1059,16 +1053,6 @@ gpg --armor --detach-sign hypercolor-0.1.0-linux-amd64.tar.gz
 
 Public key on Stef's GitHub profile and in the README. Pure user opt-in; not part of
 any package manager flow.
-
-### 11.4 Cost Summary
-
-| Year 1 | Ongoing |
-|---|---|
-| Microsoft Trusted Signing setup ($20) + 12 months ($120) = **$140** | $120/year |
-| Apple Developer Program ($99) = **$99** | $99/year |
-| **Total: $239** for v1 launch | **$219/year** ongoing |
-
-Cheap insurance against trust friction. Recommend committing on greenlight.
 
 ---
 

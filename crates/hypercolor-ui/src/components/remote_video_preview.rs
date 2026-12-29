@@ -1,4 +1,4 @@
-//! The main canvas preview under a Remote bridge: the bridge's video track in
+//! The main canvas preview under a remote bridge: the bridge's video track in
 //! a muted, inline `<video>`, or a still with a note while no video plays.
 //!
 //! Each surface reports whether it is on screen and how many device pixels

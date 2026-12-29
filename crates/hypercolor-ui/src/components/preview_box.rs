@@ -1,7 +1,7 @@
 //! The one sizing rule every live preview shares.
 //!
 //! A preview shows its source at the source's own aspect: the frame header
-//! on the canvas path, the video's dimensions under Remote. Only the render
+//! on the canvas path, the video's dimensions under a bridge. Only the render
 //! resolution (or a zone's canvas, which follows it) changes that shape. The
 //! host decides how big the picture is, never what shape it has, so dragging
 //! a splitter, going fullscreen, or turning a phone never stretches it.
