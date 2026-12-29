@@ -24,7 +24,7 @@ use hypercolor_types::sensor::SystemSnapshot;
 use leptos::prelude::*;
 use serde::Deserialize;
 
-use crate::api::{DeviceMetricsSnapshot, ServiceStatus};
+use crate::api::{DeviceMetricsSnapshot, EffectLayerTarget, ServiceStatus};
 
 use super::transport::WebSocketBinaryFrame;
 
@@ -497,6 +497,55 @@ pub struct EffectErrorHint {
     pub effect_id: String,
     pub error: String,
     pub fallback: Option<String>,
+    /// The health key of the layer this is about, when a layer failed.
+    pub layer: Option<String>,
+}
+
+impl EffectErrorHint {
+    /// Say which layer this is about. The daemon reports a layer's failure
+    /// right before the error, which ends with the same reason.
+    ///
+    /// Word of a fallback comes later, by itself, and possibly between the two
+    /// about another layer. What plays after a fallback also says nothing
+    /// about the error, so it is about no layer.
+    #[must_use]
+    pub fn about(mut self, last_failure: &mut Option<FailedLayer>) -> Self {
+        if self.fallback.as_deref().is_none_or(str::is_empty) {
+            self.layer = last_failure
+                .take()
+                .filter(|failed| self.error.ends_with(&failed.reason))
+                .map(|failed| failed.key);
+        }
+        self
+    }
+
+    /// Whether this is about the layer at `target`. Another zone can play the
+    /// same effect with other controls.
+    #[must_use]
+    pub fn is_about(&self, target: &EffectLayerTarget) -> bool {
+        let layer = format!("/{}/{}", target.zone_id, target.layer_id);
+        self.effect_id == target.effect_id
+            && self.layer.as_ref().is_some_and(|key| key.ends_with(&layer))
+    }
+
+    /// Whether this is over now that the layer at `key` reports `health`.
+    #[must_use]
+    pub fn is_over(&self, key: &str, health: &LayerHealth) -> bool {
+        *health == LayerHealth::Active && self.layer.as_deref() == Some(key)
+    }
+
+    /// Whether the failed layer is trying again, so nobody has to act yet.
+    #[must_use]
+    pub fn is_retrying(&self, layers: &HashMap<String, LayerHealth>) -> bool {
+        self.layer.as_ref().and_then(|key| layers.get(key)) == Some(&LayerHealth::Loading)
+    }
+}
+
+/// The last layer that was reported as failed, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedLayer {
+    pub key: String,
+    pub reason: String,
 }
 
 /// Hint from an `extension_state_changed` event: a daemon extension's owned
@@ -929,6 +978,7 @@ pub(super) fn handle_json_message(
     set_last_input_source_status_event: &WriteSignal<Option<InputSourceStatusEventHint>>,
     set_last_service_identity_event: &WriteSignal<Option<ServiceIdentityEventHint>>,
     set_layer_health: &WriteSignal<HashMap<String, LayerHealth>>,
+    failed_layer: StoredValue<Option<FailedLayer>>,
     set_audio_level: &WriteSignal<AudioLevel>,
     set_engine_preview_target: &WriteSignal<u32>,
     set_preview_target_fps: &WriteSignal<u32>,
@@ -1087,7 +1137,11 @@ pub(super) fn handle_json_message(
                     update_scene_event_hint(set_last_scene_event, event_type, scene_data);
                 } else if EFFECT_ERROR_EVENTS.contains(&event_type) {
                     let effect_data = msg.get("data").unwrap_or(&serde_json::Value::Null);
-                    set_last_effect_error.set(extract_effect_error_hint(event_type, effect_data));
+                    set_last_effect_error.set(
+                        extract_effect_error_hint(event_type, effect_data).and_then(|error| {
+                            failed_layer.try_update_value(|failed| error.about(failed))
+                        }),
+                    );
                 } else if CONTROL_SURFACE_EVENTS.contains(&event_type) {
                     let data = msg.get("data").unwrap_or(&serde_json::Value::Null);
                     set_last_control_surface_event
@@ -1126,8 +1180,20 @@ pub(super) fn handle_json_message(
                     && let Some((key, health)) =
                         extract_layer_health(msg.get("data").unwrap_or(&serde_json::Value::Null))
                 {
-                    set_layer_health.update(|map| {
-                        map.insert(key, health);
+                    if let LayerHealth::Failed { reason } = &health {
+                        failed_layer.set_value(Some(FailedLayer {
+                            key: key.clone(),
+                            reason: reason.clone(),
+                        }));
+                    } else {
+                        set_last_effect_error.maybe_update(|error| {
+                            error
+                                .take_if(|error| error.is_over(&key, &health))
+                                .is_some()
+                        });
+                    }
+                    set_layer_health.update(|layers| {
+                        layers.insert(key, health);
                     });
                 }
             }
@@ -1232,6 +1298,7 @@ pub fn extract_effect_error_hint(
         effect_id,
         error,
         fallback,
+        layer: None,
     })
 }
 

@@ -32,19 +32,60 @@ connection knows the address, and Servo gives embedders no say there.
 ### 1. Ask the embedder about every address before connecting to it
 
 Files: `guarded_connect.rs` (new), `lib.rs`, `connector.rs`
-(`ServoHttpConnector`), and `websocket_loader.rs`.
+(`ServoHttpConnector` and `create_http_client`), `http_loader.rs`
+(`HttpState.tls_config`, `http_network_fetch`, and `cors_preflight_fetch`),
+`resource_thread.rs`, `websocket_loader.rs`, `tests/main.rs`, and `hosts.rs`
+(its table can be replaced from outside, for tests in which a name moves).
 
 `servo-net` opens TCP connections in two places, the HTTP connector and the
 WebSocket loader, and no other Servo 0.9.0 crate this build enables opens
 one. Both now call `guarded_connect::connect`, which resolves the name, asks
-the filter set through `set_address_filter` about each address, and dials
+the policy set through `set_connection_policy` about each address, and dials
 the address it asked about. There is no second lookup to answer
-differently. Until a filter is set, every connection is refused.
+differently. Until a policy is set, every connection is refused.
+
+An owner may let one page reach one host and port at home. So the policy is
+told the host and port a connection is for, and which page asked, by a number
+that is given only once. `home_page` is asked for that page with the webview of
+the request, before the name is looked up. The host and port alone would not
+do. A lookup takes time, and the connection of another page, or of the page
+before this one, could arrive just after the owner answers.
+
+A webview also runs what its page embeds. So the policy is told as well
+whether what asks is from the page's host, going by the origin of the
+request's client. Servo reports a worker as part of no frame, whichever frame
+started it, so the origin has to do without that. A request that came by way
+of another site is not from the host either, and an opaque origin, such as a
+sandboxed frame's, belongs to no host. The embedder's own loads count as the
+host's because patch 3 in `vendor/servo-script` gives them the origin of their
+address. A CORS preflight had no client at all. It now has that of the request
+it is sent for.
+
+`connected` tells the policy where a connection leads once it is open. The
+embedder ends a page's way home once the page's host has led to the internet.
+
+Servo pools HTTP connections by host and port, whoever opened them, and one
+that is reused asks the policy nothing. Each such page therefore keeps the
+connections to its host in clients of its own, one for what is from that host
+and one for the rest. They are otherwise like the shared one. A page from the
+HTTP cache would ask nothing either, so Hypercolor turns that cache off.
+
+The policy can also allow a connection only until something happens, and the
+`GuardedStream` around it then fails every read and write, which closes it.
+Closing the page would not be enough when an owner takes an answer back:
+Servo cannot stop a running script, and one that has a WebSocket goes on
+sending. A request that waits for its answer is not cancelled either.
+
+`document_failed` tells the embedder which address kept a webview's main
+frame from loading. Servo shows an error page for it and reports the load as
+finished. It also says whether something from that host had asked for it,
+because an owner should only be asked about an address that the page itself
+led to.
 
 The connect timeout still follows `network_connection_timeout`. Addresses
 are still tried one after another: upstream turned Happy Eyeballs off.
 
-A proxy would hide the real address from the filter, so Hypercolor starts
+A proxy would hide the real address from the policy, so Hypercolor starts
 Servo without one.
 
 ### 2. Report the URL a redirect leads to

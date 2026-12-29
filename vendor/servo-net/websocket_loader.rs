@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_tungstenite::WebSocketStream;
-use async_tungstenite::tokio::{ConnectStream, client_async_tls_with_connector_and_config};
+use async_tungstenite::tokio::{ClientStream, client_async_tls_with_connector_and_config};
 use futures::stream::StreamExt;
 use headers::{
     Authorization, Connection, HeaderMapExt, SecWebsocketKey, SecWebsocketVersion, Upgrade,
@@ -28,7 +28,6 @@ use net_traits::{CookieSource, MessageData, WebSocketDomAction, WebSocketNetwork
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use servo_base::generic_channel::CallbackSetter;
 use servo_url::ServoUrl;
-use tokio::net::TcpStream;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_rustls::TlsConnector;
@@ -38,6 +37,7 @@ use tungstenite::protocol::CloseFrame;
 use tungstenite::{ClientRequestBuilder, Message};
 
 use crate::async_runtime::spawn_task;
+use crate::guarded_connect::GuardedStream;
 use crate::connector::TlsConfig;
 use crate::cookie::ServoCookie;
 use crate::hosts::replace_host;
@@ -216,7 +216,7 @@ fn setup_dom_listener(
 async fn run_ws_loop(
     mut dom_receiver: UnboundedReceiver<DomMsg>,
     resource_event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
-    mut stream: WebSocketStream<ConnectStream>,
+    mut stream: WebSocketStream<ClientStream<GuardedStream>>,
 ) {
     loop {
         select! {
@@ -338,7 +338,16 @@ pub(crate) async fn start_websocket(
     // Race the entire connection attempt (including DNS, TCP and TLS) against
     // cancellation, so a stalled handshake cannot retain the DOM callback.
     let connection = async {
-        let try_socket = crate::guarded_connect::connect(&domain.to_string(), port).await;
+        let home = crate::guarded_connect::home_page(client, &url);
+        let destination = crate::guarded_connect::Destination {
+            host: url.host_str().expect("URL has no host"),
+            port,
+            asker: home.map(|(page, is_from_host)| crate::guarded_connect::Asker {
+                page: page.number(),
+                is_from_host,
+            }),
+        };
+        let try_socket = crate::guarded_connect::connect(destination, &domain.to_string()).await;
         let socket = try_socket.map_err(Error::Io)?;
         let connector = TlsConnector::from(Arc::new(tls_config));
 

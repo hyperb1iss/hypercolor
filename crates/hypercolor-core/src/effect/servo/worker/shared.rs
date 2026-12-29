@@ -97,6 +97,24 @@ pub fn servo_memory_report_snapshot() -> Result<ServoMemoryReportSnapshot> {
     client.memory_report()
 }
 
+/// Tell a running worker that the owner's answers about addresses at home
+/// changed. One that is not running has no page to close.
+pub(crate) fn home_answers_changed() {
+    let Some(slot) = SERVO_WORKER.get() else {
+        return;
+    };
+    let client = match &*slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        SharedServoWorkerState::Running(worker) => worker.client(),
+        SharedServoWorkerState::Vacant | SharedServoWorkerState::Poisoned { .. } => return,
+    };
+    if let Ok(client) = client {
+        client.home_answers_changed();
+    }
+}
+
 pub(in crate::effect::servo) fn servo_worker_is_fatal_error(error: &anyhow::Error) -> bool {
     error.downcast_ref::<ServoWorkerLost>().is_some()
 }

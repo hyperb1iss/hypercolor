@@ -121,6 +121,28 @@ with no script on the stack, and Servo never asks to keep JIT code or
 reports animation activity. A JIT-heavy page therefore recompiles hot
 functions once a minute while evaluation traffic lasts.
 
+### 3. Give every load the origin of whoever started it
+
+Files: `dom/window/windowproxy.rs` (`load_data_for_target`, used twice in
+`WindowProxy::open`) and `navigation.rs` (`InProgressLoad::request_builder`).
+
+The connection guard in `vendor/servo-net` lets a page reach home by the
+origin of its requests, so that origin has to be right.
+
+Upstream builds what `window.open` loads from the window it targets, and so
+with that window's origin. The HTML standard navigates with the source
+document instead, and the patch does that here. What a navigable imposes on
+every document in it (its sandbox flags, and whether its ancestors are secure
+and trustworthy) still comes from the target.
+
+A load that the embedder starts has no document behind it. Upstream gives its
+request a new opaque origin, and so a sandboxed document that navigates the
+top looks just like the embedder. The patch uses the origin of the URL. For an
+address that is potentially trustworthy, `Sec-Fetch-Site` therefore says
+`same-origin` for such a load, where upstream says `cross-site`.
+
+Servo 0.9.0 does both as described.
+
 ## Removal rule
 
 Drop this directory and the `[patch.crates-io]` entry once a Servo release

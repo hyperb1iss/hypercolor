@@ -14,14 +14,14 @@ use servo::EventLoopWaker;
 
 /// Latched wakeup flag shared between Servo's threads and the worker.
 #[derive(Debug, Default)]
-pub(super) struct ServoWakeSignal {
+pub(in crate::effect::servo) struct ServoWakeSignal {
     woken: Mutex<bool>,
     condvar: Condvar,
 }
 
 impl ServoWakeSignal {
     /// Latch a wakeup and release any waiter.
-    pub(super) fn wake(&self) {
+    pub(in crate::effect::servo) fn wake(&self) {
         let mut woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
         *woken = true;
         self.condvar.notify_one();

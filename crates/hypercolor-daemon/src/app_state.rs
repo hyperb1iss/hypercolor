@@ -37,7 +37,7 @@ use crate::discovery::BridgeOutputLocks;
 use crate::display_frames::DisplayFrameRuntime;
 use crate::display_preferences::DisplayPreferencesStore;
 use crate::domain::context::DomainContexts;
-use crate::domain::effect::{EffectIdentityResources, NetworkApprovalFile};
+use crate::domain::effect::{EffectIdentityResources, HomeAddressAnswers, NetworkApprovalFile};
 use crate::domain::layout::LayoutContextResources;
 use crate::domain::scene::SceneService;
 use crate::domain::spatial::SpatialService;
@@ -478,6 +478,7 @@ impl AppState {
         );
         let device_registry = DeviceRegistry::new();
         let network_approvals = NetworkApprovalFile::in_dir(&data_dir);
+        let home_addresses = HomeAddressAnswers::load(&data_dir);
         let mut effect_registry = EffectRegistry::new(vec![data_dir.join("effects")]);
         effect_registry.set_network_approvals(network_approvals.load());
         let effect_registry = Arc::new(RwLock::new(effect_registry));
@@ -641,6 +642,7 @@ impl AppState {
                     Arc::clone(&library_identity),
                     Arc::clone(&playlist_runtime),
                     network_approvals,
+                    home_addresses,
                 ),
                 display_preferences: Arc::clone(&display_preferences),
                 display_frames: Arc::clone(&display_frames),

@@ -27,6 +27,7 @@ mod delegate;
 mod gpu_import;
 #[cfg(feature = "servo-gpu-import")]
 mod gpu_import_backend;
+mod home_page;
 mod memory;
 mod page_access;
 mod renderer;
@@ -43,6 +44,7 @@ pub use gpu_import::{
     servo_gpu_import_note_failure, servo_gpu_import_note_success, servo_gpu_import_should_attempt,
     set_servo_gpu_import_mode,
 };
+pub use home_page::CONNECTION_POLICY;
 pub use memory::{
     ServoMemoryReport, ServoMemoryReportKind, ServoMemoryReportSnapshot, ServoMemoryReportTotals,
     ServoProcessMemoryReport,
@@ -51,6 +53,7 @@ pub use renderer::ServoRenderer;
 pub(crate) use session::{PageBusyCheck, ServoRenderStatus};
 pub use session::{ServoSessionHandle, SessionConfig, note_servo_session_error};
 pub use telemetry::{ServoTelemetrySnapshot, servo_telemetry_snapshot};
+pub(crate) use worker::home_answers_changed;
 pub use worker::{
     servo_memory_report_snapshot, servo_runtime_poison_reason, shutdown_servo_runtime,
 };

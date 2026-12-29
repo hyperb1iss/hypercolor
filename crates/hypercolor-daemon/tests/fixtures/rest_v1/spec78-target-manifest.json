@@ -313,6 +313,13 @@
       ]
     },
     {
+      "path": "/api/v1/web-viewport/home-addresses",
+      "methods": [
+        "GET",
+        "PUT"
+      ]
+    },
+    {
       "path": "/api/v1/effects/{id}/presets",
       "methods": [
         "GET"

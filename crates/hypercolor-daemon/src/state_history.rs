@@ -58,6 +58,10 @@ pub const HISTORY_EXCLUSIONS: &[(&str, &str)] = &[
         "permissions; an older generation could bring back one the owner took away",
     ),
     (
+        "web-viewport-home-addresses",
+        "permissions; an older generation could bring back one the owner took away",
+    ),
+    (
         "legacy-profiles",
         "read once and renamed aside; never written",
     ),

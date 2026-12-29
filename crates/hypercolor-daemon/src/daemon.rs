@@ -536,12 +536,14 @@ mod render_failure_shutdown_tests {
     }
 }
 
-/// Publish where the API listens, before installers read it.
+/// Publish where the API listens, before installers read it and before any
+/// page runs that has to be kept away from it.
 fn record_api_binding(
     daemon: &mut DaemonState,
     addresses: Vec<SocketAddr>,
     overridden_at_launch: bool,
 ) {
+    hypercolor_core::effect::home_access::set_api_ports(addresses.iter().map(SocketAddr::port));
     daemon.api_listen_addresses = addresses;
     daemon.api_bind_overridden_at_launch = overridden_at_launch;
 }

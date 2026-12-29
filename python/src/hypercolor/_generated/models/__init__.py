@@ -405,6 +405,9 @@ from .get_sensors_response_200 import GetSensorsResponse200
 from .get_simulated_display_response_200 import GetSimulatedDisplayResponse200
 from .get_software_conflicts_response_200 import GetSoftwareConflictsResponse200
 from .get_system_response_200 import GetSystemResponse200
+from .get_web_viewport_home_addresses_response_200 import (
+    GetWebViewportHomeAddressesResponse200,
+)
 from .gpu_compositor_probe_status import GpuCompositorProbeStatus
 from .gpu_error_status import GpuErrorStatus
 from .gpu_pass_timing_status import GpuPassTimingStatus
@@ -556,6 +559,7 @@ from .protection import Protection
 from .put_config_key_response_200 import PutConfigKeyResponse200
 from .put_live_zone_layout_response_200 import PutLiveZoneLayoutResponse200
 from .redaction import Redaction
+from .refused_home_address import RefusedHomeAddress
 from .rejected_control_change import RejectedControlChange
 from .rejected_control_change_attempted_value import RejectedControlChangeAttemptedValue
 from .remove_favorite_response_200 import RemoveFavoriteResponse200
@@ -631,6 +635,10 @@ from .set_display_face_request_controls import SetDisplayFaceRequestControls
 from .set_display_face_response_200 import SetDisplayFaceResponse200
 from .set_effect_network_access_request import SetEffectNetworkAccessRequest
 from .set_effect_network_access_response_200 import SetEffectNetworkAccessResponse200
+from .set_web_viewport_home_address_request import SetWebViewportHomeAddressRequest
+from .set_web_viewport_home_address_response_200 import (
+    SetWebViewportHomeAddressResponse200,
+)
 from .show_config_response_200 import ShowConfigResponse200
 from .side_effect_outcome import SideEffectOutcome
 from .simulated_display import SimulatedDisplay
@@ -670,6 +678,7 @@ from .update_simulated_display_request import UpdateSimulatedDisplayRequest
 from .upload_asset_response_200 import UploadAssetResponse200
 from .upload_asset_response_201 import UploadAssetResponse201
 from .viewport_rect import ViewportRect
+from .web_viewport_home_addresses import WebViewportHomeAddresses
 from .web_viewport_render import WebViewportRender
 from .winding import Winding
 from .zone_audio import ZoneAudio
@@ -1046,6 +1055,7 @@ __all__ = (
     "GetSimulatedDisplayResponse200",
     "GetSoftwareConflictsResponse200",
     "GetSystemResponse200",
+    "GetWebViewportHomeAddressesResponse200",
     "GpuCompositorProbeStatus",
     "GpuErrorStatus",
     "GpuPassTimingStatus",
@@ -1189,6 +1199,7 @@ __all__ = (
     "PutConfigKeyResponse200",
     "PutLiveZoneLayoutResponse200",
     "Redaction",
+    "RefusedHomeAddress",
     "RejectedControlChange",
     "RejectedControlChangeAttemptedValue",
     "RemoveFavoriteResponse200",
@@ -1262,6 +1273,8 @@ __all__ = (
     "SetDisplayFaceResponse200",
     "SetEffectNetworkAccessRequest",
     "SetEffectNetworkAccessResponse200",
+    "SetWebViewportHomeAddressRequest",
+    "SetWebViewportHomeAddressResponse200",
     "ShowConfigResponse200",
     "SideEffectOutcome",
     "SimulatedDisplay",
@@ -1301,6 +1314,7 @@ __all__ = (
     "UploadAssetResponse200",
     "UploadAssetResponse201",
     "ViewportRect",
+    "WebViewportHomeAddresses",
     "WebViewportRender",
     "Winding",
     "ZoneAudio",

@@ -2,14 +2,16 @@ use std::collections::HashMap;
 
 use hypercolor_types::event::{LayerHealth, SceneLibraryChangeKind, ZoneChangeKind};
 use hypercolor_types::scene::{SceneKind, SceneMutationMode, ZoneRole};
+use hypercolor_ui::api::EffectLayerTarget;
 use hypercolor_ui::ws::messages::{
-    EFFECT_STARTED_EVENTS, EFFECT_STOPPED_EVENTS, InitialSubscriptionAdmission,
+    EFFECT_STARTED_EVENTS, EFFECT_STOPPED_EVENTS, FailedLayer, InitialSubscriptionAdmission,
     OutputPowerReconciler, PerformanceMetrics, SCENE_EVENTS, extract_effect_error_hint,
     extract_layer_health, extract_scene_event_hint, hello_run_epoch,
     initial_subscription_admission, is_resync_required, layer_health_key, reset_layer_health_cache,
     scene_event_affects_active_effect, scene_event_requires_effect_refresh,
     sequence_scene_event_hint, zone_has_degraded_layer,
 };
+use serde_json::json;
 
 #[test]
 fn effect_lifecycle_vocabulary_has_no_retired_global_aliases() {
@@ -575,6 +577,93 @@ fn extract_effect_error_hint_parses_fallback_payload() {
     assert_eq!(hint.effect_id, "effect-1");
     assert_eq!(hint.error, "render exploded");
     assert_eq!(hint.fallback.as_deref(), Some("clear_zones"));
+}
+
+#[test]
+fn an_effect_error_is_over_once_its_own_layer_plays_again() {
+    let error = |fallback: Option<&str>, reason: &str| {
+        extract_effect_error_hint(
+            "effect_error",
+            &json!({
+                "effect_id": "effect-1",
+                "error": "zone 'Main' effect 'Web Viewport' (effect-1) failed: no answer",
+                "fallback": fallback,
+            }),
+        )
+        .expect("an effect error")
+        .about(&mut Some(FailedLayer {
+            key: "scene/zone/a".to_owned(),
+            reason: reason.to_owned(),
+        }))
+    };
+
+    let (a, b) = ("scene/zone/a", "scene/zone/b");
+    let refused = error(None, "no answer");
+    assert!(refused.is_over(a, &LayerHealth::Active));
+    // Another layer can fail for the same reason and recover on its own.
+    assert!(!refused.is_over(b, &LayerHealth::Active));
+    // Trying again can still fail.
+    assert!(!refused.is_over(a, &LayerHealth::Loading));
+    assert!(refused.is_retrying(&HashMap::from([(a.to_owned(), LayerHealth::Loading)])));
+    assert!(!refused.is_retrying(&HashMap::from([(b.to_owned(), LayerHealth::Loading)])));
+    // The error is about something other than the last layer that failed.
+    assert!(!error(None, "no shader").is_over(a, &LayerHealth::Active));
+    // The effect was taken off, and what plays now is something else.
+    assert!(!error(Some("clear_zones"), "no answer").is_over(a, &LayerHealth::Active));
+}
+
+#[test]
+fn an_effect_error_is_about_one_layer_only() {
+    let failed = |layer: Option<&str>| {
+        extract_effect_error_hint(
+            "effect_error",
+            &json!({ "effect_id": "effect-1", "error": "no answer" }),
+        )
+        .expect("an effect error")
+        .about(&mut layer.map(|layer| FailedLayer {
+            key: layer_health_key("scene", "zone-1", layer),
+            reason: "no answer".to_owned(),
+        }))
+    };
+    let target = |effect: &str, zone: &str, layer: &str| EffectLayerTarget {
+        effect_id: effect.to_owned(),
+        zone_id: zone.to_owned(),
+        layer_id: layer.to_owned(),
+    };
+
+    let error = failed(Some("layer-1"));
+    assert!(error.is_about(&target("effect-1", "zone-1", "layer-1")));
+    // The same effect plays elsewhere, with a URL of its own.
+    assert!(!error.is_about(&target("effect-1", "zone-2", "layer-1")));
+    assert!(!error.is_about(&target("effect-1", "zone-1", "layer-2")));
+    // The layer plays something else by now.
+    assert!(!error.is_about(&target("effect-2", "zone-1", "layer-1")));
+    assert!(!failed(None).is_about(&target("effect-1", "zone-1", "layer-1")));
+}
+
+/// The daemon applies a fallback in the background, so its message can arrive
+/// between another layer's failure and the error about it.
+#[test]
+fn news_of_a_fallback_leaves_the_failure_to_its_own_error() {
+    let error = |effect: &str, fallback: Option<&str>| {
+        extract_effect_error_hint(
+            "effect_error",
+            &json!({ "effect_id": effect, "error": "no answer", "fallback": fallback }),
+        )
+        .expect("an effect error")
+    };
+    let key = layer_health_key("scene", "zone-2", "layer-1");
+    let mut last_failure = Some(FailedLayer {
+        key: key.clone(),
+        reason: "no answer".to_owned(),
+    });
+
+    let applied = error("effect-1", Some("clear_zones")).about(&mut last_failure);
+    assert_eq!(applied.layer, None);
+    let failed = error("effect-2", None).about(&mut last_failure);
+    assert_eq!(failed.layer, Some(key));
+    // Each failure has one error.
+    assert_eq!(error("effect-3", None).about(&mut last_failure).layer, None);
 }
 
 #[test]

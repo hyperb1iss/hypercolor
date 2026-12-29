@@ -19,6 +19,7 @@ pub mod display;
 pub mod effect;
 pub mod effect_network;
 pub mod event;
+pub mod home_address;
 pub mod host_input;
 pub mod host_software;
 pub mod identity;

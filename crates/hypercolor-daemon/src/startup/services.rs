@@ -75,7 +75,7 @@ use crate::domain::context::{
     DeviceContext, DomainContextResources, DomainContexts, PlatformContext,
     RuntimeSessionProjection, RuntimeSessionService, SceneContext,
 };
-use crate::domain::effect::{EffectIdentityResources, NetworkApprovalFile};
+use crate::domain::effect::{EffectIdentityResources, HomeAddressAnswers, NetworkApprovalFile};
 use crate::domain::layout::{LayoutContext, LayoutContextResources};
 use crate::domain::output::OutputContext;
 use crate::domain::scene::SceneService;
@@ -386,6 +386,8 @@ impl DaemonState {
         let mut effect_registry = EffectRegistry::new(effect_search_paths.clone());
         let network_approvals = NetworkApprovalFile::in_dir(&ConfigManager::data_dir());
         effect_registry.set_network_approvals(network_approvals.load());
+        let home_addresses = HomeAddressAnswers::load(&ConfigManager::data_dir());
+        home_addresses.put_in_force();
         register_builtin_effects(&mut effect_registry);
         let builtin_count = effect_registry.len();
         // One step per directory listing and per effect file: the
@@ -787,6 +789,7 @@ impl DaemonState {
                     Arc::clone(&library_identity),
                     Arc::clone(&playlist_runtime),
                     network_approvals,
+                    home_addresses,
                 ),
                 display_preferences: Arc::clone(&display_preferences),
                 display_frames: Arc::clone(&display_frames),

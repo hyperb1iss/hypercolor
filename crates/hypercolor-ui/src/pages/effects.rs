@@ -10,6 +10,7 @@ use leptos_router::hooks::{use_navigate, use_query_map};
 use crate::api;
 use crate::app::{EffectsContext, WsContext};
 use crate::components::empty_state::EmptyState;
+use crate::components::home_address_banner::home_address_problem;
 use crate::components::install_effect_panel::InstallEffectPanel;
 use crate::components::page_header::{HeaderToolbar, HeaderTrailing, PageAccent, PageHeader};
 use crate::components::page_search_bar::PageSearchBar;
@@ -25,6 +26,7 @@ use crate::style_utils::category_accent_rgb;
 use crate::toasts;
 use crate::zones::shown::{SceneEdit, lock_notice};
 use crate::zones::{ScenesContext, ZoneEffectState, ZonesContext};
+use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::EffectCategory;
 
 mod browse;
@@ -310,8 +312,33 @@ pub fn EffectsPage() -> impl IntoView {
             .scenes
             .with(|scenes| lock_notice(target.as_ref(), zones_ctx.multi_zone.get(), scenes))
     });
+    // Only the layer that failed has a URL worth asking about.
+    let refused_at_home = home_address_problem(Signal::derive(move || {
+        let failed = fx.last_effect_error.with(|error| {
+            fx.active_effect_target.with(|target| {
+                error
+                    .as_ref()
+                    .zip(target.as_ref())
+                    .is_some_and(|(error, target)| error.is_about(target))
+            })
+        });
+        if !failed {
+            return String::new();
+        }
+        fx.active_control_values
+            .with(|values| match values.get("url") {
+                Some(ControlValue::Text(url)) => url.clone(),
+                _ => String::new(),
+            })
+    }));
     let degraded_effect = Memo::new(move |_| {
         let effect_error = fx.last_effect_error.get()?;
+        if ws
+            .layer_health
+            .with(|layers| effect_error.is_retrying(layers))
+        {
+            return None;
+        }
         let effect = fx.effects_index.with(|effects| {
             effects
                 .iter()
@@ -332,7 +359,9 @@ pub fn EffectsPage() -> impl IntoView {
                 Some(fallback) if !fallback.is_empty() => {
                     format!(" stopped working, so Hypercolor is playing {fallback} instead.")
                 }
-                _ => " stopped working. Apply it again, or pick another effect.".to_owned(),
+                _ => refused_at_home.get().unwrap_or_else(|| {
+                    " stopped working. Apply it again, or pick another effect.".to_owned()
+                }),
             },
         ))
     });

@@ -53,6 +53,8 @@ pub struct HypercolorWebViewDelegate {
     console_source: Mutex<Option<Arc<EffectConsoleSource>>>,
     access: Mutex<PageAccess>,
     reported_refusals: Mutex<HashSet<String>>,
+    /// Why the document of the page being loaded was refused.
+    refused_document: Mutex<Option<Refusal>>,
 }
 
 impl HypercolorWebViewDelegate {
@@ -69,6 +71,7 @@ impl HypercolorWebViewDelegate {
             console_source: Mutex::new(None),
             access: Mutex::new(PageAccess::Blank),
             reported_refusals: Mutex::new(HashSet::new()),
+            refused_document: Mutex::new(None),
         }
     }
 
@@ -86,19 +89,28 @@ impl HypercolorWebViewDelegate {
     }
 
     /// Decide one load, and tell the page's console about a refusal.
-    fn admit(&self, url: &reqwest::Url) -> bool {
+    fn admit(&self, url: &reqwest::Url) -> Result<(), Refusal> {
         let verdict = self
             .access
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .check(url);
-        match verdict {
-            Ok(()) => true,
-            Err(refusal) => {
-                self.report_refusal(&refusal);
-                false
-            }
+        if let Err(refusal) = &verdict {
+            self.report_refusal(refusal);
         }
+        verdict
+    }
+
+    /// Why the page load was refused its document, at its own address or at
+    /// one it redirected to. Servo shows nothing for such a load and does not
+    /// call it finished.
+    ///
+    /// Where a page sends itself is decided in `request_navigation` instead.
+    pub(super) fn refused_document(&self) -> Option<Refusal> {
+        self.refused_document
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn report_refusal(&self, refusal: &Refusal) {
@@ -173,6 +185,10 @@ impl HypercolorWebViewDelegate {
             *last_url = None;
         });
         self.with_console_messages(VecDeque::clear);
+        *self
+            .refused_document
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Drain all buffered console messages in FIFO order.
@@ -313,7 +329,7 @@ impl WebViewDelegate for HypercolorWebViewDelegate {
     /// Refusing here keeps the running page, where refusing its load would
     /// replace it with an error page.
     fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
-        if self.admit(&request.url) {
+        if self.admit(&request.url).is_ok() {
             request.allow();
         } else {
             request.deny();
@@ -321,7 +337,23 @@ impl WebViewDelegate for HypercolorWebViewDelegate {
     }
 
     fn load_web_resource(&self, _webview: WebView, load: WebResourceLoad) {
-        if !self.admit(load.request().url.as_url()) {
+        let request = load.request();
+        let url = request.url.as_url();
+        if request.is_for_main_frame
+            && let PageAccess::Web(page) = &*self
+                .access
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            page.main_frame_goes_to(url);
+        }
+        if let Err(refusal) = self.admit(url) {
+            if request.is_for_main_frame {
+                *self
+                    .refused_document
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(refusal);
+            }
             refuse(load);
         }
     }

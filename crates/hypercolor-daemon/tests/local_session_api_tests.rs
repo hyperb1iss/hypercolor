@@ -1,65 +1,19 @@
 //! A desktop app that finds the daemon already running controls it with the
 //! credential that daemon run left for its own user.
 
-use std::path::Path;
-use std::time::Duration;
+#[path = "support/running_daemon.rs"]
+mod running_daemon;
 
-use hypercolor_core::config::local_session::LocalDaemonSession;
+use std::path::Path;
+
 use hypercolor_core::config::paths::IsolatedUserDirs;
-use hypercolor_daemon::daemon::{DaemonRunOptions, run_with_extensions};
-use hypercolor_daemon::startup::HostPorts;
-use hypercolor_types::config::RenderAccelerationMode;
 use hypercolor_types::service::ProtectedControlCredential;
 use reqwest::{Client, StatusCode, Url};
-use tokio::sync::watch;
 
-const STARTUP_WAIT: Duration = Duration::from_mins(2);
-const CONFIG_FILE: &str = "hypercolor.toml";
+use running_daemon::{left_behind, unused_address, with_daemon, write_config};
+
 /// Where the app's window says its page comes from.
 const APP: &str = "tauri://localhost";
-
-/// Run a daemon until `probe` is done with it.
-async fn with_daemon<T>(
-    dirs: &std::sync::Arc<IsolatedUserDirs>,
-    config: &Path,
-    base: &Url,
-    probe: impl AsyncFnOnce(&Client) -> T,
-) -> T {
-    let options = DaemonRunOptions {
-        config: Some(config.to_owned()),
-        bind: Some(base.authority().to_owned()),
-        compositor_acceleration_mode: Some(RenderAccelerationMode::Cpu),
-        ..DaemonRunOptions::default()
-    };
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let daemon = Box::pin(run_with_extensions(
-        options,
-        HostPorts::isolated(dirs),
-        shutdown_rx,
-        &[],
-    ));
-    let client = Client::new();
-    let probe = async {
-        let health = base.join("/health").expect("health URL");
-        while !client
-            .get(health.clone())
-            .send()
-            .await
-            .is_ok_and(|response| response.status() == StatusCode::OK)
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let outcome = probe(&client).await;
-        shutdown_tx.send(true).expect("shutdown signal sends");
-        outcome
-    };
-    let (result, outcome) =
-        tokio::time::timeout(STARTUP_WAIT * 2, async { tokio::join!(daemon, probe) })
-            .await
-            .expect("daemon starts, serves, and stops");
-    result.expect("daemon exits cleanly");
-    outcome
-}
 
 /// Change the brightness the way a web page on `origin` would.
 async fn dim_from(
@@ -79,17 +33,10 @@ async fn dim_from(
     request.send().await.expect("output route answers").status()
 }
 
-/// The credential the daemon at `base` left for the current user.
-fn left_behind(base: &Url) -> ProtectedControlCredential {
-    LocalDaemonSession::load(&LocalDaemonSession::path())
-        .and_then(|session| session.credential_for(base).cloned())
-        .expect("a daemon leaves a credential for its address")
-}
-
 /// One daemon run, controlled by the app's window and by nobody else's page.
 async fn first_run(root: &Path, base: &Url) {
     let dirs = IsolatedUserDirs::claim(root);
-    with_daemon(&dirs, &root.join(CONFIG_FILE), base, async |client| {
+    with_daemon(&dirs, root, base, async |client| {
         let credential = left_behind(base);
         assert_eq!(
             dim_from(client, base, APP, Some(&credential)).await,
@@ -121,19 +68,8 @@ async fn the_app_window_controls_a_daemon_that_was_already_running() {
     }
 
     let root = tempfile::tempdir().expect("temporary root builds");
-    std::fs::write(
-        root.path().join(CONFIG_FILE),
-        "schema_version = 5\n\n\
-         [network]\nmdns_publish = false\n\n\
-         [discovery]\nbackground_enabled = false\n\n\
-         [effect_engine]\nwatch_effects = false\n",
-    )
-    .expect("config writes");
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("ephemeral port resolves")
-        .port();
-    let base = Url::parse(&format!("http://127.0.0.1:{port}")).expect("base URL");
+    write_config(root.path());
+    let base = unused_address();
     let earlier = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
@@ -151,21 +87,16 @@ async fn the_app_window_controls_a_daemon_that_was_already_running() {
 
     let dirs = IsolatedUserDirs::claim(root.path());
     let ended = left_behind(&base);
-    with_daemon(
-        &dirs,
-        &root.path().join(CONFIG_FILE),
-        &base,
-        async |client| {
-            assert_eq!(
-                dim_from(client, &base, APP, Some(&ended)).await,
-                StatusCode::FORBIDDEN,
-                "a credential ends with the run that left it"
-            );
-            assert_eq!(
-                dim_from(client, &base, APP, Some(&left_behind(&base))).await,
-                StatusCode::OK
-            );
-        },
-    )
+    with_daemon(&dirs, root.path(), &base, async |client| {
+        assert_eq!(
+            dim_from(client, &base, APP, Some(&ended)).await,
+            StatusCode::FORBIDDEN,
+            "a credential ends with the run that left it"
+        );
+        assert_eq!(
+            dim_from(client, &base, APP, Some(&left_behind(&base))).await,
+            StatusCode::OK
+        );
+    })
     .await;
 }

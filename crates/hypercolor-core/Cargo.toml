@@ -157,6 +157,7 @@ servo = { workspace = true, features = ["baked-in-resources", "js_jit", "no-wgl"
 hypercolor-driver-support = { workspace = true, features = ["testing"] }
 hypercolor-persistence = { workspace = true, features = ["persistence-test-hooks"] }
 tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite = { workspace = true }
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 log = "0.4"
@@ -203,7 +204,7 @@ harness = false
 name = "servo_sandbox_tests"
 path = "tests/servo_sandbox_tests.rs"
 required-features = ["servo"]
-# As above, and the file's `main` sets the address filter before Servo starts.
+# As above, and the file's `main` sets the connection policy before Servo starts.
 harness = false
 
 [[test]]

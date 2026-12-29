@@ -28,10 +28,10 @@ use rustls::crypto::CryptoProvider;
 use rustls::{CipherSuite, ClientConfig, NamedGroup, ProtocolVersion};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use servo_config::pref;
-use tokio::net::TcpStream;
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
+use crate::guarded_connect::{Asker, GuardedStream};
 use crate::hosts::replace_host;
 
 pub const BUF_SIZE: usize = 32768;
@@ -42,21 +42,27 @@ pub const ALPN_H2: &str = "h2";
 const HTTP2_MAX_HEADER_LIST_SIZE: u32 = 64 * 1024;
 
 #[derive(Clone)]
-pub struct ServoHttpConnector;
+pub struct ServoHttpConnector {
+    /// Who these connections are for, if they lead to the host of a page that
+    /// may reach home there.
+    asker: Option<Asker>,
+}
 
 impl ServoHttpConnector {
-    fn new() -> ServoHttpConnector {
-        ServoHttpConnector
+    fn new(asker: Option<Asker>) -> ServoHttpConnector {
+        ServoHttpConnector { asker }
     }
 }
 
 impl Service<Destination> for ServoHttpConnector {
-    type Response = TokioIo<TcpStream>;
+    type Response = TokioIo<GuardedStream>;
     type Error = ConnectionError;
     type Future =
-        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
+        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<GuardedStream>, ConnectionError>> + Send>>;
 
     fn call(&mut self, dest: Destination) -> Self::Future {
+        let asker = self.asker;
+        let asked = dest.clone();
         // Perform host replacement when making the actual TCP connection.
         let mut new_dest = dest.clone();
         let mut parts = dest.into_parts();
@@ -84,7 +90,12 @@ impl Service<Destination> for ServoHttpConnector {
             let port = new_dest
                 .port_u16()
                 .unwrap_or(if new_dest.scheme_str() == Some("https") { 443 } else { 80 });
-            crate::guarded_connect::connect(host, port)
+            let destination = crate::guarded_connect::Destination {
+                host: asked.host().unwrap_or_default(),
+                port,
+                asker,
+            };
+            crate::guarded_connect::connect(destination, host)
                 .await
                 .map(TokioIo::new)
                 .map_err(|error| ConnectionError::HttpError(BoxError::from(error)))
@@ -614,13 +625,13 @@ pub struct ProxyConnector {
 }
 
 impl ProxyConnector {
-    fn new() -> Self {
+    fn new(asker: Option<Asker>) -> Self {
         let matcher_builder = hyper_util::client::proxy::matcher::Matcher::builder()
             .http(servo_config::pref!(network_http_proxy_uri))
             .https(servo_config::pref!(network_https_proxy_uri))
             .no(servo_config::pref!(network_http_no_proxy));
         ProxyConnector {
-            client: ServoHttpConnector::new(),
+            client: ServoHttpConnector::new(asker),
             matcher: std::sync::Arc::new(matcher_builder.build()),
         }
     }
@@ -628,10 +639,10 @@ impl ProxyConnector {
 
 // Just forward everything to the inner type except that we modify the errors returned.
 impl Service<Destination> for ProxyConnector {
-    type Response = TokioIo<TcpStream>;
+    type Response = TokioIo<GuardedStream>;
     type Error = ConnectionError;
     type Future =
-        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
+        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<GuardedStream>, ConnectionError>> + Send>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.client
@@ -663,13 +674,13 @@ impl Service<Destination> for ProxyConnector {
 
 pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;
 
-pub fn create_http_client(tls_config: TlsConfig) -> ServoClient {
+pub fn create_http_client(tls_config: TlsConfig, asker: Option<Asker>) -> ServoClient {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(ProxyConnector::new());
+        .wrap_connector(ProxyConnector::new(asker));
 
     Client::builder(TokioExecutor {})
         .http1_title_case_headers(true)

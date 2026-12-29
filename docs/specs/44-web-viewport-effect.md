@@ -462,6 +462,10 @@ of ours, and every other page waits meanwhile. If it does not, it stays as it
 is and is asked again at the next refresh. A page that did not load closes at
 once unless its script keeps it busy; then it stays open for that question.
 
+An owner's answer about an address at home (section 11) opens the page anew
+without that question, and closes any page opened with an answer they took
+back, a busy one too.
+
 ### 7.5 No Input Injection
 
 Unlike HTML effects, the web viewport does not inject `window.engine.*`
@@ -649,9 +653,42 @@ rewritten on first load. The migration lives at
 ## 11. Security Posture
 
 Hypercolor is a self-hosted personal tool. Users load URLs they choose
-on their own machines against their own networks. The web viewport
-effect does not attempt to sandbox, restrict, or validate URLs beyond
-basic URL parsing.
+on their own machines. A page may reach anything on the web, and nothing
+on the home network, however its host name or its redirects lead there.
+
+The one exception is an address the owner allowed: one exact host and
+port, for the page of a viewport whose own URL names that host, until the
+page goes to another host. A load takes the owner's answers for its host
+with it, and its page can use no others. A new answer therefore opens the
+page again, and one the owner takes back closes every page that was opened
+with it, also one still loading and one kept open after it failed to load.
+Hypercolor's own API cannot be allowed.
+
+A page may use the exception only for what is from its own host. A frame from
+another site in it, and any worker that frame starts, has no way home, and
+neither has a request that another site redirects there. What counts is who
+starts a load, not which frame shows it, so a frame gains nothing by sending
+the page or another frame to the address. A frame that is sandboxed without
+`allow-same-origin` belongs to no host: a page from the address can show in it,
+but that page can load nothing more from there. The owner is only asked about
+an address that the page itself led to.
+
+A public address can belong to a device at home. When the networks this
+computer is part of cannot be read, nobody can tell, so a page may not connect
+to a public address then, whatever the owner answered.
+
+An answer covers a name wherever it leads at home, because addresses at home
+change. Whoever controls the name could abuse that: point it home for the
+owner's question, serve a page of their own from the internet, and point the
+name home again. So the exception also ends, with every connection that uses
+it, once the page has connected to its own host on the internet, until the
+viewport loads again. The page itself stays, since a name may well lead
+elsewhere on another network.
+
+Servo cannot stop a running script, so a closed page can still use what it
+has open, and a page that leaves runs on until the next one has loaded. Every
+connection to an allowed address therefore ends by itself as soon as the owner
+takes the answer back, the page leaves for another host, or the page is gone.
 
 The effect description states this plainly:
 
@@ -662,8 +699,9 @@ The effect description states this plainly:
 Servo's existing preference set at
 `hypercolor-core/src/effect/servo/worker.rs:504-544` already disables
 ServiceWorkers, WebRTC, WebXR, GamePad, and IndexedDB. JIT is
-disabled. Network HTTP cache is disabled. These defaults stay in
-place. The web viewport effect does not relax them.
+disabled. Network HTTP cache is disabled, which the rule about names above
+depends on. These defaults stay in place. The web viewport effect does not
+relax them.
 
 Future work can layer policy on top: an allowlist in daemon config, a
 per-profile trust tier, a "render-only no-JS" mode. None are in scope
@@ -820,8 +858,8 @@ the interface already fits.
   page renders and the viewport rect crops correctly.
 - Load `https://www.google.com/maps` and pan the viewport over the
   map. Verify smooth interactive preview.
-- Load a local dev server (`http://localhost:3000`) with hot reload.
-  Verify updates propagate.
+- Load a local dev server (`http://localhost:3000`) with hot reload and
+  allow its address when the controls ask. Verify updates propagate.
 - Load an invalid URL. Verify the effect draws nothing, reports the
   failure, and leaves the layers below visible.
 - Open the control panel in the UI. Drag the viewport rect. Verify

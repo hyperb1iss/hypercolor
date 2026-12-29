@@ -12,9 +12,8 @@ use hypercolor_core::effect::{NetworkApproval, NetworkApprovals, RescanReport};
 use hypercolor_types::api::effects::SetEffectNetworkAccessRequest;
 use hypercolor_types::effect::{EffectId, EffectMetadata};
 
-use super::{EffectContext, EffectRegistryUpdate};
+use super::{EffectContext, EffectRegistryUpdate, answers};
 use crate::domain::{DomainError, ResourceKind};
-use crate::persistence::{serialize_json_pretty, write_atomic};
 
 /// File name of the saved answers under the data root.
 pub(crate) const NETWORK_APPROVALS_FILE: &str = "effect-network-access.json";
@@ -28,37 +27,8 @@ impl NetworkApprovalFile {
         Self(data_dir.join(NETWORK_APPROVALS_FILE))
     }
 
-    /// Read the saved answers. A file that cannot be read allows nothing:
-    /// the owner is asked again rather than guessed at.
     pub(crate) fn load(&self) -> NetworkApprovals {
-        let raw = match std::fs::read(&self.0) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return NetworkApprovals::default();
-            }
-            Err(error) => {
-                tracing::warn!(
-                    path = %self.0.display(),
-                    %error,
-                    "Could not read which effects may use the network; allowing none"
-                );
-                return NetworkApprovals::default();
-            }
-        };
-        serde_json::from_slice(&raw).unwrap_or_else(|error| {
-            tracing::warn!(
-                path = %self.0.display(),
-                %error,
-                "Could not understand which effects may use the network; allowing none"
-            );
-            NetworkApprovals::default()
-        })
-    }
-
-    fn save(&self, approvals: &NetworkApprovals) -> Result<(), DomainError> {
-        let payload = serialize_json_pretty(approvals)
-            .map_err(|error| DomainError::Internal(error.into()))?;
-        write_atomic(&self.0, &payload).map_err(|error| DomainError::Internal(error.into()))
+        answers::read(&self.0)
     }
 }
 
@@ -88,7 +58,8 @@ impl EffectContext {
         let base_generation = registry.generation();
         let mut candidate = registry.clone();
         drop(registry);
-        let mut approvals = candidate.network_approvals().clone();
+        let before = candidate.network_approvals().clone();
+        let mut approvals = before.clone();
         approvals.set(effect.id, approval);
         candidate.set_network_approvals(approvals.clone());
         let metadata = candidate_metadata(&candidate, effect.id)?;
@@ -108,7 +79,11 @@ impl EffectContext {
         .await?;
         // Saved once nothing can refuse the update, so the file never allows
         // an effect the catalog does not.
-        self.identity.network_approvals.save(&approvals)?;
+        answers::save(
+            &self.identity.network_approvals.0,
+            &approvals,
+            answer.allowed.then_some(&before),
+        )?;
         let report = publication.publish();
         super::invalidate_active_zones(self).await?;
         self.publish_registry_update(&report);
@@ -257,6 +232,30 @@ mod tests {
 
     fn daemon_allows(data_dir: &Path, effect: &EffectMetadata) -> bool {
         NetworkApprovalFile::in_dir(data_dir).load().allow(effect)
+    }
+
+    /// A failed write is tried again in the background.
+    #[cfg(feature = "persistence-test-hooks")]
+    #[tokio::test]
+    async fn a_yes_that_failed_is_not_saved_later() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = daemon(dir.path());
+        let effect = install(&state, dir.path(), ASKS).await;
+
+        let writer =
+            crate::persistence::AtomicFileWriter::new(&NetworkApprovalFile::in_dir(dir.path()).0)
+                .expect("writer");
+        writer.set_injected_replace_failures(2);
+        state
+            .domains
+            .effects
+            .set_network_access(&effect.id.to_string(), &yes(&["api.weather.gov"], &[]))
+            .await
+            .expect_err("the answer cannot be saved");
+        writer
+            .flush(std::time::Duration::from_secs(5))
+            .expect("retries land");
+        assert!(!daemon_allows(dir.path(), &effect));
     }
 
     #[tokio::test]
