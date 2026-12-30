@@ -21,6 +21,14 @@ pub(super) enum AnimationCadence {
     Fixed(u32),
 }
 
+/// How far ahead of its deadline a tick may land and still submit, so a tick
+/// that woke a hair early does not slip the frame a whole render tick.
+const DEADLINE_TOLERANCE_SECS: f64 = 0.002;
+
+fn frame_interval_secs(fps_cap: u32) -> f64 {
+    1.0 / f64::from(fps_cap.max(1))
+}
+
 impl AnimationCadence {
     pub(super) fn fps_cap(self, delta_secs: f32) -> u32 {
         match self {
@@ -36,13 +44,36 @@ impl AnimationCadence {
     ) -> bool {
         match self {
             Self::MatchRenderLoop => true,
-            Self::Fixed(fps_cap) => {
-                let min_frame_interval_secs = 1.0 / f64::from(fps_cap.max(1));
-                last_submit_time_secs.is_none_or(|last_submit_time_secs| {
-                    next_time_secs + f64::EPSILON >= last_submit_time_secs + min_frame_interval_secs
-                })
-            }
+            Self::Fixed(fps_cap) => last_submit_time_secs.is_none_or(|last_submit_time_secs| {
+                next_time_secs + DEADLINE_TOLERANCE_SECS
+                    >= last_submit_time_secs + frame_interval_secs(fps_cap)
+            }),
         }
+    }
+
+    /// The time the next frame is paced from, given one submitted at
+    /// `next_time_secs`.
+    ///
+    /// A frame that answers its deadline is paced from that deadline, however
+    /// late its tick landed. Pacing from the tick instead rounds every wait up
+    /// to a whole render tick, and a 30 fps face on a 60 fps loop gets about
+    /// 23. The first frame, and one so late that it missed the following
+    /// deadline too, start over from the tick, so a stall causes no burst.
+    pub(super) fn submit_anchor(
+        self,
+        last_submit_time_secs: Option<f64>,
+        next_time_secs: f64,
+    ) -> f64 {
+        let Self::Fixed(fps_cap) = self else {
+            return next_time_secs;
+        };
+        let interval = frame_interval_secs(fps_cap);
+        last_submit_time_secs
+            .map(|last_submit_time_secs| last_submit_time_secs + interval)
+            .filter(|due| {
+                (*due..due + interval).contains(&(next_time_secs + DEADLINE_TOLERANCE_SECS))
+            })
+            .unwrap_or(next_time_secs)
     }
 }
 
@@ -221,7 +252,10 @@ impl ServoRenderer {
                 self.warned_stalled_frame = false;
                 self.warned_queued_render = false;
                 self.command_queue_saturated = false;
-                self.last_submit_time_secs = Some(frame.time_secs);
+                self.last_submit_time_secs = Some(
+                    self.animation_cadence
+                        .submit_anchor(self.last_submit_time_secs, frame.time_secs),
+                );
             }
             Err(error) => {
                 self.command_queue_saturated = false;
