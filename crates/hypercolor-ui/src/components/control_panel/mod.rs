@@ -7,6 +7,7 @@
 
 use leptos::ev;
 use leptos::prelude::*;
+use leptos::wasm_bindgen::JsCast;
 use leptos_use_event_listener::{UseEventListenerOptions, use_event_listener_with_options};
 use serde_json::json;
 use std::collections::HashMap;
@@ -404,12 +405,20 @@ pub(super) fn install_control_dropdown_outside_handler(
     );
 }
 
-/// Close a dropdown when any ancestor scrolls. The menu is portaled and uses
-/// viewport-relative positioning, so external scrolling should dismiss it
-/// rather than leaving it visually detached from the trigger. Scrolls that
-/// originate inside the dropdown's own subtree (matched by `class_name`,
-/// which is set on both the trigger wrapper and the portaled panel) are
-/// ignored — otherwise scrolling the options list would close the menu.
+/// Whether what scrolled carries an element matching `selector`.
+///
+/// A panel opened from a button stays where the button was, so it closes
+/// when a scroll carries the button away. The panel's own list, or a page
+/// scrolling under a button in its header, moves nothing.
+fn scroll_moves(event: &web_sys::Event, selector: &str) -> bool {
+    event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .is_none_or(|scrolled| matches!(scrolled.query_selector(selector), Ok(Some(_))))
+}
+
+/// Close a dropdown when a scroll carries its button away. `class_name` is
+/// on both the button's wrapper and the portaled panel.
 pub(super) fn install_scroll_close_handler(
     class_name: String,
     is_open: ReadSignal<bool>,
@@ -420,21 +429,13 @@ pub(super) fn install_scroll_close_handler(
     };
     let selector = format!(".{class_name}");
 
-    // Use capture phase to catch scroll events from any descendant.
     let _ = use_event_listener_with_options(
         win,
         ev::scroll,
         move |ev: web_sys::Event| {
-            if !is_open.get_untracked() {
-                return;
+            if is_open.get_untracked() && scroll_moves(&ev, &selector) {
+                set_open.set(false);
             }
-            let inside = ev
-                .target()
-                .is_some_and(|target| target_closest(Some(target), &selector));
-            if inside {
-                return;
-            }
-            set_open.set(false);
         },
         UseEventListenerOptions::default()
             .capture(true)
@@ -521,8 +522,7 @@ pub(super) fn color_picker_panel_style(chip: Option<web_sys::HtmlButtonElement>)
     )
 }
 
-/// Close the color picker popover on any ancestor scroll, for the reason
-/// `install_scroll_close_handler` gives.
+/// Close the color picker when a scroll carries its chip away.
 fn install_scroll_close_handler_for_picker(open_picker: RwSignal<Option<String>>) {
     let Some(win) = window() else {
         return;
@@ -531,8 +531,8 @@ fn install_scroll_close_handler_for_picker(open_picker: RwSignal<Option<String>>
     let _ = use_event_listener_with_options(
         win,
         ev::scroll,
-        move |_: web_sys::Event| {
-            if !color_wheel_drag_active() {
+        move |ev: web_sys::Event| {
+            if !color_wheel_drag_active() && scroll_moves(&ev, "[data-color-trigger]") {
                 open_picker.set(None);
             }
         },
