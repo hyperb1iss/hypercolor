@@ -65,8 +65,9 @@ test("Settings in a remote session shows its values, locks them, and says where 
   }
   await expect(page.getByRole("switch", { name: "Nanoleaf" })).toBeChecked();
   await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(/^\d+$/);
+  // An app that embeds this page may offer the download, but never an import.
   await expect(page.locator("#section-backups").getByRole("note"))
-    .toHaveText("Manage backup files on the installation itself.");
+    .toHaveText(/^\s*(?:Manage backup files|Import backups) on the installation itself\.$/);
   await expect(page.getByRole("button", { name: /^Reset / })).toHaveCount(0);
   await expect(page.getByTitle(/^Locked in this browser/)).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
