@@ -114,7 +114,7 @@ async fn run_screensaver_monitor_once(
     let connection = Connection::session()
         .await
         .context("failed to connect to the session D-Bus")?;
-    let (candidate, proxy) = connect_screensaver_proxy(&connection).await?;
+    let (candidate, proxy, active) = connect_screensaver_proxy(&connection).await?;
 
     debug!(
         service = candidate.service,
@@ -123,10 +123,6 @@ async fn run_screensaver_monitor_once(
         "screensaver monitor connected"
     );
 
-    let active: bool = proxy
-        .call("GetActive", &())
-        .await
-        .with_context(|| format!("failed to query GetActive on {}", candidate.service))?;
     if active {
         send_event(tx, SessionEvent::ScreenLocked).await;
     }
@@ -173,19 +169,16 @@ async fn run_screensaver_monitor_once(
     }
 }
 
+/// Finds the first service that tells whether the screen is locked, and its answer.
+///
+/// Having the name is not enough: GNOME owns `org.freedesktop.ScreenSaver` only to keep the
+/// screen on, and answers `GetActive` there with an error.
 async fn connect_screensaver_proxy(
     connection: &Connection,
-) -> anyhow::Result<(ScreensaverCandidate, Proxy<'_>)> {
+) -> anyhow::Result<(ScreensaverCandidate, Proxy<'_>, bool)> {
     for candidate in SCREENSAVER_CANDIDATES {
-        match Proxy::new(
-            connection,
-            candidate.service,
-            candidate.path,
-            candidate.interface,
-        )
-        .await
-        {
-            Ok(proxy) => return Ok((*candidate, proxy)),
+        match query_candidate(connection, candidate).await {
+            Ok((proxy, active)) => return Ok((*candidate, proxy, active)),
             Err(error) => {
                 debug!(
                     service = candidate.service,
@@ -201,6 +194,85 @@ async fn connect_screensaver_proxy(
     bail!("no supported screensaver service is available on the session bus")
 }
 
+async fn query_candidate<'a>(
+    connection: &'a Connection,
+    candidate: &ScreensaverCandidate,
+) -> zbus::Result<(Proxy<'a>, bool)> {
+    let proxy = Proxy::new(
+        connection,
+        candidate.service,
+        candidate.path,
+        candidate.interface,
+    )
+    .await?;
+    let active = proxy.call("GetActive", &()).await?;
+    Ok((proxy, active))
+}
+
 async fn send_event(tx: &mpsc::Sender<SessionEvent>, event: SessionEvent) {
     let _ = tx.send(event).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use zbus::connection::Builder;
+
+    use super::connect_screensaver_proxy;
+
+    /// What GNOME serves under the freedesktop name.
+    struct InhibitOnly;
+
+    #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+    impl InhibitOnly {
+        fn get_active(&self) -> zbus::fdo::Result<bool> {
+            Err(zbus::fdo::Error::NotSupported("inhibition only".to_owned()))
+        }
+    }
+
+    struct GnomeScreenSaver;
+
+    #[zbus::interface(name = "org.gnome.ScreenSaver")]
+    impl GnomeScreenSaver {
+        fn get_active(&self) -> bool {
+            true
+        }
+    }
+
+    async fn connections(server: Builder<'_>, ours: UnixStream) -> [zbus::Connection; 2] {
+        let client = Builder::unix_stream(ours).p2p().build();
+        let (server, client) =
+            tokio::try_join!(server.build(), client).expect("private connection");
+        [server, client]
+    }
+
+    #[tokio::test]
+    async fn a_service_that_only_keeps_the_screen_on_is_passed_over() {
+        let (ours, theirs) = UnixStream::pair().expect("socket pair");
+        let server = Builder::unix_stream(theirs)
+            .server(zbus::Guid::generate())
+            .p2p()
+            .serve_at("/org/freedesktop/ScreenSaver", InhibitOnly)
+            .serve_at("/org/gnome/ScreenSaver", GnomeScreenSaver);
+        let [_server, client] = connections(server, ours).await;
+
+        let (candidate, _, active) = connect_screensaver_proxy(&client)
+            .await
+            .expect("GNOME's own service");
+        assert_eq!(candidate.service, "org.gnome.ScreenSaver");
+        assert!(active);
+    }
+
+    #[tokio::test]
+    async fn a_desktop_without_a_lock_service_is_an_error() {
+        let (ours, theirs) = UnixStream::pair().expect("socket pair");
+        let server = Builder::unix_stream(theirs)
+            .server(zbus::Guid::generate())
+            .p2p()
+            .serve_at("/org/freedesktop/ScreenSaver", InhibitOnly);
+        let [_server, client] = connections(server, ours).await;
+
+        assert!(connect_screensaver_proxy(&client).await.is_err());
+    }
 }
