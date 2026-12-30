@@ -475,7 +475,10 @@ impl<E: WindowsInstallExecutor, S: WindowsSessionHost> WindowsInstallPlatform<E,
             let Ok(runtime) = self.observe_runtime() else {
                 return ready;
             };
-            if runtime.apps.is_empty() || runtime.apps.iter().any(|running| running.id == app) {
+            if runtime.apps.is_empty() {
+                return ready.and(Err(error("the app exited once its daemon was ready")));
+            }
+            if runtime.apps.iter().any(|running| running.id == app) {
                 return ready;
             }
         }

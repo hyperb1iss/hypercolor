@@ -71,6 +71,7 @@ impl Harness {
             dies_after_start: false,
             opened_daemon_is_slow: false,
             beaten_to_the_start: 0,
+            exits_once_ready: false,
             look_after_start_fails: false,
             next_look_fails: false,
             looks_left: None,
@@ -1111,6 +1112,15 @@ fn a_release_starts_again_until_ten_opened_apps_replaced_it() {
             harness.assert_restored();
         }
     }
+}
+
+#[test]
+fn a_candidate_that_exits_once_its_daemon_was_ready_rolls_back() {
+    let harness = Harness::new();
+    harness.with_world(|world| world.exits_once_ready = true);
+    let outcome = harness.outcome();
+    assert!(is_rolled_back(&outcome), "{outcome:?}");
+    harness.assert_restored();
 }
 
 #[test]

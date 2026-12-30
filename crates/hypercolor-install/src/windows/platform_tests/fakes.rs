@@ -221,6 +221,8 @@ pub(super) struct World {
     /// How many more times somebody opens the app just before a release
     /// starts.
     pub(super) beaten_to_the_start: usize,
+    /// The next release to start is gone as soon as its daemon was ready.
+    pub(super) exits_once_ready: bool,
     /// The first look at what runs after a release starts fails.
     pub(super) look_after_start_fails: bool,
     pub(super) next_look_fails: bool,
@@ -861,6 +863,9 @@ impl WindowsSessionHost for FakeSession {
             }
             world.launch(&unit);
             world.next_look_fails = std::mem::take(&mut world.look_after_start_fails);
+            if std::mem::take(&mut world.exits_once_ready) {
+                world.looks_left = Some(0);
+            }
             if world.dies_after_start {
                 world.looks_left = Some(1);
             }
