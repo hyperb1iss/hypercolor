@@ -7423,6 +7423,17 @@ async fn apply_effect_with_its_own_values_outlives_a_dropped_bundled_preset() {
         .await
         .expect("failed to execute request");
     assert_eq!(response.status(), StatusCode::OK);
+
+    let manager = state.scene_manager.snapshot().await;
+    let primary = manager
+        .active_scene()
+        .and_then(Scene::primary_zone)
+        .expect("primary zone should exist after apply");
+    assert_eq!(zone_effect_preset(primary), None);
+    assert!(matches!(
+        zone_effect_controls(primary).and_then(|controls| controls.get("speed").cloned()),
+        Some(hypercolor_types::control::ControlValue::Float(value)) if (value - 3.5).abs() < 0.01
+    ));
 }
 
 #[tokio::test]
