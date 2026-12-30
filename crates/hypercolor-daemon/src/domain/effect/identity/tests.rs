@@ -447,6 +447,12 @@ async fn rejected_install_restores_the_previous_file_and_publication() {
         .install_registry_file(&effect_path, &original_html)
         .await
         .expect("original install should publish");
+    let written = |path: &Path| {
+        path.metadata()
+            .and_then(|page| page.modified())
+            .expect("page time")
+    };
+    let original_time = written(&effect_path);
     let invalid_html = r#"<!DOCTYPE html>
 <html><head><title>Broken</title>
 <meta preset="One" preset-id="duplicate" preset-controls='{}' />
@@ -464,6 +470,11 @@ async fn rejected_install_restores_the_previous_file_and_publication() {
     assert_eq!(
         std::fs::read_to_string(&effect_path).expect("restored file should read"),
         original_html
+    );
+    assert_eq!(
+        written(&effect_path),
+        original_time,
+        "a restored page still matches the receipt its author holds"
     );
     let registry = state.domains.effects.registry_handle();
     let registry = registry.read().await;

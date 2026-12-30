@@ -1,6 +1,7 @@
 use super::{
-    Arc, EffectAuthor, LIVECODE_HTML, Value, execute_tool_response_as, execute_tool_with_state, fs,
-    isolated_state_with_tempdir, json, live_zone, scene_named, seed_zone_rig,
+    Arc, EffectAuthor, LIVECODE_HTML, Value, api, execute_tool_response_as,
+    execute_tool_with_state, fs, isolated_state_with_tempdir, json, live_zone, scene_named,
+    seed_zone_rig, spawn_router,
 };
 
 #[tokio::test]
@@ -273,4 +274,119 @@ async fn cleanup_refuses_a_default_display_face() {
     .await
     .expect_err("face remains installed");
     assert!(refusal.to_string().contains("display"), "{refusal}");
+}
+
+#[tokio::test]
+async fn cleanup_leaves_a_scene_the_owner_has_changed() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    seed_zone_rig(&state).await;
+    let (client, base) = spawn_router(api::build_router(Arc::clone(&state), None)).await;
+    let renamed = |scene: &mut Value| scene["name"] = json!("Movie night");
+    let dimmed = |scene: &mut Value| scene["zones"][0]["brightness"] = json!(0.25);
+    for (name, change) in [
+        ("Renamed", &renamed as &(dyn Fn(&mut Value) + Sync)),
+        ("Dimmed", &dimmed),
+    ] {
+        let created = execute_tool_with_state(
+            "create_scene",
+            &json!({"name":name,"zones":["Custom"]}),
+            &state,
+        )
+        .await
+        .expect("create");
+        let id = created["scene_id"].as_str().expect("scene ID");
+        let url = format!("{base}/api/v1/scenes/{id}");
+        let read: Value = client
+            .get(&url)
+            .send()
+            .await
+            .expect("read")
+            .json()
+            .await
+            .expect("scene JSON");
+        let mut scene = read["data"].clone();
+        change(&mut scene);
+        let saved = client.put(&url).json(&scene).send().await.expect("save");
+        assert_eq!(saved.status().as_u16(), 200, "{:?}", saved.text().await);
+
+        // The agent's own later edits do not make the owner's change its own.
+        for tool in ["activate_scene", "deactivate_scene"] {
+            execute_tool_with_state(tool, &json!({"name":id}), &state)
+                .await
+                .expect(tool);
+        }
+        let refusal = execute_tool_with_state(
+            "cleanup",
+            &json!({"cleanup_token":created["cleanup_token"]}),
+            &state,
+        )
+        .await
+        .expect_err("the owner's version stays");
+        assert!(refusal.to_string().contains("Someone else"), "{refusal}");
+        assert_eq!(
+            client
+                .get(&url)
+                .send()
+                .await
+                .expect("read")
+                .status()
+                .as_u16(),
+            200
+        );
+    }
+}
+
+#[tokio::test]
+async fn renaming_a_zone_leaves_a_scene_with_its_creator() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+    let (client, base) = spawn_router(api::build_router(Arc::clone(&state), None)).await;
+    let created = execute_tool_with_state(
+        "create_scene",
+        &json!({"name":"Draft","zones":["Custom"]}),
+        &state,
+    )
+    .await
+    .expect("create");
+    let renamed = client
+        .patch(format!("{base}/api/v1/scene/zones/{}", rig.custom_id))
+        .json(&json!({"name":"Desk"}))
+        .send()
+        .await
+        .expect("rename");
+    assert_eq!(renamed.status().as_u16(), 200, "{:?}", renamed.text().await);
+    assert_eq!(scene_named(&state, "Draft").await.zones[0].name, "Desk");
+    execute_tool_with_state(
+        "cleanup",
+        &json!({"cleanup_token":created["cleanup_token"]}),
+        &state,
+    )
+    .await
+    .expect("the rig changed, not the scene");
+}
+
+#[tokio::test]
+async fn install_effect_limits_how_many_edits_one_call_makes() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let page = execute_tool_with_state("install_effect", &json!({"html":LIVECODE_HTML}), &state)
+        .await
+        .expect("install");
+    let edits = |count: usize| {
+        let edits: Vec<Value> = (0..count)
+            .map(|index| match index % 2 {
+                0 => json!({"old":"frame","new":"edited"}),
+                _ => json!({"old":"edited","new":"frame"}),
+            })
+            .collect();
+        json!({"cleanup_token":page["cleanup_token"],"edits":edits})
+    };
+    let refusal = execute_tool_with_state("install_effect", &edits(65), &state)
+        .await
+        .expect_err("too many edits");
+    assert!(refusal.to_string().contains("edits"), "{refusal}");
+    execute_tool_with_state("install_effect", &edits(64), &state)
+        .await
+        .expect("a full set of edits");
 }

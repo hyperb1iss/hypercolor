@@ -252,7 +252,10 @@ impl EffectContext {
         let pending_file = super::PendingEffectFile {
             receipt: None,
             path: page.path.clone(),
-            rollback: Some(super::EffectFileRollback::Restore(contents)),
+            rollback: Some(super::EffectFileRollback::Restore {
+                contents,
+                modified: page.modified,
+            }),
         };
         super::sync_parent_directory(&page.path).map_err(DomainError::Internal)?;
         let report = candidate.reload_single(&page.path);

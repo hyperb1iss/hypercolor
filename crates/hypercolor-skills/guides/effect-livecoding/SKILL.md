@@ -34,7 +34,8 @@ Stage the complete look while the previous scene is still playing.
    in another scene. Otherwise read the base layer ID from `inspect_zone`.
 4. When undoing the preview, call `deactivate_scene {name:"<scene-id>"}`. To discard the
    experiment, call `cleanup {cleanup_token}` with the scene token first, then the latest
-   effect token. Keep these tokens private. They expire on daemon restart.
+   effect token. Keep these tokens private. They expire on daemon restart. If `cleanup` says
+   someone else changed the scene, it is theirs now: leave it and its effect in place.
 
 With the CLI, put the same recipe in a JSON file, run `hypercolor scenes compose look.json --save`,
 then `hypercolor scenes activate <scene-id> --transition 0`. Check the scene ID with

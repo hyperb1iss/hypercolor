@@ -173,7 +173,10 @@ struct PendingEffectFile {
 
 enum EffectFileRollback {
     Remove,
-    Restore(Vec<u8>),
+    Restore {
+        contents: Vec<u8>,
+        modified: Option<SystemTime>,
+    },
 }
 
 /// Effect metadata qualified by the catalog generation that resolved it.
@@ -817,13 +820,16 @@ impl EffectContext {
 impl PendingEffectFile {
     fn replace(path: &Path, contents: &[u8]) -> anyhow::Result<Self> {
         let rollback = match fs::read(path) {
-            Ok(contents) => EffectFileRollback::Restore(contents),
+            Ok(contents) => EffectFileRollback::Restore {
+                contents,
+                modified: path.metadata().and_then(|page| page.modified()).ok(),
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 EffectFileRollback::Remove
             }
             Err(error) => return Err(error.into()),
         };
-        replace_file_atomically(path, contents)?;
+        replace_file_atomically(path, contents, None)?;
         Ok(Self {
             path: path.to_path_buf(),
             receipt: None,
@@ -832,7 +838,10 @@ impl PendingEffectFile {
     }
 
     fn replaced_existing(&self) -> bool {
-        matches!(self.rollback.as_ref(), Some(EffectFileRollback::Restore(_)))
+        matches!(
+            self.rollback.as_ref(),
+            Some(EffectFileRollback::Restore { .. })
+        )
     }
 
     fn commit(mut self, pages: &mut InstalledPages) {
@@ -849,7 +858,11 @@ impl PendingEffectFile {
             return Ok(());
         };
         match rollback {
-            EffectFileRollback::Restore(contents) => replace_file_atomically(&self.path, &contents),
+            // The page's receipt names the time it was written, so putting it
+            // back has to put that back too.
+            EffectFileRollback::Restore { contents, modified } => {
+                replace_file_atomically(&self.path, &contents, modified)
+            }
             EffectFileRollback::Remove => match fs::remove_file(&self.path) {
                 Ok(()) => sync_parent_directory(&self.path),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -871,12 +884,22 @@ impl Drop for PendingEffectFile {
     }
 }
 
-fn replace_file_atomically(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+fn replace_file_atomically(
+    path: &Path,
+    contents: &[u8],
+    modified: Option<SystemTime>,
+) -> anyhow::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("effect install path has no parent"))?;
     let mut temporary = NamedTempFile::new_in(parent)?;
     temporary.write_all(contents)?;
+    if let Some(modified) = modified
+        && let Err(error) = temporary.as_file().set_modified(modified)
+    {
+        // The page matters more than the receipt that names its time.
+        tracing::warn!(path = %path.display(), %error, "Could not restore a page's modification time");
+    }
     temporary.as_file_mut().sync_all()?;
     temporary.persist(path).map_err(|error| error.error)?;
     sync_parent_directory(path)

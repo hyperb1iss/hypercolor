@@ -22,6 +22,8 @@
 mod composition;
 pub(crate) use composition::compose_scene;
 pub(crate) mod portable;
+mod receipts;
+pub(crate) use receipts::written_by;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -180,6 +182,8 @@ struct SceneServiceInner {
     run_epoch: Arc<str>,
     event_bus: Arc<HypercolorBus>,
     plan: ArcSwap<ScenePlanSnapshot>,
+    /// Who made which scene in this run.
+    receipts: receipts::SceneReceipts,
     #[cfg(all(test, feature = "persistence-test-hooks"))]
     persistence_test_barrier: std::sync::Mutex<Option<Arc<ScenePersistenceTestBarrier>>>,
 }
@@ -375,6 +379,7 @@ impl SceneService {
             run_epoch,
             event_bus,
             plan,
+            receipts: receipts::SceneReceipts::default(),
             #[cfg(all(test, feature = "persistence-test-hooks"))]
             persistence_test_barrier: std::sync::Mutex::new(None),
         }))
@@ -775,6 +780,7 @@ impl SceneService {
                 .await;
             announce_display_zones(listed_display_zones(&manager), &candidate, &mut events);
             announce_live_changes(&manager, &candidate, &mut events);
+            self.0.receipts.follow(&manager, &candidate);
             *manager = candidate;
             if let Some(layout) = layout_at_commit {
                 layout.spatial.replace(layout.engine);

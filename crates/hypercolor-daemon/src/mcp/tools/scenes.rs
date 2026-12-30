@@ -334,7 +334,7 @@ pub(super) async fn handle_snapshot_scene_with_state(
     .await?;
     serialize_result(SnapshotResult {
         scene: scene_summary(&created.scene, &state.scene_manager.snapshot().await),
-        cleanup_token: state.experiments.scene(author, created.scene.id),
+        cleanup_token: super::experiments::scene_token(author, created.scene.id, state)?,
     })
 }
 
@@ -604,7 +604,7 @@ pub(super) async fn handle_create_scene_with_state(
     .await?;
 
     serialize_result(CreateSceneResult {
-        cleanup_token: state.experiments.scene(author, created.scene.id),
+        cleanup_token: super::experiments::scene_token(author, created.scene.id, state)?,
         scene_id: created.scene.id.to_string(),
         name: created.scene.name,
         enabled: created.scene.enabled,
