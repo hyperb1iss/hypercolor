@@ -40,9 +40,10 @@ use thiserror::Error;
 pub(super) const WORKER_READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a caller checks that the worker still gets through its commands.
 const PROGRESS_CHECK: Duration = Duration::from_secs(5);
-/// How many checks in a row may find the worker on the same command, which is
-/// twice as long as a page gets to load. Checks are counted, and not time, so
-/// that a computer waking from sleep does not make the worker look stuck.
+/// How many checks in a row may find that the worker started no new command. It
+/// has none to start while it only waits for a page, so this is twice as long as
+/// a page gets to load. Checks are counted, and not time, so that a computer
+/// waking from sleep does not make the worker look stuck.
 const STUCK_AFTER_CHECKS: u32 = 4;
 pub(super) const SERVO_RENDER_COMMAND_CAPACITY: usize = 256;
 pub(super) const SERVO_CONTROL_COMMAND_RESERVE: usize = 64;
@@ -184,7 +185,7 @@ pub(super) enum WorkerCommand {
         height: u32,
         response_tx: SyncSender<Result<()>>,
     },
-    /// Load a web page, unless `wanted` is gone by the time its turn comes.
+    /// Load a web page, and give up on it once `wanted` is gone.
     LoadUrl {
         session_id: ServoSessionId,
         url: String,
@@ -231,6 +232,25 @@ pub(super) enum WorkerCommand {
     Shutdown {
         response_tx: SyncSender<()>,
     },
+}
+
+impl WorkerCommand {
+    /// The session whose page has to finish loading before this can run. Closing
+    /// a session ends its load instead, and the rest is about no session.
+    pub(super) fn waits_for_page_of(&self) -> Option<ServoSessionId> {
+        match self {
+            Self::CreateSession { session_id, .. }
+            | Self::Load { session_id, .. }
+            | Self::LoadUrl { session_id, .. }
+            | Self::CheckPageBusy { session_id, .. }
+            | Self::Render { session_id, .. }
+            | Self::SetThrottled { session_id, .. } => Some(*session_id),
+            Self::DestroySession { .. }
+            | Self::HomeAnswersChanged
+            | Self::MemoryReport { .. }
+            | Self::Shutdown { .. } => None,
+        }
+    }
 }
 
 /// The worker thread is gone or stuck, so no page can run until the daemon
@@ -357,8 +377,13 @@ pub(super) struct ServoCommandReservation {
 }
 
 impl ServoCommandReservation {
+    /// The command is in the channel, which the worker does not watch while it
+    /// waits for a page.
     pub(super) fn commit(mut self) {
         self.active = false;
+        if let Some(signal) = self.shared.wake_signal.get() {
+            signal.wake_for_command();
+        }
     }
 }
 
@@ -437,12 +462,6 @@ impl ServoWorkerClientSharedState {
 
     pub(super) fn set_wake_signal(&self, signal: Arc<ServoWakeSignal>) {
         let _ = self.wake_signal.set(signal);
-    }
-
-    fn interrupt_wait(&self) {
-        if let Some(signal) = self.wake_signal.get() {
-            signal.wake();
-        }
     }
 
     fn try_reserve_command(self: &Arc<Self>, render: bool) -> Option<ServoCommandReservation> {
@@ -881,15 +900,14 @@ impl ServoWorkerClient {
         )
     }
 
-    /// Make the worker look at the owner's answers now, also in the middle of
-    /// a page load. A full queue means it is awake and will.
+    /// Make the worker look at the owner's answers now. A full queue means it is
+    /// awake and will.
     pub(super) fn home_answers_changed(&self) {
         if let Err(error) =
             self.try_send_command(WorkerCommand::HomeAnswersChanged, "home-answers-changed")
         {
             tracing::debug!(%error, "Servo worker is busy and will find the new answers itself");
         }
-        self.shared.interrupt_wait();
     }
 
     pub(super) fn memory_report(&self) -> Result<ServoMemoryReportSnapshot> {

@@ -458,9 +458,9 @@ don't auto-update (news sites, status dashboards). Zero disables this.
 A page whose script does not pause is the exception. Servo cannot stop a
 script even after the page closes, so each refresh would keep one more
 processor core busy. Before a refresh the page gets 250 ms to run a script
-of ours, and every other page waits meanwhile. If it does not, it stays as it
-is and is asked again at the next refresh. A page that did not load closes at
-once unless its script keeps it busy; then it stays open for that question.
+of ours. If it does not, it stays as it is and is asked again at the next
+refresh. A page that did not load closes at once unless its script keeps it
+busy; then it stays open for that question.
 
 An owner's answer about an address at home (section 11) opens the page anew
 without that question, and closes any page opened with an answer they took
@@ -781,10 +781,12 @@ leaves the tree green.
 ### 13.1 Servo Load Time Dominates Throughput
 
 A full page load takes hundreds of milliseconds for HTTPS sites, and a
-site that does not answer takes its whole ten second limit. The render
-thread never waits for it. The one Servo worker does, so every page holds
-its previous frame meanwhile. Debouncing URL changes by 250ms keeps typing
-responsive without triggering loads per keystroke.
+site that does not answer takes its whole ten second limit. Neither the
+render thread nor the one Servo worker waits for it: the load stays pending
+on its session, and the worker draws every other page meanwhile. Pages load
+side by side, and one that nobody waits for any more closes. Debouncing URL
+changes by 250ms keeps typing responsive without triggering loads per
+keystroke.
 
 ### 13.2 Page-Paint Pacing Is Unpredictable
 

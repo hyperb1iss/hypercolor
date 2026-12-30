@@ -195,8 +195,8 @@ pub fn spawn_render_test_worker() -> (
     )
 }
 
-/// A render test worker that one other command can hold, the way a
-/// second session's page load holds the one shared Servo worker.
+/// A render test worker that one other command can hold, the way a second
+/// session's slow render holds the one shared Servo worker.
 ///
 /// `LoadUrl` blocks the worker thread until `release_slow_load` fires, so
 /// anything submitted meanwhile waits in the command queue. Renders mark

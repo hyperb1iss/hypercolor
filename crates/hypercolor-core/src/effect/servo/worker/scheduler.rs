@@ -48,6 +48,7 @@ pub(super) struct ServoWorkerScheduler {
 }
 
 impl ServoWorkerScheduler {
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.queue.is_empty() && self.pending_renders.is_empty()
     }
@@ -115,59 +116,62 @@ impl ServoWorkerScheduler {
         }
     }
 
-    pub(super) fn next(&mut self) -> Option<ScheduledServoWork> {
-        loop {
-            let Some(front) = self.queue.front() else {
-                self.record_depth();
-                return None;
-            };
-            if matches!(front, ServoWorkKey::Command(_)) {
-                let Some(ServoWorkKey::Command(command)) = self.queue.pop_front() else {
-                    unreachable!("front was checked as a command")
-                };
-                self.record_depth();
-                return Some(ScheduledServoWork::Command(command));
-            }
-
-            let Some(index) = self.next_render_index_before_barrier() else {
-                let _ = self.queue.pop_front();
-                continue;
-            };
-            let Some(ServoWorkKey::Render {
-                session_id, slot, ..
-            }) = self.queue.remove(index)
-            else {
-                continue;
-            };
-            if let Some(render) = self.pending_renders.remove(&(session_id, slot)) {
-                if self
-                    .open_render_slots
-                    .get(&session_id)
-                    .is_some_and(|open_slot| *open_slot == slot)
-                {
-                    self.open_render_slots.remove(&session_id);
+    /// Take the next work that no loading page holds back. `is_loading` tells
+    /// whether a session waits for its page.
+    pub(super) fn next(
+        &mut self,
+        is_loading: impl Fn(ServoSessionId) -> bool,
+    ) -> Option<ScheduledServoWork> {
+        while let Some(index) = self.next_index(&is_loading) {
+            match self.queue.remove(index) {
+                Some(ServoWorkKey::Command(command)) => {
+                    self.record_depth();
+                    return Some(ScheduledServoWork::Command(command));
                 }
-                self.last_render_role = Some(render.producer_role);
-                self.record_depth();
-                return Some(ScheduledServoWork::Render(render));
+                Some(ServoWorkKey::Render {
+                    session_id, slot, ..
+                }) => {
+                    let Some(render) = self.pending_renders.remove(&(session_id, slot)) else {
+                        continue;
+                    };
+                    if self
+                        .open_render_slots
+                        .get(&session_id)
+                        .is_some_and(|open_slot| *open_slot == slot)
+                    {
+                        self.open_render_slots.remove(&session_id);
+                    }
+                    self.last_render_role = Some(render.producer_role);
+                    self.record_depth();
+                    return Some(ScheduledServoWork::Render(render));
+                }
+                None => {}
             }
         }
+        self.record_depth();
+        None
     }
 
-    fn next_render_index_before_barrier(&self) -> Option<usize> {
-        let mut first_valid = None;
+    /// Commands run in order and after every render in front of them. Work for
+    /// a session whose page loads keeps its place and lets the rest pass.
+    fn next_index(&self, is_loading: &impl Fn(ServoSessionId) -> bool) -> Option<usize> {
+        let mut first_render = None;
         for (index, key) in self.queue.iter().enumerate() {
             match key {
-                ServoWorkKey::Command(_) => break,
+                ServoWorkKey::Command(command) => {
+                    if !command.waits_for_page_of().is_some_and(is_loading) {
+                        return first_render.or(Some(index));
+                    }
+                }
                 ServoWorkKey::Render {
                     session_id,
                     producer_role,
-                    slot,
+                    ..
                 } => {
-                    if !self.pending_renders.contains_key(&(*session_id, *slot)) {
+                    if is_loading(*session_id) {
                         continue;
                     }
-                    first_valid.get_or_insert(index);
+                    first_render.get_or_insert(index);
                     if self
                         .last_render_role
                         .is_some_and(|last_role| *producer_role != last_role)
@@ -177,6 +181,6 @@ impl ServoWorkerScheduler {
                 }
             }
         }
-        first_valid
+        first_render
     }
 }
