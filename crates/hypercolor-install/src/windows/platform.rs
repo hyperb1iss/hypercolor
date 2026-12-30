@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::executor::WindowsInstallExecutor;
 use super::layout::{self, LAYOUT_OPERATION_COUNT, LayoutStep, position_at};
@@ -22,6 +22,13 @@ use crate::{
 
 /// How long the kernel gets to finish ending a process.
 const TERMINATE_DEADLINE: Duration = Duration::from_secs(30);
+/// How long a second copy of the app gets to hand over to the first one
+/// and exit. It takes about a second, but the copy looks for the first one
+/// for a second and then gives a busy one ten to answer.
+const SECOND_COPY_DEADLINE: Duration = Duration::from_secs(12);
+/// How many passes one start makes past apps somebody opens meanwhile: each
+/// stops such an app, or starts the release and finds it was replaced.
+const START_PASSES: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Inspection {
@@ -136,8 +143,28 @@ impl<E: WindowsInstallExecutor, S: WindowsSessionHost> WindowsInstallPlatform<E,
         Ok(Inspection {
             active: self.executor.active_unit()?,
             layout: self.observe_layout()?,
-            runtime: self.executor.observe_runtime()?,
+            runtime: self.observe_runtime()?,
         })
+    }
+
+    /// What runs, once any second copy of the app is gone.
+    ///
+    /// The launcher works throughout a transaction, and opening the app
+    /// while it runs starts a copy that shows the first one's window and
+    /// exits. Read in that moment, a steady release would look changed.
+    fn observe_runtime(&mut self) -> Result<WindowsRuntimeObservation, InstallPlatformError> {
+        let deadline = Instant::now() + SECOND_COPY_DEADLINE;
+        loop {
+            let runtime = self.executor.observe_runtime()?;
+            if runtime.apps.len() < 2 {
+                return Ok(runtime);
+            }
+            let apps: Vec<_> = runtime.apps.iter().map(|app| app.id).collect();
+            let left = deadline.saturating_duration_since(Instant::now());
+            if self.executor.wait_for_any_exit(&apps, left)?.is_none() {
+                return Ok(runtime);
+            }
+        }
     }
 
     /// The layout, once what it reads is on disk.
@@ -399,6 +426,62 @@ impl<E: WindowsInstallExecutor, S: WindowsSessionHost> WindowsInstallPlatform<E,
             .config
             .member_path(&binding.unit, WINDOWS_BROKER_PROGRAM);
         self.prove_image(process, &path, &binding.broker)
+    }
+
+    /// Start `binding`'s app and wait for its daemon.
+    ///
+    /// Until the commit the launcher starts the prior. An app somebody
+    /// opened since the coordinator saw nothing run, which the broker's
+    /// start alone leaves seconds for, makes the one started here hand over
+    /// to it and exit. That says nothing about the release, so the opened
+    /// app stops and the release starts again. A stop leaves time for
+    /// another click, so nothing starts before a look finds nothing running.
+    /// An app opened from the release itself is already what this step wants.
+    fn start_release(
+        &mut self,
+        record: &WindowsRecord,
+        binding: &WindowsUnitBinding,
+    ) -> Result<(), InstallPlatformError> {
+        let path = self.app_path(&binding.unit);
+        for _ in 0..START_PASSES {
+            let runtime = self.observe_runtime()?;
+            let opened = runtime.apps.first().map(|app| app.id).filter(|_| {
+                runtime.processes().all(|process| {
+                    self.transaction_unit_of(record, process).as_ref() == Some(&binding.unit)
+                })
+            });
+            let app = if let Some(app) = opened {
+                app
+            } else if !runtime.is_stopped() {
+                self.stop_runtime(record, &runtime)?;
+                continue;
+            } else {
+                match self.session.start_app(&path, &WINDOWS_APP_ARGUMENTS)? {
+                    WindowsAppStart::NoSession => {
+                        self.waiting_for_owner = true;
+                        return Err(error(
+                            "the installation's user has no session to start the release in",
+                        ));
+                    }
+                    WindowsAppStart::Started(started) => started.id,
+                }
+            };
+            let ready = self
+                .executor
+                .wait_for_daemon(app, self.config.start_deadline);
+            // Another app's daemon answers just as well, so what runs says
+            // whether this one was replaced. Without that look the
+            // coordinator's own inspection still judges what runs.
+            let Ok(runtime) = self.observe_runtime() else {
+                return ready;
+            };
+            if runtime.apps.is_empty() || runtime.apps.iter().any(|running| running.id == app) {
+                return ready;
+            }
+        }
+        Err(error(format!(
+            "opened copies of the app kept the release from starting {START_PASSES} times"
+        )))
     }
 
     /// Stop whatever runs: ask the app to quit, wait on the process handles
@@ -750,6 +833,7 @@ impl<E: WindowsInstallExecutor, S: WindowsSessionHost> InstallPlatform
         _candidate_owner_receipt: Option<&PlatformOwnerReceipt>,
     ) -> Result<(), InstallPlatformError> {
         let record = self.record(platform_record)?;
+        self.waiting_for_owner = false;
         match &expected.running_unit {
             None => {
                 let runtime = self.executor.observe_runtime()?;
@@ -761,20 +845,7 @@ impl<E: WindowsInstallExecutor, S: WindowsSessionHost> InstallPlatform
                     .cloned()
                     .ok_or_else(|| error("Windows runtime target is outside this transaction"))?;
                 self.start_broker(&record, &binding)?;
-                let app = self.app_path(unit);
-                match self.session.start_app(&app, &WINDOWS_APP_ARGUMENTS)? {
-                    WindowsAppStart::NoSession => {
-                        self.waiting_for_owner = true;
-                        return Err(error(
-                            "the installation's user has no session to start the release in",
-                        ));
-                    }
-                    WindowsAppStart::Started(started) => {
-                        self.waiting_for_owner = false;
-                        self.executor
-                            .wait_for_daemon(started.id, self.config.start_deadline)?;
-                    }
-                }
+                self.start_release(&record, &binding)?;
             }
         }
         self.last = None;

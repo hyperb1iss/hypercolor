@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -11,13 +12,14 @@ use std::time::Duration;
 use hypercolor_platform_fs::ReadOnlyDirectoryAuthority;
 use sha2::{Digest as _, Sha256};
 
+use crate::release_selection::encode_active_pointer;
 use crate::windows::{
-    BootstrapSlot, UpdateServiceConfig, WINDOWS_APP_PROGRAM, WINDOWS_BOOTSTRAP_PROGRAM,
-    WINDOWS_BROKER_PROGRAM, WINDOWS_DAEMON_PROGRAM, WindowsAppStart, WindowsBrokerObservation,
-    WindowsFileIdentity, WindowsFirewallObservation, WindowsFirewallRule, WindowsInstallConfig,
-    WindowsInstallExecutor, WindowsProcessId, WindowsProcessImage, WindowsRunningProcess,
-    WindowsRuntimeObservation, WindowsSessionHost, WindowsUnitBinding, install_bootstrap,
-    restore_bootstrap,
+    BootstrapSlot, ReleaseRecords, UpdateServiceConfig, WINDOWS_APP_PROGRAM,
+    WINDOWS_BOOTSTRAP_PROGRAM, WINDOWS_BROKER_PROGRAM, WINDOWS_DAEMON_PROGRAM, WindowsAppStart,
+    WindowsBrokerObservation, WindowsFileIdentity, WindowsFirewallObservation, WindowsFirewallRule,
+    WindowsInstallConfig, WindowsInstallExecutor, WindowsProcessId, WindowsProcessImage,
+    WindowsRunningProcess, WindowsRuntimeObservation, WindowsSessionHost, WindowsUnitBinding,
+    install_bootstrap, restore_bootstrap, select_app_release,
 };
 use crate::{
     InstallLock, InstallPlatformError, InstallStore, LocalHttpResponse, UnitId, UnitRecord,
@@ -40,6 +42,12 @@ pub(super) struct Boundaries {
     pub(super) log: Vec<String>,
     /// How many boundaries had passed at each registry flush.
     pub(super) flushes: Vec<usize>,
+    /// Every boundary and every look at what runs, counted together.
+    pub(super) moments: usize,
+    /// The moment of each boundary in `log`.
+    pub(super) log_moments: Vec<usize>,
+    /// The moments somebody opens the app at, and the machine they use.
+    pub(super) opens: Option<(Range<usize>, SharedWorld)>,
 }
 
 pub(super) type SharedBoundaries = Arc<Mutex<Boundaries>>;
@@ -59,12 +67,33 @@ pub(super) fn survive<R>(body: impl FnOnce() -> R) -> Result<R, Crash> {
     }
 }
 
+/// Pass one moment, at which somebody opens the app when the test asked
+/// for it.
+fn moment(boundaries: &SharedBoundaries) {
+    let desktop = {
+        let mut boundaries = lock(boundaries);
+        boundaries.moments += 1;
+        let now = boundaries.moments;
+        boundaries
+            .opens
+            .as_ref()
+            .filter(|(at, _)| at.contains(&now))
+            .map(|(_, world)| Arc::clone(world))
+    };
+    if let Some(world) = desktop {
+        lock(&world).open_app();
+    }
+}
+
 /// Pass one boundary, crashing there when the test asked for it.
 pub(super) fn boundary(boundaries: &SharedBoundaries, label: &str) {
+    moment(boundaries);
     let crash = {
         let mut boundaries = lock(boundaries);
         boundaries.passed += 1;
         boundaries.log.push(label.to_owned());
+        let moment = boundaries.moments;
+        boundaries.log_moments.push(moment);
         boundaries.crash_at == Some(boundaries.passed)
     };
     if crash {
@@ -124,6 +153,41 @@ pub(super) struct Hive {
     firewall: Option<WindowsFirewallObservation>,
 }
 
+/// The records as the stable launcher reads them: the journal's bytes,
+/// then the pointer, without the install lock.
+struct LauncherRecords<'a>(&'a World);
+
+impl ReleaseRecords for LauncherRecords<'_> {
+    fn read_journal(&mut self) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(&self.0.journal) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read_pointer(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let active = active_unit(&self.0.store_root).map_err(io::Error::other)?;
+        Ok(active.map(|unit| encode_active_pointer(&unit).expect("encode the pointer")))
+    }
+}
+
+fn active_unit(store_root: &Path) -> Result<Option<UnitId>, InstallPlatformError> {
+    match fs::read_link(store_root.join("active")) {
+        Ok(target) => {
+            let name = target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| fail("active pointer names nothing"))?;
+            UnitId::new(name)
+                .map(Some)
+                .map_err(|source| InstallPlatformError::new(source.to_string()))
+        }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(InstallPlatformError::new(source.to_string())),
+    }
+}
+
 /// What the fake machine holds.
 #[derive(Debug)]
 pub(super) struct World {
@@ -135,6 +199,8 @@ pub(super) struct World {
     pub(super) broken_bootstrap: Option<String>,
     pub(super) broker: Option<Broker>,
     pub(super) firewall: Option<WindowsFirewallObservation>,
+    /// The first app holds the single instance. Any other hands over to it
+    /// and exits, which takes a moment.
     pub(super) apps: Vec<WindowsRunningProcess>,
     pub(super) daemons: Vec<WindowsRunningProcess>,
     pub(super) next_pid: u32,
@@ -149,6 +215,15 @@ pub(super) struct World {
     pub(super) app_hangs_on_quit: bool,
     /// A started release dies right after one look at it.
     pub(super) dies_after_start: bool,
+    /// A copy of the app hands over and exits before the first one's daemon
+    /// is ready, not after.
+    pub(super) opened_daemon_is_slow: bool,
+    /// How many more times somebody opens the app just before a release
+    /// starts.
+    pub(super) beaten_to_the_start: usize,
+    /// The first look at what runs after a release starts fails.
+    pub(super) look_after_start_fails: bool,
+    pub(super) next_look_fails: bool,
     /// How many more looks the started release survives.
     pub(super) looks_left: Option<u32>,
     /// Daemons of this version never answer on their local API.
@@ -199,6 +274,18 @@ impl World {
         let daemon = self.spawn(member_path(unit, WINDOWS_DAEMON_PROGRAM));
         self.apps.push(app);
         self.daemons.push(daemon);
+    }
+
+    /// Start the app of the release the stable launcher selects now.
+    pub(super) fn open_app(&mut self) {
+        let unit =
+            select_app_release(&mut LauncherRecords(self)).expect("the launcher selects a release");
+        if self.apps.is_empty() {
+            self.launch(&unit);
+        } else {
+            let copy = self.spawn(member_path(&unit, WINDOWS_APP_PROGRAM));
+            self.apps.push(copy);
+        }
     }
 
     fn start_broker_process(&mut self) -> Result<WindowsProcessId, InstallPlatformError> {
@@ -334,6 +421,17 @@ impl World {
             .is_some_and(|broker| broker.process == Some(id))
     }
 
+    /// One of `processes` that is a second copy of the app, which has now
+    /// handed over and exited.
+    fn end_a_second_copy(&mut self, processes: &[WindowsProcessId]) -> Option<WindowsProcessId> {
+        let copy = self
+            .apps
+            .iter()
+            .skip(1)
+            .position(|app| processes.contains(&app.id))?;
+        Some(self.apps.remove(copy + 1).id)
+    }
+
     pub(super) fn end(&mut self, processes: &[WindowsProcessId]) {
         self.apps.retain(|app| !processes.contains(&app.id));
         self.daemons
@@ -439,20 +537,7 @@ fn service_failure(source: &io::Error) -> InstallPlatformError {
 
 impl WindowsInstallExecutor for FakeExecutor {
     fn active_unit(&mut self) -> Result<Option<UnitId>, InstallPlatformError> {
-        let link = lock(&self.world).store_root.join("active");
-        match fs::read_link(link) {
-            Ok(target) => {
-                let name = target
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or_else(|| fail("active pointer names nothing"))?;
-                UnitId::new(name)
-                    .map(Some)
-                    .map_err(|source| InstallPlatformError::new(source.to_string()))
-            }
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(InstallPlatformError::new(source.to_string())),
-        }
+        active_unit(&lock(&self.world).store_root)
     }
 
     fn bind_unit(&mut self, unit: &UnitRecord) -> Result<WindowsUnitBinding, InstallPlatformError> {
@@ -583,7 +668,11 @@ impl WindowsInstallExecutor for FakeExecutor {
     }
 
     fn observe_runtime(&mut self) -> Result<WindowsRuntimeObservation, InstallPlatformError> {
+        moment(&self.boundaries);
         let mut world = lock(&self.world);
+        if std::mem::take(&mut world.next_look_fails) {
+            return Err(fail("the process list could not be read"));
+        }
         match world.looks_left {
             Some(0) => {
                 world.apps.clear();
@@ -644,6 +733,9 @@ impl WindowsInstallExecutor for FakeExecutor {
         processes: &[WindowsProcessId],
         timeout: Duration,
     ) -> Result<Option<WindowsProcessId>, InstallPlatformError> {
+        if let Some(copy) = lock(&self.world).end_a_second_copy(processes) {
+            return Ok(Some(copy));
+        }
         boundary(&self.boundaries, "probation");
         let mut world = lock(&self.world);
         world.probation_windows.push(timeout);
@@ -669,10 +761,13 @@ impl WindowsInstallExecutor for FakeExecutor {
 
     fn wait_for_daemon(
         &mut self,
-        _app: WindowsProcessId,
+        app: WindowsProcessId,
         _timeout: Duration,
     ) -> Result<(), InstallPlatformError> {
         let world = lock(&self.world);
+        if world.opened_daemon_is_slow && world.find(app).is_none() {
+            return Err(fail("the app exited before its daemon was ready"));
+        }
         let daemon = world
             .daemons
             .first()
@@ -755,7 +850,17 @@ impl WindowsSessionHost for FakeSession {
                 .ok_or_else(|| fail("the app is not in a unit"))?;
             let unit = UnitId::new(unit)
                 .map_err(|source| InstallPlatformError::new(source.to_string()))?;
+            if world.beaten_to_the_start > 0 {
+                world.beaten_to_the_start -= 1;
+                world.open_app();
+            }
+            if !world.apps.is_empty() {
+                // Hands over to the app that runs, and is gone.
+                let copy = world.spawn(app.to_owned());
+                return Ok(WindowsAppStart::Started(copy));
+            }
             world.launch(&unit);
+            world.next_look_fails = std::mem::take(&mut world.look_after_start_fails);
             if world.dies_after_start {
                 world.looks_left = Some(1);
             }

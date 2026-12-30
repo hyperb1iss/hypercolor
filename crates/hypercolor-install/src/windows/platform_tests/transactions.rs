@@ -1,8 +1,7 @@
 //! Whole transactions through the shared coordinator against the in-memory
 //! machine, including a crash and a power loss at every effect boundary.
 
-use std::fs;
-use std::io;
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use super::fakes::{
@@ -10,12 +9,10 @@ use super::fakes::{
     Hive, PRIOR_VERSION, SharedBoundaries, SharedWorld, UNITS_ROOT, World, identity_of, lock,
     member_path, survive,
 };
-use crate::release_selection::encode_active_pointer;
 use crate::windows::{
-    BootstrapSlot, ReleaseRecords, WINDOWS_APP_PROGRAM, WINDOWS_BOOTSTRAP_PROGRAM,
-    WINDOWS_BROKER_PROGRAM, WINDOWS_DAEMON_PROGRAM, WindowsFirewallObservation,
-    WindowsFirewallRule, WindowsInstallConfig, WindowsInstallPlatform, WindowsRunningProcess,
-    select_app_release,
+    BootstrapSlot, WINDOWS_APP_PROGRAM, WINDOWS_BOOTSTRAP_PROGRAM, WINDOWS_BROKER_PROGRAM,
+    WINDOWS_DAEMON_PROGRAM, WindowsFirewallObservation, WindowsFirewallRule, WindowsInstallConfig,
+    WindowsInstallPlatform, WindowsRunningProcess,
 };
 use crate::{
     InstallAction, InstallCoordinator, InstallCoordinatorError, InstallDisposition,
@@ -32,27 +29,6 @@ const PROVEN: BootstrapSlot = BootstrapSlot::A;
 /// The digest of the bootstrap `unit` ships.
 fn bootstrap_of(unit: &UnitId) -> String {
     identity_of(&member_path(unit, WINDOWS_BOOTSTRAP_PROGRAM)).sha256
-}
-
-/// The records as the stable launcher reads them: the journal's bytes,
-/// then the pointer, without the install lock.
-struct LauncherRecords<'a>(&'a Fixture);
-
-impl ReleaseRecords for LauncherRecords<'_> {
-    fn read_journal(&mut self) -> io::Result<Option<Vec<u8>>> {
-        match fs::read(self.0.store.journal_path()) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn read_pointer(&mut self) -> io::Result<Option<Vec<u8>>> {
-        Ok(self
-            .0
-            .active_unit()
-            .map(|unit| encode_active_pointer(&unit).expect("encode the pointer")))
-    }
 }
 
 struct Harness {
@@ -93,6 +69,10 @@ impl Harness {
             app_obeys: true,
             app_hangs_on_quit: false,
             dies_after_start: false,
+            opened_daemon_is_slow: false,
+            beaten_to_the_start: 0,
+            look_after_start_fails: false,
+            next_look_fails: false,
             looks_left: None,
             unhealthy_version: None,
             never_ready_version: None,
@@ -161,6 +141,24 @@ impl Harness {
 
     fn passed(&self) -> usize {
         lock(&self.boundaries).passed
+    }
+
+    /// Somebody opens the app at each of these moments.
+    fn open_app_at(&self, moments: Range<usize>) {
+        lock(&self.boundaries).opens = Some((moments, Arc::clone(&self.world)));
+    }
+
+    /// Run the update to its end, starting again from the journal when an
+    /// opened app stopped it, the way the update service does.
+    fn update_past_opened_apps(&self) -> InstallOutcome {
+        let mut result = self.install().expect("no crash armed").map(Some);
+        for _ in 0..CONVERGENCE_RUNS {
+            match result {
+                Ok(outcome) => return outcome.expect("a journal to finish"),
+                Err(_) => result = self.recover().0.expect("no crash armed"),
+            }
+        }
+        panic!("the update never ended: {result:?}");
     }
 
     fn install_with(
@@ -235,11 +233,9 @@ impl Harness {
     /// The owner signs in with "start with Windows" on, so the stable
     /// launcher starts the app of the release it selects.
     fn sign_in_with_autostart(&self) {
-        let unit = select_app_release(&mut LauncherRecords(&self.fixture))
-            .expect("the launcher selects a release");
         self.with_world(|world| {
             world.session = true;
-            world.launch(&unit);
+            world.open_app();
         });
     }
 
@@ -1010,6 +1006,121 @@ fn a_candidate_that_restarted_after_its_receipt_fails_its_proof() {
     harness.assert_restored();
 }
 
+/// The moment `label` first ran `nth` times.
+fn moment_of(arrange: fn(&Harness), label: &str, nth: usize) -> usize {
+    let boundary = boundary_of(arrange, label, nth);
+    let harness = Harness::new();
+    arrange(&harness);
+    harness.outcome();
+    lock(&harness.boundaries).log_moments[boundary - 1]
+}
+
+/// How many moments a transaction has.
+fn moments_of(arrange: fn(&Harness)) -> usize {
+    let harness = Harness::new();
+    arrange(&harness);
+    harness.outcome();
+    lock(&harness.boundaries).moments
+}
+
+/// Before the prior stops, an opened app may put the update off. After
+/// that it must not count against the release.
+#[test]
+fn the_app_opened_at_any_moment_never_costs_a_good_release() {
+    let total = moments_of(|_| {});
+    // Once, or again and again, as an impatient person does.
+    for (slow, opens) in [(false, 1), (true, 1), (false, 4), (true, 4), (true, 10)] {
+        let mut committed = 0;
+        for at in 1..=total {
+            let harness = Harness::new();
+            harness.with_world(|world| world.opened_daemon_is_slow = slow);
+            harness.open_app_at(at..at + opens);
+            let outcome = harness.update_past_opened_apps();
+            // A copy opened after the last look is still handing over.
+            harness.with_world(|world| world.apps.truncate(1));
+            match outcome {
+                InstallOutcome::Committed { .. } => {
+                    harness.assert_committed(&outcome);
+                    committed += 1;
+                }
+                InstallOutcome::RolledBack {
+                    abandoned: true, ..
+                } => harness.assert_restored(),
+                InstallOutcome::RolledBack { failure, .. } => {
+                    panic!(
+                        "opened {opens} times from moment {at} of {total}, slow {slow}: {failure}"
+                    )
+                }
+            }
+        }
+        assert!(committed > total / 2, "{committed} of {total} committed");
+    }
+}
+
+#[test]
+fn the_app_opened_at_any_moment_of_a_rollback_still_restores_the_prior() {
+    let total = moments_of(fail_the_candidate);
+    for (slow, opens) in [(false, 1), (true, 1), (false, 4), (true, 4), (true, 10)] {
+        for at in 1..=total {
+            let harness = Harness::new();
+            fail_the_candidate(&harness);
+            harness.with_world(|world| world.opened_daemon_is_slow = slow);
+            harness.open_app_at(at..at + opens);
+            let outcome = harness.update_past_opened_apps();
+            harness.with_world(|world| world.apps.truncate(1));
+            assert!(
+                is_rolled_back(&outcome),
+                "opened {opens} times from moment {at} of {total}, slow {slow}: {outcome:?}"
+            );
+            harness.assert_restored();
+        }
+    }
+}
+
+/// The journal still selects the prior here, so an app opened while its
+/// broker starts is the release the rollback wants, and it stays open.
+#[test]
+fn a_prior_opened_before_its_restart_is_kept() {
+    // The candidate's start and its proof each bring the broker up first.
+    let restart = moment_of(fail_the_candidate, "broker-start:after", 3);
+    let harness = Harness::new();
+    fail_the_candidate(&harness);
+    harness.open_app_at(restart..restart + 1);
+
+    let outcome = harness.outcome();
+
+    assert!(is_rolled_back(&outcome), "{outcome:?}");
+    harness.assert_restored();
+    assert_eq!(
+        harness.effects("start:before"),
+        1,
+        "only the candidate was started"
+    );
+}
+
+#[test]
+fn a_release_starts_again_until_ten_opened_apps_replaced_it() {
+    for (opened, commits) in [(9, true), (10, false)] {
+        let harness = Harness::new();
+        harness.with_world(|world| world.beaten_to_the_start = opened);
+        let outcome = harness.outcome();
+        if commits {
+            harness.assert_committed(&outcome);
+        } else {
+            assert!(is_rolled_back(&outcome), "{outcome:?}");
+            harness.assert_restored();
+        }
+    }
+}
+
+#[test]
+fn a_look_that_fails_after_the_start_does_not_cost_the_release() {
+    let harness = Harness::new();
+    harness.with_world(|world| world.look_after_start_fails = true);
+    let outcome = harness.outcome();
+    harness.assert_committed(&outcome);
+}
+
 /// Fail the candidate and crash where the rollback restarts the prior, then
 /// put the processes the transaction started from back in its place.
 fn return_the_baseline_at_restart(arrange: fn(&Harness)) -> (Harness, WindowsRunningProcess) {
@@ -1176,6 +1287,25 @@ fn no_session_at_the_candidate_start_waits_for_the_owner() {
     let outcome = harness.converge();
     assert!(is_rolled_back(&outcome), "{outcome:?}");
     harness.assert_restored();
+}
+
+/// Waiting for a sign-in would not bring this broker up.
+#[test]
+fn a_rollback_that_fails_on_its_own_does_not_wait_for_the_owner() {
+    let harness = Harness::new();
+    let broker = member_path(&harness.prior(), WINDOWS_BROKER_PROGRAM);
+    harness.with_world(|world| {
+        world.session = false;
+        world.failing_broker = Some(broker);
+    });
+    let mut platform = harness.platform();
+    let request = harness.request(InstallTargetPolicy::Preserve);
+    let result = harness.fixture.with_lock(|lock| {
+        InstallCoordinator::new(&harness.fixture.store, &mut platform)
+            .install_with_lock(request, lock)
+    });
+    assert!(result.is_err(), "{result:?}");
+    assert!(!platform.waiting_for_owner());
 }
 
 #[test]
