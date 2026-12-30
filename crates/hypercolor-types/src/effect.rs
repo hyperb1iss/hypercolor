@@ -469,6 +469,7 @@ impl ControlDefinition {
         let parsed = if let Some(number) = value.as_f64()
             && matches!(self.default_value, ControlValue::Float(_))
         {
+            crate::control::narrow_effect_f32(number)?;
             ControlValue::Float(number)
         } else if matches!(self.control_type, ControlType::ColorPicker) {
             ControlValue::try_from_effect_color_json(value)

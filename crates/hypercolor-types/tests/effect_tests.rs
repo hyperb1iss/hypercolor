@@ -655,6 +655,12 @@ fn raw_numeric_literals_follow_float_defaults_before_validation() {
     };
     assert_eq!(admit(&control, 7), ControlValue::Float(7.0));
     assert_eq!(admit(&control, 0), ControlValue::Float(0.5));
+    assert!(matches!(
+        control.admit_effect_json(&serde_json::json!(f64::from(f32::MAX) * 2.0)),
+        Err(hypercolor_types::effect::EffectControlAdmissionError::Json(
+            hypercolor_types::control::EffectJsonValueError::FloatOutOfRange
+        ))
+    ));
     control.default_value = ControlValue::Int(5);
     assert_eq!(admit(&control, 7), ControlValue::Int(7));
 }
