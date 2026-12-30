@@ -7394,6 +7394,37 @@ async fn apply_effect_with_its_own_values_outlives_a_deleted_preset() {
     }
 }
 
+/// Bundled preset ids come from the name alone, so effects that share a name
+/// share the id. One that this effect dropped in an update is still a missing
+/// preset, even while another effect has one by the same name.
+#[tokio::test]
+async fn apply_effect_with_its_own_values_outlives_a_dropped_bundled_preset() {
+    let state = Arc::new(isolated_state());
+    let shared = PresetTemplate {
+        id: hypercolor_types::library::PresetId::stable("SilkCircuit"),
+        name: "SilkCircuit".to_owned(),
+        description: None,
+        controls: HashMap::new(),
+    };
+    let remembered = shared.id;
+    insert_test_effect_with_presets(&state, "breathing", vec![shared]).await;
+    insert_test_effect(&state, "aurora").await;
+    let response = test_app_with_state(Arc::clone(&state))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/effects/aurora/apply")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"preset_id":"{remembered}","controls":{{"speed":{{"kind":"float","value":3.5}}}}}}"#
+                )))
+                .expect("failed to build request"),
+        )
+        .await
+        .expect("failed to execute request");
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
 #[tokio::test]
 async fn apply_effect_rejects_preset_targeting_different_effect() {
     let state = Arc::new(isolated_state());
