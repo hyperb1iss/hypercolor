@@ -50,15 +50,22 @@ class DiagnoseDeviceOutputItem:
         transport_started (int):
         uses_frame_sink (bool):
         worker_finished (bool):
+        backend_suppressed (int | Unset): Subset skipped after queue admission, such as near-identical WLED frames.
+        cached_payload_reassertions (int | Unset): Cached payloads queued for liveness outside the render frame count.
         display_queue_generation (int | None | Unset):
+        frames_suppressed (int | Unset): Exact duplicates skipped before queue admission plus backend skips.
+        lagging (bool | Unset): Worker fell behind in the latest metrics interval after accounting
+            for target cadence and intentional frame suppression.
         last_error (None | str | Unset):
         last_sent_ago_ms (int | None | Unset):
+        name (None | str | Unset): Registry name when the device is still present.
         transport_declined (int | Unset): Delivery attempts the transport delivered and the device declined.
             A declined frame counts as neither completed nor failed. Once none is
             in flight, `transport_started` equals `transport_completed` plus
             `transport_declined` plus the failed attempts that reached the
             transport, since `transport_failed` also counts attempts rejected
             before any I/O. Daemons older than this field omit it.
+        zones (list[str] | Unset): Rig zone names in layout order. A device can span multiple zones.
     """
 
     accepted: int
@@ -95,10 +102,16 @@ class DiagnoseDeviceOutputItem:
     transport_started: int
     uses_frame_sink: bool
     worker_finished: bool
+    backend_suppressed: int | Unset = UNSET
+    cached_payload_reassertions: int | Unset = UNSET
     display_queue_generation: int | None | Unset = UNSET
+    frames_suppressed: int | Unset = UNSET
+    lagging: bool | Unset = UNSET
     last_error: None | str | Unset = UNSET
     last_sent_ago_ms: int | None | Unset = UNSET
+    name: None | str | Unset = UNSET
     transport_declined: int | Unset = UNSET
+    zones: list[str] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -170,11 +183,19 @@ class DiagnoseDeviceOutputItem:
 
         worker_finished = self.worker_finished
 
+        backend_suppressed = self.backend_suppressed
+
+        cached_payload_reassertions = self.cached_payload_reassertions
+
         display_queue_generation: int | None | Unset
         if isinstance(self.display_queue_generation, Unset):
             display_queue_generation = UNSET
         else:
             display_queue_generation = self.display_queue_generation
+
+        frames_suppressed = self.frames_suppressed
+
+        lagging = self.lagging
 
         last_error: None | str | Unset
         if isinstance(self.last_error, Unset):
@@ -188,7 +209,17 @@ class DiagnoseDeviceOutputItem:
         else:
             last_sent_ago_ms = self.last_sent_ago_ms
 
+        name: None | str | Unset
+        if isinstance(self.name, Unset):
+            name = UNSET
+        else:
+            name = self.name
+
         transport_declined = self.transport_declined
+
+        zones: list[str] | Unset = UNSET
+        if not isinstance(self.zones, Unset):
+            zones = self.zones
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -230,14 +261,26 @@ class DiagnoseDeviceOutputItem:
                 "worker_finished": worker_finished,
             }
         )
+        if backend_suppressed is not UNSET:
+            field_dict["backend_suppressed"] = backend_suppressed
+        if cached_payload_reassertions is not UNSET:
+            field_dict["cached_payload_reassertions"] = cached_payload_reassertions
         if display_queue_generation is not UNSET:
             field_dict["display_queue_generation"] = display_queue_generation
+        if frames_suppressed is not UNSET:
+            field_dict["frames_suppressed"] = frames_suppressed
+        if lagging is not UNSET:
+            field_dict["lagging"] = lagging
         if last_error is not UNSET:
             field_dict["last_error"] = last_error
         if last_sent_ago_ms is not UNSET:
             field_dict["last_sent_ago_ms"] = last_sent_ago_ms
+        if name is not UNSET:
+            field_dict["name"] = name
         if transport_declined is not UNSET:
             field_dict["transport_declined"] = transport_declined
+        if zones is not UNSET:
+            field_dict["zones"] = zones
 
         return field_dict
 
@@ -312,6 +355,10 @@ class DiagnoseDeviceOutputItem:
 
         worker_finished = d.pop("worker_finished")
 
+        backend_suppressed = d.pop("backend_suppressed", UNSET)
+
+        cached_payload_reassertions = d.pop("cached_payload_reassertions", UNSET)
+
         def _parse_display_queue_generation(data: object) -> int | None | Unset:
             if data is None:
                 return data
@@ -322,6 +369,10 @@ class DiagnoseDeviceOutputItem:
         display_queue_generation = _parse_display_queue_generation(
             d.pop("display_queue_generation", UNSET)
         )
+
+        frames_suppressed = d.pop("frames_suppressed", UNSET)
+
+        lagging = d.pop("lagging", UNSET)
 
         def _parse_last_error(data: object) -> None | str | Unset:
             if data is None:
@@ -341,7 +392,18 @@ class DiagnoseDeviceOutputItem:
 
         last_sent_ago_ms = _parse_last_sent_ago_ms(d.pop("last_sent_ago_ms", UNSET))
 
+        def _parse_name(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        name = _parse_name(d.pop("name", UNSET))
+
         transport_declined = d.pop("transport_declined", UNSET)
+
+        zones = cast(list[str], d.pop("zones", UNSET))
 
         diagnose_device_output_item = cls(
             accepted=accepted,
@@ -378,10 +440,16 @@ class DiagnoseDeviceOutputItem:
             transport_started=transport_started,
             uses_frame_sink=uses_frame_sink,
             worker_finished=worker_finished,
+            backend_suppressed=backend_suppressed,
+            cached_payload_reassertions=cached_payload_reassertions,
             display_queue_generation=display_queue_generation,
+            frames_suppressed=frames_suppressed,
+            lagging=lagging,
             last_error=last_error,
             last_sent_ago_ms=last_sent_ago_ms,
+            name=name,
             transport_declined=transport_declined,
+            zones=zones,
         )
 
         diagnose_device_output_item.additional_properties = d

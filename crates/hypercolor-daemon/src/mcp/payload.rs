@@ -52,7 +52,10 @@ pub(crate) async fn build_status_payload(state: &AppState) -> StatusResult {
         .await
         .map(|(_, metadata)| metadata);
     let effect_count = state.domains.effects.len().await;
-    let scene_count = state.scene_manager.snapshot().await.scene_count();
+    let scene_count = state
+        .scene_manager
+        .read_with(|manager| crate::resource_summary::named_scenes(manager).count())
+        .await;
     let devices = state.device_registry.list().await;
     let connected_devices = devices
         .iter()
@@ -80,7 +83,7 @@ pub(crate) async fn build_status_payload(state: &AppState) -> StatusResult {
     } else {
         (InputAvailability::Unknown, InputAvailability::Unknown)
     };
-    let input = input_status_snapshot(&state.domains.platform);
+    let input = input_status_snapshot(&state.domains.platform, &state.input_publication_demands);
     let input_state = interaction_state(input.enabled, input.degraded.as_deref());
 
     let power = state.output_power.snapshot();

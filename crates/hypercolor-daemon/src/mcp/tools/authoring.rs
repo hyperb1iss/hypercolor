@@ -22,7 +22,7 @@ pub(super) fn build_install_effect() -> ToolDefinition {
     ToolDefinition {
         name: "install_effect".into(),
         title: "Install HTML Effect".into(),
-        description: "Install or update an HTML effect from its complete page source; the fastest way to livecode an effect. The page needs a <title>, a <canvas id=\"exCanvas\"> sized to the window (the engine canvas is 640x480 by default and configurable), and an inline <script>. Controls are <meta property=...> tags; the runtime exposes each as a global it reassigns on every patch, so read it every frame. Pages have no network access, so keep everything inline. A page that shows live data names its sites with <meta network-access=\"api.weather.gov\">; the result then has network.allowed false until the owner allows it in the app, which you cannot do for them. An agent from outside the owner's network cannot install a page that asks for sites or reads keys, the screen or what is playing. Validation problems come back as an invalid-parameter error that lists each one. Reusing a file_name replaces that effect in place and keeps its id, so a layer already running it reloads with the new code on its own; apply a new effect once with set_effect. Then read get_effect_console with after=console_after for errors the new page threw, and capture_canvas to see what it draws.".into(),
+        description: "Install an HTML page. For edits, use the latest private cleanup_token with ordered edits or replacement html. The page needs a <title>, a <canvas id=\"exCanvas\"> sized to the window (the engine canvas is 640x480 by default and configurable), and an inline <script>. Controls are <meta property=...> tags; the runtime exposes each as a global it reassigns on every patch, so read it every frame. Pages have no network access, so keep everything inline. A page that shows live data names its sites with <meta network-access=\"api.weather.gov\">; the result then has network.allowed false until the owner allows it in the app, which you cannot do for them. An agent from outside the owner's network cannot install a page that asks for sites or reads keys, the screen or what is playing. Validation problems come back as an invalid-parameter error that lists each one. Reusing a file_name replaces that effect in place and keeps its id, so a layer already running it reloads with the new code on its own. For a preview, use compose_scene with mutation_mode=live and this effect ID before activation. Then read get_effect_console with after=console_after for errors the new page threw, and capture_canvas to see what it draws.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -32,6 +32,22 @@ pub(super) fn build_install_effect() -> ToolDefinition {
                     "minLength": 1,
                     "maxLength": MAX_EFFECT_UPLOAD_BYTES
                 },
+                "cleanup_token": {
+                    "type": "string", "format": "uuid",
+                    "description": "Private token from your last install. Targets the same page and preserves cleanup rights. Keep the new token returned after each edit."
+                },
+                "edits": {
+                    "type":"array", "minItems":1,
+                    "description": "Instead of html, supply cleanup_token and ordered replacements. Each old string must occur exactly once.",
+                    "items": {
+                        "type": "object", "additionalProperties": false,
+                        "properties": {
+                            "old": {"type":"string","minLength":1},
+                            "new": {"type":"string"}
+                        },
+                        "required":["old","new"]
+                    }
+                },
                 "file_name": {
                     "type": "string",
                     "description": "Installed file name such as ember.html. Defaults to a slug of the page title. Reuse it to update the same effect in place.",
@@ -39,7 +55,10 @@ pub(super) fn build_install_effect() -> ToolDefinition {
                     "maxLength": 128
                 }
             },
-            "required": ["html"],
+            "if": {"required":["edits"]},
+            "then": {"required":["cleanup_token"], "not":{"required":["html"]}},
+            "else": {"required":["html"]},
+            "dependentSchemas": {"cleanup_token": {"not":{"required":["file_name"]}}},
             "additionalProperties": false
         }),
         output_schema: output_schema::<InstalledEffectResult>(),
@@ -92,21 +111,62 @@ pub(super) fn build_get_effect_console() -> ToolDefinition {
     }
 }
 
+fn apply_edits(mut html: String, edits: &[Value]) -> Result<String, ToolError> {
+    for (index, edit) in edits.iter().enumerate() {
+        let old = edit["old"]
+            .as_str()
+            .ok_or_else(|| ToolError::MissingParam("old".into()))?;
+        let new = edit["new"]
+            .as_str()
+            .ok_or_else(|| ToolError::MissingParam("new".into()))?;
+        let range = html
+            .find(old)
+            .filter(|first| Some(*first) == html.rfind(old))
+            .ok_or_else(|| ToolError::InvalidParam {
+                param: format!("edits.{index}.old"),
+                reason: "Expected exactly one match".into(),
+            })?;
+        if html.len() - old.len() + new.len() > MAX_EFFECT_UPLOAD_BYTES {
+            return Err(ToolError::InvalidParam {
+                param: format!("edits.{index}.new"),
+                reason: format!("exceeds the {MAX_EFFECT_UPLOAD_BYTES} byte limit"),
+            });
+        }
+        html.replace_range(range..range + old.len(), new);
+    }
+    Ok(html)
+}
+
 pub(super) async fn handle_install_effect_with_state(
     author: EffectAuthor,
     params: &Value,
     state: &AppState,
 ) -> Result<Value, ToolError> {
-    let html = params
-        .get("html")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::MissingParam("html".into()))?;
-    let file_name = params.get("file_name").and_then(Value::as_str);
+    let receipt = if let Some(token) = params["cleanup_token"].as_str() {
+        let key = super::experiments::parse_token(token)?;
+        Some(state.domains.effects.page_receipt(author, key).await?)
+    } else {
+        None
+    };
+    let expected = receipt.as_ref();
+    let edited;
+    let html = if let Some(edits) = params["edits"].as_array() {
+        let page = expected.ok_or_else(|| ToolError::MissingParam("cleanup_token".into()))?;
+        edited = apply_edits(page.read()?, edits)?;
+        edited.as_str()
+    } else {
+        params["html"]
+            .as_str()
+            .ok_or_else(|| ToolError::MissingParam("html".into()))?
+    };
+    let file_name = expected
+        .and_then(|page| page.path.file_name()?.to_str())
+        .or_else(|| params["file_name"].as_str());
 
     // Taken before the page loads, so the cursor covers everything the new
     // page prints from its first line on.
     let console_after = console_cursor(EffectConsoleJournal::global());
-    let installed = install_html_effect(state, author, file_name, html)
+    let installed = install_html_effect(state, Some(author), file_name, html, expected)
         .await
         .map_err(|error| match error {
             EffectInstallError::Invalid(problems) => ToolError::InvalidParam {
@@ -130,6 +190,7 @@ pub(super) async fn handle_install_effect_with_state(
     };
 
     serialize_result(InstalledEffectResult {
+        cleanup_token: installed.cleanup_token.map(|key| key.to_string()),
         id: installed.metadata.id.to_string(),
         network: effect_network_access(&installed.metadata),
         name: installed.metadata.name,

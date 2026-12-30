@@ -31,6 +31,11 @@ class DiagnoseRenderSnapshot:
             connected device, a display, a preview or canvas stream, a capture, or
             an explicit demand hold. With none of those it parks, renders nothing,
             and resumes at its current tier the moment a consumer appears.
+        servo_render_cached_frames_total (int | Unset):
+        servo_render_scene_requests_total (int | Unset):
+        servo_render_superseded_total (int | Unset):
+        servo_soft_stalls_total (int | Unset): Process-wide Servo counters. Compare deltas across snapshots to
+            distinguish HTML producer stalls from compositor or sampling delays.
         supervision (RenderSupervisionStatus | Unset): Health and recovery state of the supervised render thread.
 
             The render thread restarts its pipeline in-process after a panic or an
@@ -42,6 +47,10 @@ class DiagnoseRenderSnapshot:
     recent_window: DiagnoseRenderWindowSnapshot
     latest_frame: DiagnoseLatestFrameSnapshot | None | Unset = UNSET
     output_demand: RenderOutputDemandStatus | Unset = UNSET
+    servo_render_cached_frames_total: int | Unset = UNSET
+    servo_render_scene_requests_total: int | Unset = UNSET
+    servo_render_superseded_total: int | Unset = UNSET
+    servo_soft_stalls_total: int | Unset = UNSET
     supervision: RenderSupervisionStatus | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -64,6 +73,14 @@ class DiagnoseRenderSnapshot:
         if not isinstance(self.output_demand, Unset):
             output_demand = self.output_demand.to_dict()
 
+        servo_render_cached_frames_total = self.servo_render_cached_frames_total
+
+        servo_render_scene_requests_total = self.servo_render_scene_requests_total
+
+        servo_render_superseded_total = self.servo_render_superseded_total
+
+        servo_soft_stalls_total = self.servo_soft_stalls_total
+
         supervision: dict[str, Any] | Unset = UNSET
         if not isinstance(self.supervision, Unset):
             supervision = self.supervision.to_dict()
@@ -79,6 +96,18 @@ class DiagnoseRenderSnapshot:
             field_dict["latest_frame"] = latest_frame
         if output_demand is not UNSET:
             field_dict["output_demand"] = output_demand
+        if servo_render_cached_frames_total is not UNSET:
+            field_dict["servo_render_cached_frames_total"] = (
+                servo_render_cached_frames_total
+            )
+        if servo_render_scene_requests_total is not UNSET:
+            field_dict["servo_render_scene_requests_total"] = (
+                servo_render_scene_requests_total
+            )
+        if servo_render_superseded_total is not UNSET:
+            field_dict["servo_render_superseded_total"] = servo_render_superseded_total
+        if servo_soft_stalls_total is not UNSET:
+            field_dict["servo_soft_stalls_total"] = servo_soft_stalls_total
         if supervision is not UNSET:
             field_dict["supervision"] = supervision
 
@@ -128,6 +157,18 @@ class DiagnoseRenderSnapshot:
         else:
             output_demand = RenderOutputDemandStatus.from_dict(_output_demand)
 
+        servo_render_cached_frames_total = d.pop(
+            "servo_render_cached_frames_total", UNSET
+        )
+
+        servo_render_scene_requests_total = d.pop(
+            "servo_render_scene_requests_total", UNSET
+        )
+
+        servo_render_superseded_total = d.pop("servo_render_superseded_total", UNSET)
+
+        servo_soft_stalls_total = d.pop("servo_soft_stalls_total", UNSET)
+
         _supervision = d.pop("supervision", UNSET)
         supervision: RenderSupervisionStatus | Unset
         if isinstance(_supervision, Unset):
@@ -139,6 +180,10 @@ class DiagnoseRenderSnapshot:
             recent_window=recent_window,
             latest_frame=latest_frame,
             output_demand=output_demand,
+            servo_render_cached_frames_total=servo_render_cached_frames_total,
+            servo_render_scene_requests_total=servo_render_scene_requests_total,
+            servo_render_superseded_total=servo_render_superseded_total,
+            servo_soft_stalls_total=servo_soft_stalls_total,
             supervision=supervision,
         )
 

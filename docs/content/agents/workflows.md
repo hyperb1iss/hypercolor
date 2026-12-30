@@ -36,13 +36,11 @@ The desk shows "Deep Work", and that scene is `live`. An effect applied now woul
 **2. Make room to try things.** So the agent works in a scene of its own, which covers only the desk:
 
 ```json
-// create_scene
-{ "name": "Agent preview", "zones": ["Desk"] }
-// activate_scene
-{ "name": "Agent preview", "transition_ms": 0 }
+// compose_scene
+{ "name": "Agent preview", "mutation_mode": "live", "zones": [{"zone": "Desk"}] }
 ```
 
-Then it reads the zones again. The desk should now show "Agent preview". If it still shows another scene, that one has a higher priority, and the agent should stop and ask, because its next change would be saved there.
+The agent repeats the call with `preview:false` and the preview’s `revision` and `run_epoch`. It keeps the private `cleanup_token`, calls `activate_scene` with the saved `scene_id` as `name`, then reads the zones again. The desk should now show "Agent preview". If it still shows another scene, that one has a higher priority, and the agent should stop and ask, because its next change would be saved there.
 
 **3. Find something that fits**, with the controls it offers:
 
@@ -99,14 +97,14 @@ If the whole rig is paused, it stays paused, because the agent named a zone. The
 
 > Hm, no. Go back to what I had.
 
-The agent takes its own scene off, by the ID that `create_scene` returned, and the desk shows "Deep Work" again, unchanged:
+The agent takes its own scene off, by the ID that `compose_scene` returned, and the desk shows "Deep Work" again, unchanged:
 
 ```json
 // deactivate_scene
 { "name": "<scene-id>" }
 ```
 
-MCP cannot delete a scene, so "Agent preview" stays in your scene list, and a good agent tells you. With the command line, one step does both:
+To discard the preview, the agent calls `cleanup` with the scene’s `cleanup_token`. With the command line, one step does both.
 
 ```bash
 hypercolor scenes delete <scene-id> --yes
@@ -118,31 +116,23 @@ It should never activate `Default` without `zones` to undo something. That takes
 
 > Make a movie scene for the TV zone, dim and blue, and turn it on every evening at eight.
 
-**1. Create a live scene for that zone and put it on.** `create_scene` with `"zones": ["Theater"]`, then `activate_scene`. The rest of the rig does not change.
-
-**2. Fill it.** While the scene is on, everything the agent changes in the zone is saved into it:
+**1. Prepare the scene.** The agent can save a complete scene without changing the lights.
 
 ```json
-// set_effect
-{ "query": "Deep Current", "zone": "Theater" }
-// set_brightness
-{ "brightness": 25, "zone": "Theater" }
+// compose_scene
+{ "name": "Movie Night", "zones": [{"zone":"Theater","effect":"Deep Current","brightness":25}] }
 ```
 
-**3. Take it off again**, now that it is saved: `deactivate_scene` with the scene's ID, or `hypercolor scenes deactivate "Movie Night"`.
+Repeat with `preview:false` and the returned `revision` and `run_epoch`. Use `mutation_mode:"live"`
+if later edits should be saved. If the lights already look right, use `snapshot_scene` instead.
 
-**4. Schedule it.** Hypercolor has no timer, so the agent writes a cron job, a systemd timer, a scheduled task, or a Home Assistant automation that runs one command:
+**2. Schedule it.** Hypercolor has no timer, so the agent writes a cron job, a systemd timer, a scheduled task, or a Home Assistant automation that runs one command:
 
 ```bash
 hypercolor scenes activate "Movie Night" --transition 5000
 ```
 
 [Lights on a schedule](@/agents/cli-scripting.md#lights-on-a-schedule) has each of them, ready to copy. An assistant without a terminal can prepare the scene, but you have to set up the schedule yourself.
-
-There are two shorter ways to steps 1 to 3. Both make a locked scene, so nobody changes it by accident:
-
-- **You already like what your lights show.** Save it with `snapshot_scene` and `"zones": ["Theater"]`, or `hypercolor scenes snapshot "Movie Night" --zone Theater`.
-- **The lights should not change while the agent works**, because someone is using them. [`compose_scene`](@/agents/tools-reference.md#compose-scene) describes the look for each zone, shows what it would do, and saves it without putting it on.
 
 ## Workflow C: write an effect live
 
@@ -167,11 +157,12 @@ The agent writes one HTML page and improves it while your lights run it. It need
 }
 ```
 
-**2. Apply it, once.** Installing only adds it to the catalog. As in workflow A, a scene of its own keeps your zone safe.
+**2. Stage the effect.** Save and activate the preview as in workflow A, with the
+installed effect already under the desk’s scoped layers.
 
 ```json
-// set_effect
-{ "query": "e77d0339-0967-495f-bf5c-b57fcfbc5faf", "zone": "Desk" }
+// compose_scene
+{ "name": "Ember preview", "mutation_mode": "live", "zones": [{"zone":"Desk","effect":"e77d0339-0967-495f-bf5c-b57fcfbc5faf"}] }
 ```
 
 **3. Read what it printed**, starting from `console_after`:
@@ -197,16 +188,16 @@ The agent writes one HTML page and improves it while your lights run it. It need
 }
 ```
 
-**4. Fix it and install it again** under the same `file_name`. The effect keeps its ID, and the running layer loads the new version by itself. Do not apply it again.
+**4. Send the fix.** Call `install_effect` with the latest effect `cleanup_token` and `edits` such as `[{"old":"rate=3","new":"rate=2"}]`. Keep the replacement token. The effect keeps its ID, and the running layer loads the new version by itself. Do not apply it again.
 
 **5. Look at it.** No errors does not mean it looks right:
 
 ```json
 // capture_canvas
-{ "frames": 4, "interval_ms": 250, "format": "png" }
+{ "zone":"Desk", "frames": 4, "interval_ms": 250, "format": "png" }
 ```
 
-Identical frames mean that the animation has stopped, usually because the script threw an error.
+For repeated frames check the console and producer counters in `diagnose`. Use `capture_leds` to compare the sampled RGB values sent to the device queue.
 
 **6. Tune, then repeat.** `adjust_controls` changes speed or color without a reload. Changes to the code go through steps 3 to 5 again.
 
@@ -244,7 +235,7 @@ hypercolor effects patch --zone Desk --param speed=2
 
 `Known` means that Hypercolor has seen it but has not opened it. Often it is a new device that is [in no zone yet](@/studio/device-assignment.md). `Reconnecting` means that the connection drops.
 
-**3. Run the health check.** `diagnose` takes no arguments:
+**3. Run the health check.** Call `diagnose` with `{}` to avoid interrupting playback with a memory profile.
 
 ```json
 {

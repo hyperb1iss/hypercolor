@@ -16,8 +16,9 @@ T = TypeVar("T", bound="DiagnoseRequest")
 class DiagnoseRequest:
     """Optional body for `POST /api/v1/diagnose`.
 
-    Omitting `checks` runs the full check set; `system` adds the host
-    environment section to the report.
+    Omitting `checks` runs the lightweight checks. Request `memory` explicitly
+    to profile Servo. Profiling can briefly interrupt HTML rendering.
+    `system` adds the daemon uptime.
 
         Attributes:
             checks (list[str] | None | Unset):

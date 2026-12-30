@@ -147,18 +147,130 @@ impl EffectContext {
         path: &Path,
         raw_html: &str,
     ) -> Result<InstalledEffect, DomainError> {
-        let (update, metadata, replaced_existing) = self.prepare_install(path, raw_html).await?;
+        self.install_checked(path, raw_html, None, None).await
+    }
+
+    pub(crate) async fn install_checked(
+        &self,
+        path: &Path,
+        raw_html: &str,
+        author: Option<super::guest::EffectAuthor>,
+        expected: Option<&super::EffectFileVersion>,
+    ) -> Result<InstalledEffect, DomainError> {
+        // Resolve the parent only. A final symlink must never redirect an edit.
+        let parent = path
+            .parent()
+            .ok_or_else(|| DomainError::validation("Missing effect folder"))?;
+        std::fs::create_dir_all(parent).map_err(|e| DomainError::Internal(e.into()))?;
+        let path = parent
+            .canonicalize()
+            .map_err(|e| DomainError::Internal(e.into()))?
+            .join(
+                path.file_name()
+                    .ok_or_else(|| DomainError::validation("Missing effect filename"))?,
+            );
+        let (update, metadata, replaced_existing) = self
+            .prepare_install(&path, raw_html, author, expected)
+            .await?;
+        let cleanup_token = update
+            .pending_file
+            .as_ref()
+            .and_then(|file| file.receipt.as_ref())
+            .map(|receipt| receipt.token);
         let source_path = match &metadata.source {
             hypercolor_types::effect::EffectSource::Html { path } => path.clone(),
             hypercolor_types::effect::EffectSource::Native { .. }
-            | hypercolor_types::effect::EffectSource::Shader { .. } => path.to_path_buf(),
+            | hypercolor_types::effect::EffectSource::Shader { .. } => path,
         };
         self.apply_registry_update(update).await?;
         Ok(InstalledEffect {
             metadata,
             source_path,
             replaced_existing,
+            cleanup_token,
         })
+    }
+
+    pub(crate) async fn uninstall_page(
+        &self,
+        page: &super::EffectFileVersion,
+        library: &dyn crate::library::LibraryStore,
+    ) -> Result<(), DomainError> {
+        let gate = Arc::clone(&self.update_gate).write_owned().await;
+        page.ensure_current(&gate)?;
+        let id = page.id;
+        let favorited = library
+            .list_favorites()
+            .await
+            .iter()
+            .any(|row| row.effect_id == id);
+        let has_presets = library
+            .list_presets()
+            .await
+            .iter()
+            .any(|row| row.effect_id == id);
+        let in_playlist = library.list_playlists().await.iter().any(|list| {
+            list.items.iter().any(|item| {
+                matches!(item.target, PlaylistItemTarget::Effect { effect_id } if effect_id == id)
+            })
+        });
+        if favorited || has_presets || in_playlist {
+            return Err(DomainError::conflict(
+                "The library still references this effect",
+            ));
+        }
+        if self
+            .identity
+            .display_preferences
+            .read()
+            .await
+            .iter()
+            .any(|(_, face)| face.effect_id == id)
+        {
+            return Err(DomainError::conflict("A display still uses this effect"));
+        }
+        let scenes = self.scene.snapshot().await;
+        if scenes
+            .list()
+            .into_iter()
+            .chain(scenes.active_scene())
+            .flat_map(|scene| &scene.zones)
+            .chain(scenes.default_display_zones())
+            .any(|zone| zone.effect_ids().any(|effect| effect == id))
+        {
+            return Err(DomainError::conflict("A scene still uses this effect"));
+        }
+        let mut candidate = self.registry.read().await.clone();
+        let base_generation = candidate.generation();
+        if !candidate.get(&page.id).is_some_and(|entry| matches!(
+            &entry.metadata.source, hypercolor_types::effect::EffectSource::Html { path } if path == &page.path
+        )) {
+            return Err(DomainError::conflict("This page is no longer registered"));
+        }
+        let contents = page.read()?.into_bytes();
+        std::fs::remove_file(&page.path).map_err(|error| DomainError::Internal(error.into()))?;
+        let pending_file = super::PendingEffectFile {
+            receipt: None,
+            path: page.path.clone(),
+            rollback: Some(super::EffectFileRollback::Restore(contents)),
+        };
+        super::sync_parent_directory(&page.path).map_err(DomainError::Internal)?;
+        let report = candidate.reload_single(&page.path);
+        if report.removed != 1 || candidate.get(&page.id).is_some() {
+            return Err(DomainError::conflict(
+                "The effect registry changed during removal",
+            ));
+        }
+        self.apply_registry_update(EffectRegistryUpdate {
+            pending_file: Some(pending_file),
+            update_guard: gate,
+            registry: Arc::clone(&self.registry),
+            base_generation,
+            candidate,
+            report,
+        })
+        .await?;
+        Ok(())
     }
 
     async fn apply_registry_update(

@@ -7,6 +7,8 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..types import UNSET, Unset
+
 T = TypeVar("T", bound="DiagnoseRenderWindowSnapshot")
 
 
@@ -30,6 +32,10 @@ class DiagnoseRenderWindowSnapshot:
         publish_p95_ms (float):
         push_avg_ms (float):
         push_p95_ms (float):
+        retained_effect (int | Unset): Compositor frames retaining an effect surface, including intentional
+            reuse when a producer runs below the compositor cadence.
+        reused_canvas (int | Unset):
+        zone_composition_skips (int | Unset):
     """
 
     frames: int
@@ -48,6 +54,9 @@ class DiagnoseRenderWindowSnapshot:
     publish_p95_ms: float
     push_avg_ms: float
     push_p95_ms: float
+    retained_effect: int | Unset = UNSET
+    reused_canvas: int | Unset = UNSET
+    zone_composition_skips: int | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -83,6 +92,12 @@ class DiagnoseRenderWindowSnapshot:
 
         push_p95_ms = self.push_p95_ms
 
+        retained_effect = self.retained_effect
+
+        reused_canvas = self.reused_canvas
+
+        zone_composition_skips = self.zone_composition_skips
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -105,6 +120,12 @@ class DiagnoseRenderWindowSnapshot:
                 "push_p95_ms": push_p95_ms,
             }
         )
+        if retained_effect is not UNSET:
+            field_dict["retained_effect"] = retained_effect
+        if reused_canvas is not UNSET:
+            field_dict["reused_canvas"] = reused_canvas
+        if zone_composition_skips is not UNSET:
+            field_dict["zone_composition_skips"] = zone_composition_skips
 
         return field_dict
 
@@ -143,6 +164,12 @@ class DiagnoseRenderWindowSnapshot:
 
         push_p95_ms = d.pop("push_p95_ms")
 
+        retained_effect = d.pop("retained_effect", UNSET)
+
+        reused_canvas = d.pop("reused_canvas", UNSET)
+
+        zone_composition_skips = d.pop("zone_composition_skips", UNSET)
+
         diagnose_render_window_snapshot = cls(
             frames=frames,
             gpu_sample_cpu_fallback=gpu_sample_cpu_fallback,
@@ -160,6 +187,9 @@ class DiagnoseRenderWindowSnapshot:
             publish_p95_ms=publish_p95_ms,
             push_avg_ms=push_avg_ms,
             push_p95_ms=push_p95_ms,
+            retained_effect=retained_effect,
+            reused_canvas=reused_canvas,
+            zone_composition_skips=zone_composition_skips,
         )
 
         diagnose_render_window_snapshot.additional_properties = d

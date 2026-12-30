@@ -12,7 +12,7 @@ use hypercolor_types::api::effects::{
 };
 use hypercolor_types::api::scenes::SceneSummary;
 use hypercolor_types::effect::{EffectMetadata, EffectSource};
-use hypercolor_types::scene::Scene;
+use hypercolor_types::scene::{Scene, SceneKind};
 
 use crate::domain::DomainError;
 
@@ -96,6 +96,14 @@ pub(crate) fn effect_summary_with_details(meta: &EffectMetadata) -> EffectSummar
             presets: true,
         },
     )
+}
+
+/// The scene library excludes the daemon's always-present Default scene.
+pub(crate) fn named_scenes(manager: &SceneManager) -> impl Iterator<Item = &Scene> {
+    manager
+        .list()
+        .into_iter()
+        .filter(|scene| scene.kind == SceneKind::Named)
 }
 
 /// Summarize a scene, with the zones that show it in `manager` now.

@@ -564,14 +564,7 @@ pub async fn install_effect(
     };
 
     let console_after = domain::effect::console::console_cursor(EffectConsoleJournal::global());
-    match install_html_effect(
-        state.as_ref(),
-        EffectAuthor::Owner,
-        file_name.as_deref(),
-        &html,
-    )
-    .await
-    {
+    match install_html_effect(state.as_ref(), None, file_name.as_deref(), &html, None).await {
         Ok(installed) => envelope::created(InstalledEffectResponse {
             id: installed.metadata.id.to_string(),
             network: effect_network_access(&installed.metadata),
@@ -619,14 +612,25 @@ impl From<EffectInstallError> for DomainError {
 /// page on their next frame instead of a `-2` copy appearing beside it.
 pub(crate) async fn install_html_effect(
     state: &AppState,
-    author: EffectAuthor,
+    agent: Option<EffectAuthor>,
     file_name: Option<&str>,
     html: &str,
+    expected: Option<&domain::effect::EffectFileVersion>,
 ) -> Result<domain::effect::InstalledEffect, EffectInstallError> {
+    let author = agent.unwrap_or(EffectAuthor::Owner);
     if html.len() > MAX_EFFECT_UPLOAD_BYTES {
         return Err(EffectInstallError::TooLarge);
     }
     let validated = validate_uploaded_html(html).map_err(EffectInstallError::Invalid)?;
+    if agent == Some(EffectAuthor::Owner)
+        && hypercolor_core::effect::parse_html_effect_metadata(html)
+            .builtin_id
+            .is_some()
+    {
+        return Err(EffectInstallError::Invalid(vec![
+            "MCP pages cannot declare a reserved builtin-id".to_owned(),
+        ]));
+    }
 
     let preferred_stem = file_name.and_then(uploaded_file_stem).map_or_else(
         || sanitize_effect_filename_stem(&validated.title),
@@ -643,12 +647,16 @@ pub(crate) async fn install_html_effect(
             return Err(EffectInstallError::Invalid(refusals));
         }
     }
-    let installed = state
-        .domains
-        .effects
-        .install_registry_file(&installed_path, html)
-        .await
-        .map_err(EffectInstallError::Domain)?;
+    let effects = &state.domains.effects;
+    let installed = match agent {
+        Some(agent) => {
+            effects
+                .install_checked(&installed_path, html, Some(agent), expected)
+                .await
+        }
+        None => effects.install_registry_file(&installed_path, html).await,
+    }
+    .map_err(EffectInstallError::Domain)?;
 
     info!(
         effect = %installed.metadata.name,

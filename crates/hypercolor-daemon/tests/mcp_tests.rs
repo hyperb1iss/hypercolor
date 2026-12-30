@@ -197,7 +197,8 @@ impl AudioSource for FailedInputSource {}
 
 #[tokio::test]
 async fn diagnose_matches_rest_defaults_and_excludes_protected_parity() {
-    let (state, _tempdir) = isolated_state_with_tempdir();
+    let (mut state, _tempdir) = isolated_state_with_tempdir();
+    state.server_identity.version = "1.2.3-rc.4".to_owned();
 
     let state = Arc::new(state);
     let tool_payload = execute_tool_with_state("diagnose", &json!({}), state.as_ref())
@@ -219,13 +220,86 @@ async fn diagnose_matches_rest_defaults_and_excludes_protected_parity() {
     assert_eq!(tool_payload, rest_payload["data"]);
     assert!(tool_payload["checks"].as_array().is_some_and(|checks| {
         checks.iter().all(|check| {
-            check["name"] != "macos_screen_parity" && check["name"] != "uptime_seconds"
+            check["name"] != "macos_screen_parity"
+                && check["name"] != "uptime_seconds"
+                && check["name"] != "servo_memory"
         })
     }));
     assert!(
         tool_payload["snapshot"]
             .get("macos_screen_parity")
             .is_none()
+    );
+    let status = execute_tool_with_state("get_status", &json!({}), &state)
+        .await
+        .expect("get status");
+    assert_eq!(status["version"], "1.2.3-rc.4");
+    assert!(
+        tool_payload["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .any(|check| check["name"] == "daemon_running" && check["detail"] == status["version"])
+    );
+    let profile = execute_tool_with_state("diagnose", &json!({"memory": true}), &state)
+        .await
+        .expect("opt-in memory profile");
+    assert!(
+        profile["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .any(|check| check["name"] == "servo_memory")
+    );
+    execute_tool_with_state("diagnose", &json!({"memory": "true"}), &state)
+        .await
+        .expect_err("only a boolean can enable profiling");
+}
+
+#[tokio::test]
+async fn diagnose_identifies_device_and_explains_skips_without_a_queue_warning() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let (_, keyboard) = seed_scope_rig(&state).await;
+    let document = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("rig");
+    let zone = &document.zones[0];
+    let device = &zone
+        .members
+        .iter()
+        .find(|member| member.id.0 == KEYS)
+        .expect("keyboard")
+        .device_id;
+    state.device_metrics.store(Arc::new(
+        serde_json::from_value(json!({
+            "taken_at_ms": 456,
+            "items": [{
+                "id": keyboard, "backend_id": "usb", "mapped_layout_ids": [device],
+                "uses_frame_sink": true, "worker_finished": false,
+                "fps_sent": 20, "fps_queued": 60, "fps_actual": 20, "fps_target": 30,
+                "payload_bps_estimate": 100, "avg_latency_ms": 1, "avg_queue_wait_ms": 0,
+                "avg_write_ms": 1, "frames_received": 60, "frames_sent": 20, "accepted": 62,
+                "frames_suppressed": 12, "backend_suppressed": 10, "frames_dropped": 30,
+                "coalesced_target_cadence": 30, "errors_total": 0, "write_failure_warnings_total": 0,
+                "last_sequence": 62
+            }]
+        })).expect("device metrics"),
+    ));
+    let report = execute_tool_with_state("diagnose", &json!({}), &state)
+        .await
+        .expect("diagnose");
+    let item = &report["snapshot"]["device_output"]["items"][0];
+    assert_eq!(item["name"], "Desk Keyboard");
+    assert_eq!(item["zones"], json!([zone.name]));
+    assert_eq!(item["frames_suppressed"], 12);
+    assert_eq!(item["backend_suppressed"], 10);
+    assert!(
+        report["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .any(|check| check["name"] == "output_queues" && check["status"] == "pass")
     );
 }
 
@@ -303,6 +377,23 @@ async fn effect_and_scene_listings_match_their_rest_summaries() {
         .await
         .expect("scenes resource should exist");
     assert_eq!(tool_scenes["scenes"], resource_scenes["scenes"]);
+    let tool_status = execute_tool_with_state("get_status", &json!({}), &state)
+        .await
+        .expect("MCP status");
+    let rest_status: Value = client
+        .get(format!("{base_url}/api/v1/system"))
+        .send()
+        .await
+        .expect("REST status")
+        .json()
+        .await
+        .expect("status JSON");
+    assert_eq!(tool_scenes["total"], 1);
+    assert_eq!(tool_status["scene_count"], tool_scenes["total"]);
+    assert_eq!(
+        rest_status["data"]["status"]["scene_count"],
+        rest_scenes["data"]["total"]
+    );
     for (tool_row, rest_row) in tool_scenes["scenes"]
         .as_array()
         .expect("tool scenes")
@@ -890,7 +981,7 @@ async fn mcp_http_tools_list_and_call_return_structured_results() {
     let tools = list_payload["result"]["tools"]
         .as_array()
         .expect("tools list array");
-    assert_eq!(tools.len(), 27);
+    assert_eq!(tools.len(), 29);
     assert!(tools.iter().all(|tool| tool["outputSchema"].is_object()));
     assert!(tools.iter().any(|tool| tool["name"] == "set_display_face"));
 
@@ -1484,6 +1575,7 @@ fn set_effect_advertises_only_the_closed_cut_transition() {
             "brightness".to_owned(),
             "controls".to_owned(),
             "enabled".to_owned(),
+            "include".to_owned(),
             "query".to_owned(),
             "transition".to_owned(),
             "zone".to_owned()
@@ -2498,7 +2590,18 @@ fn add_layer_advertises_its_arguments_from_the_layer_types() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["blend", "controls", "effect", "opacity", "outputs", "zone"]
+        [
+            "adjust",
+            "blend",
+            "controls",
+            "effect",
+            "include",
+            "name",
+            "opacity",
+            "outputs",
+            "transform",
+            "zone"
+        ]
     );
     assert_eq!(add_layer.input_schema["required"], json!(["effect"]));
     assert_eq!(
@@ -2568,6 +2671,118 @@ async fn add_layer_stacks_an_effect_on_the_primary_zone_without_replacing_it() {
     let top = &defaults["layers"][2];
     assert_eq!(top["blend"], "alpha");
     assert_eq!(top["opacity"], 1.0);
+}
+
+#[tokio::test]
+async fn layer_edits_keep_the_stack_and_expand_rig_details_only_when_requested() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    seed_scope_rig(&state).await;
+    insert_test_effect(&state, "Solid Color").await;
+
+    for (tool, args) in [
+        ("set_color", json!({"color":"coral"})),
+        (
+            "set_effect",
+            json!({"query":"Aurora", "controls":{"speed":7}}),
+        ),
+    ] {
+        let result = execute_tool_with_state(tool, &args, &state)
+            .await
+            .expect("apply");
+        let zone = &result["zone"];
+        assert!(zone.get("members").is_none());
+        assert!(zone.get("layout").is_none());
+        assert!(zone["layers"][0]["id"].is_string());
+        assert!(zone["scene"]["id"].is_string());
+        if tool == "set_effect" {
+            assert_eq!(
+                zone["layers"][0]["source"]["controls"]["speed"]["kind"],
+                "float"
+            );
+        }
+    }
+
+    let added = execute_tool_with_state(
+        "add_layer",
+        &json!({
+            "effect": "Aurora", "outputs": [KEYS], "name": "Pulse Temp",
+            "adjust": {"brightness": 1.05}, "transform": {"scale": [0.5, 1.0]},
+            "controls": {"speed": 24}
+        }),
+        &state,
+    )
+    .await
+    .expect("named overlay");
+    assert!(added.get("members").is_none());
+    assert!(added.get("layout").is_none());
+    assert!(added["revision"].is_number());
+    let overlay = &added["layers"][1];
+    assert_eq!(overlay["name"], "Pulse Temp");
+    assert_eq!(
+        overlay["source"]["controls"]["speed"],
+        json!({"kind":"float","value":24.0})
+    );
+    assert_eq!(overlay["adjust"]["brightness"], json!(1.05_f32));
+    assert_eq!(overlay["adjust"]["saturation"], 1.0);
+    assert_eq!(overlay["transform"]["scale"], json!([0.5, 1.0]));
+    assert_eq!(overlay["transform"]["anchor"], json!({"x":0.5, "y":0.5}));
+
+    let args = json!({"zone":added["id"], "layer":"Pulse Temp", "values":{"speed":{"kind":"float","value":6.5}}});
+    let patched = execute_tool_with_state("adjust_controls", &args, &state)
+        .await
+        .expect("patch by name");
+    assert!(patched["zone"].get("members").is_none());
+    assert!(patched["zone"].get("layout").is_none());
+    assert_eq!(patched["zone"]["layers"][1]["id"], overlay["id"]);
+    assert_eq!(patched["run_epoch"], added["run_epoch"]);
+    let inspected = execute_tool_with_state("inspect_zone", &json!({"zone":added["id"]}), &state)
+        .await
+        .expect("read full zone");
+    assert_eq!(inspected["zone"]["layers"], patched["zone"]["layers"]);
+    assert_eq!(inspected["revision"], patched["revision"]);
+
+    let mut expanded = args;
+    expanded["include"] = json!(["layout"]);
+    let detail = execute_tool_with_state("adjust_controls", &expanded, &state)
+        .await
+        .expect("layout only");
+    assert!(detail["zone"].get("members").is_none());
+    assert_eq!(detail["zone"]["layout"], inspected["zone"]["layout"]);
+    let copy = execute_tool_with_state(
+        "add_layer",
+        &json!({
+            "effect":"Aurora", "include":["members"],
+            "adjust":overlay["adjust"], "transform":overlay["transform"]
+        }),
+        &state,
+    )
+    .await
+    .expect("copy settings");
+    assert!(copy.get("layout").is_none());
+    assert_eq!(copy["members"], inspected["zone"]["members"]);
+    assert_eq!(copy["layers"][2]["adjust"], overlay["adjust"]);
+    assert_eq!(copy["layers"][2]["transform"], overlay["transform"]);
+}
+
+#[tokio::test]
+async fn invalid_layer_parameters_fail_before_a_write() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    seed_scope_rig(&state).await;
+    let revision = state.scene_manager.revision();
+    for mut args in [
+        json!({"name":" "}),
+        json!({"adjust":{"bri":1.05}}),
+        json!({"transform":{"anchor":{"x":0.5}}}),
+        json!({"include":["placement"]}),
+    ] {
+        args["effect"] = json!("Aurora");
+        execute_tool_with_state("add_layer", &args, &state)
+            .await
+            .expect_err("invalid parameter");
+    }
+    assert_eq!(state.scene_manager.revision(), revision);
 }
 
 #[tokio::test]
@@ -3043,7 +3258,7 @@ async fn read_only_tool_results_match_their_declared_schemas() {
 #[test]
 fn tool_definitions_have_valid_schemas() {
     let tools = build_tool_definitions();
-    assert_eq!(tools.len(), 27);
+    assert_eq!(tools.len(), 29);
     assert!(
         tools
             .iter()
@@ -3085,13 +3300,14 @@ fn tool_definitions_have_valid_schemas() {
         .find(|tool| tool.name == "diagnose")
         .expect("diagnose tool should be registered");
     assert_eq!(
-        diagnose.input_schema,
-        json!({
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        })
+        diagnose.input_schema["properties"]["memory"]["type"],
+        "boolean"
     );
+    assert_eq!(
+        diagnose.input_schema["properties"]["memory"]["default"],
+        false
+    );
+    assert_eq!(diagnose.input_schema["additionalProperties"], false);
     assert!(
         diagnose.output_schema["properties"]
             .get("overall_status")
@@ -4327,7 +4543,10 @@ async fn set_effect_and_set_color_fill_the_named_zone_and_leave_the_primary() {
         execute_tool_with_state("set_effect", &json!({ "query": "aurora" }), state.as_ref())
             .await
             .expect("set_effect without a zone should still apply");
-    assert_eq!(object_keys(&unnamed), ["output", "transition", "zone"]);
+    assert_eq!(
+        object_keys(&unnamed),
+        ["output", "revision", "run_epoch", "transition", "zone"]
+    );
     assert_eq!(unnamed["zone"]["id"], rig.primary_id.as_str());
     assert_eq!(
         zone_effect_name(&state, &rig.primary_id).await.as_deref(),
@@ -5123,7 +5342,7 @@ async fn zone_content_power_and_level_commit_in_one_revision() {
             .expect_err("invalid level");
     }
     assert_eq!(inspect().await, before);
-    for (tool, args, expected) in [
+    for (tool, mut args, expected) in [
         (
             "set_effect",
             json!({"query":"Aurora","zone":"Custom","brightness":25,"enabled":false}),
@@ -5136,11 +5355,14 @@ async fn zone_content_power_and_level_commit_in_one_revision() {
         ),
     ] {
         let revision = inspect().await["revision"].as_u64().expect("revision");
+        args["include"] = json!(["members", "layout"]);
         let applied = execute_tool_with_state(tool, &args, &state)
             .await
             .expect("atomic apply");
         let current = inspect().await;
         assert_eq!(current["revision"], revision + 1);
+        assert_eq!(applied["revision"], current["revision"]);
+        assert_eq!(applied["run_epoch"], current["run_epoch"]);
         assert_eq!(applied["zone"], current["zone"]);
         assert_eq!(applied["zone"]["brightness"], expected);
         assert_eq!(applied["zone"]["enabled"], args["enabled"]);
@@ -5834,3 +6056,6 @@ async fn set_zone_control_can_reclaim_after_cleanup_failed() {
     assert_eq!(status["pending_devices"], json!([]));
     assert_eq!(status["released_devices"], json!([]));
 }
+
+#[path = "mcp/livecoding.rs"]
+mod livecoding;

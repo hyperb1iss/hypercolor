@@ -828,9 +828,8 @@ fine-grained editing routes below address the live scene only.
 # POST /api/v1/scenes
 
 A new scene covers every zone with nothing in it, or only the ones `zones`
-names, each by id or exact name. It creates no zone. It starts in live mutation
-mode with the engine's default scene transition; activate it and set effects to
-build it up.
+names, each by id or exact name. Each look starts with the zone's current brightness and power but no
+layers. To stage content before activation, use `POST /scenes/compose`.
 
 ```json
 {
@@ -862,7 +861,9 @@ output settings and separate display faces with their current owners.
 
 Preview is the default. Check the targets, then send the recipe again with
 `preview: false` and both `revision` and `run_epoch` from the preview. A stale
-pair returns 412. The saved snapshot has a new `scene_id`. To guard activation
+pair returns 412. The new `scene_id` identifies a locked snapshot by default.
+Choose `mutation_mode: "live"` to tune the new scene after activation. A new
+base keeps the zone’s scoped overlays, brightness and power. To guard activation
 against another edit, send the save response's `"<run_epoch>:<revision>"` as
 `If-Match`. Deactivation and deletion accept the same header with the latest
 fence from the live scene.
@@ -1577,12 +1578,12 @@ Install effects or reconnect media separately where needed.
 # POST /api/v1/diagnose
 
 Runs the checks named in `checks`, or the standard set: `daemon`, `render`,
-`devices`, `conflicts`, `config`, `input`, `memory`, and `openrgb`.
+`devices`, `conflicts`, `config`, `input` and `openrgb`. Request `memory` explicitly
+to profile Servo. Profiling can briefly interrupt HTML rendering.
 `macos_screen_parity` runs only when you name it. The `conflicts` check scans for competing RGB
 software before it reports, as `devices.competing_software`. On Windows the
 `devices` checks include `devices.smbus_broker`, which fails when the
-`HypercolorSmBus` broker is installed but not running. The `diagnose` CLI
-command and MCP tool use this exact check vocabulary.
+`HypercolorSmBus` broker is installed but not running. MCP runs the standard set and accepts `memory: true` to add the profile.
 
 # @tag websocket WebSocket
 

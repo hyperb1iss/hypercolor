@@ -136,10 +136,47 @@ fn system_status_serializes_authoritative_macos_daemon_ownership() {
 
 #[test]
 fn input_source_status_omits_retired_platform_contract() {
-    let status = input_source_status(&source_status_fixture(), Instant::now(), true);
+    let status = input_source_status(
+        &source_status_fixture(),
+        Instant::now(),
+        &crate::render_thread::InputPublicationDemandHandle::default(),
+        true,
+    );
     let value = serde_json::to_value(status).expect("source status should serialize");
 
     assert!(value.get("platform").is_none());
+}
+
+#[test]
+fn stale_data_requires_publication_demand() {
+    use crate::render_thread::{
+        InputPublicationConsumer, InputPublicationDemand, InputPublicationDemandHandle,
+    };
+    use hypercolor_core::input::SourceIssue;
+
+    let demands = InputPublicationDemandHandle::default();
+    let now = Instant::now();
+    for kind in [SourceKind::Media, SourceKind::Network, SourceKind::Sensors] {
+        let mut source = source_status_fixture();
+        source.kind = kind;
+        source.freshness = SourceFreshness::Stale;
+        source.freshness_deadline = Some(now);
+        source.freshness_issue = Some(SourceIssue::new("stale_data", "expired", true));
+        let idle = input_source_status(&source, now, &demands, false);
+        assert!(!idle.demanded);
+        assert_eq!(idle.freshness, "not_applicable");
+        assert!(idle.issue.is_none());
+        assert!(idle.freshness_remaining_ms.is_none());
+
+        let _reader = demands.register(
+            InputPublicationConsumer::Preview,
+            InputPublicationDemand::default().with_source(kind, 1),
+        );
+        let active = input_source_status(&source, now, &demands, false);
+        assert!(active.demanded);
+        assert_eq!(active.freshness, "stale");
+        assert_eq!(active.issue.expect("still stale").code, "stale_data");
+    }
 }
 
 #[test]

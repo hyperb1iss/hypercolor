@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::api::ws::{CanvasStillFormat, encode_canvas_still};
-use crate::domain::DomainError;
+use crate::domain::scene::SceneService;
+use crate::domain::{DomainError, ResourceKind};
 use crate::preview_runtime::{
     PreviewFrameReceiver, PreviewPixelFormat, PreviewRuntime, PreviewStreamDemand,
     ZonePreviewSelection,
@@ -188,18 +189,55 @@ pub async fn capture_canvas(
     Ok(captured)
 }
 
+async fn zone_target(
+    scenes: &SceneService,
+    zone: ZoneId,
+) -> Result<(SceneId, (u32, u32)), DomainError> {
+    scenes
+        .read_with(|manager| {
+            let scene = manager.active_scene()?;
+            let extent = |zone: &hypercolor_types::scene::Zone| {
+                (zone.layout.canvas_width, zone.layout.canvas_height)
+            };
+            let dimensions = scene
+                .zones
+                .iter()
+                .find(|candidate| candidate.id == zone)
+                .map(extent)
+                .or_else(|| {
+                    let device = manager.screen_of_view(&scene.id, zone)?;
+                    manager
+                        .screen_view(&scene.id, device)
+                        .map(|view| extent(&view.zone))
+                })?;
+            Some((scene.id, dimensions))
+        })
+        .await
+        .ok_or_else(|| DomainError::not_found(ResourceKind::Zone, zone))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZoneCaptureMode {
+    /// A camera can revalidate a still from an active preview immediately.
+    Camera,
+    /// Wait for a publication after the request even if a viewer is active.
+    Fresh,
+}
+
 /// Capture the selected zone while holding demand for that zone alone.
 pub(crate) async fn capture_zone(
     preview: &PreviewRuntime,
-    scene: SceneId,
+    scenes: &SceneService,
     zone: ZoneId,
-    native_extent: (u32, u32),
+    mode: ZoneCaptureMode,
     request: CanvasCaptureRequest,
-) -> Result<CapturedCanvasFrame, DomainError> {
+) -> Result<Vec<CapturedCanvasFrame>, DomainError> {
     request.validate()?;
+    let (scene, native_extent) = zone_target(scenes, zone).await?;
     // A cached frame can outlive the last viewer if the render loop parks.
     // Keep the first new camera request subscribed until rendering wakes.
-    let mut can_use_latest = preview.zone_preview_selection().includes(&zone);
+    let can_use_latest =
+        mode == ZoneCaptureMode::Camera && preview.zone_preview_selection().includes(&zone);
     let mut receiver = preview.selected_zone_preview_receiver(
         ZonePreviewSelection::from_zone_ids([zone]),
         PreviewStreamDemand {
@@ -209,38 +247,51 @@ pub(crate) async fn capture_zone(
             height: 0,
         },
     );
-    let deadline = tokio::time::Instant::now() + FRESH_FRAME_TIMEOUT;
-    let mut waiting = true;
-    loop {
-        let frame = receiver
+    let latest = |receiver: &mut crate::preview_runtime::ZonePreviewFrameReceiver| {
+        receiver
             .borrow_and_update()
             .iter()
             .find(|item| item.scene_id == scene && item.zone_id == zone)
-            .map(|item| item.frame.clone());
-        if let Some(frame) = frame
-            && frame.width > 0
-            && frame.height > 0
-        {
-            // The GPU retains an old viewer's reduced readback while it
-            // stages the native one. Scale from native pixels so the output
-            // aspect and ETag do not depend on another viewer's dimensions.
-            let native = frame.width >= native_extent.0 && frame.height >= native_extent.1;
-            if (can_use_latest && native) || !waiting {
-                drop(receiver);
-                return encode(frame, false, &request).await;
+            .map(|item| item.frame.clone())
+            .filter(|frame| frame.width > 0 && frame.height > 0)
+    };
+    let mut previous = latest(&mut receiver).map(|frame| frame.frame_number);
+    let mut captured = Vec::new();
+    for index in 0..request.frames {
+        if index > 0 && !request.interval.is_zero() {
+            tokio::time::sleep(request.interval).await;
+        }
+        let deadline = tokio::time::Instant::now() + FRESH_FRAME_TIMEOUT;
+        let mut waiting = true;
+        let (frame, fresh) = loop {
+            if let Some(frame) = latest(&mut receiver) {
+                // The GPU can retain a smaller readback while the native one
+                // is staged. Another zone's publication may repeat ours.
+                let native = frame.width >= native_extent.0 && frame.height >= native_extent.1;
+                let fresh = native
+                    && Some(frame.frame_number) != previous
+                    && !preview.is_render_resume_frame(frame.frame_number);
+                if fresh || (index == 0 && can_use_latest && native) || !waiting {
+                    break (frame, fresh);
+                }
             }
+            if !waiting {
+                return Err(DomainError::service_unavailable(
+                    "No preview frame is available for this zone",
+                ));
+            }
+            waiting = matches!(
+                tokio::time::timeout_at(deadline, receiver.changed()).await,
+                Ok(Ok(()))
+            );
+        };
+        previous = Some(frame.frame_number);
+        captured.push(encode(frame, fresh, &request).await?);
+        if !fresh {
+            break;
         }
-        if !waiting {
-            return Err(DomainError::service_unavailable(
-                "No preview frame is available for this zone",
-            ));
-        }
-        can_use_latest = true;
-        waiting = matches!(
-            tokio::time::timeout_at(deadline, receiver.changed()).await,
-            Ok(Ok(()))
-        );
     }
+    Ok(captured)
 }
 
 /// Take the next frame the receiver has not seen yet, waiting for one when

@@ -23,6 +23,8 @@ class ComposeSceneRequest:
     Attributes:
         name (str):
         zones (list[ComposeZone]):
+        mutation_mode (None | str | Unset): Save a locked snapshot by default. Choose live to edit the new look
+            in place after activation.
         palette (ComposeSceneRequestPalette | Unset): Hex colors by fixture role, for example key, fill and accent.
         preview (bool | Unset): Omit or set true to inspect the result before saving.
         revision (int | None | Unset): Bind a save to the daemon run and revision returned by the preview.
@@ -31,6 +33,7 @@ class ComposeSceneRequest:
 
     name: str
     zones: list[ComposeZone]
+    mutation_mode: None | str | Unset = UNSET
     palette: ComposeSceneRequestPalette | Unset = UNSET
     preview: bool | Unset = UNSET
     revision: int | None | Unset = UNSET
@@ -43,6 +46,12 @@ class ComposeSceneRequest:
         for zones_item_data in self.zones:
             zones_item = zones_item_data.to_dict()
             zones.append(zones_item)
+
+        mutation_mode: None | str | Unset
+        if isinstance(self.mutation_mode, Unset):
+            mutation_mode = UNSET
+        else:
+            mutation_mode = self.mutation_mode
 
         palette: dict[str, Any] | Unset = UNSET
         if not isinstance(self.palette, Unset):
@@ -70,6 +79,8 @@ class ComposeSceneRequest:
                 "zones": zones,
             }
         )
+        if mutation_mode is not UNSET:
+            field_dict["mutation_mode"] = mutation_mode
         if palette is not UNSET:
             field_dict["palette"] = palette
         if preview is not UNSET:
@@ -97,6 +108,15 @@ class ComposeSceneRequest:
             zones_item = ComposeZone.from_dict(zones_item_data)
 
             zones.append(zones_item)
+
+        def _parse_mutation_mode(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        mutation_mode = _parse_mutation_mode(d.pop("mutation_mode", UNSET))
 
         _palette = d.pop("palette", UNSET)
         palette: ComposeSceneRequestPalette | Unset
@@ -128,6 +148,7 @@ class ComposeSceneRequest:
         compose_scene_request = cls(
             name=name,
             zones=zones,
+            mutation_mode=mutation_mode,
             palette=palette,
             preview=preview,
             revision=revision,

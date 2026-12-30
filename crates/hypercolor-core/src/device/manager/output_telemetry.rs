@@ -1,11 +1,20 @@
 use std::collections::HashMap;
 
 use super::{
-    AsyncWriteFailure, BackendDeviceKey, BackendManager, BackendManagerDebugSnapshot,
-    DeviceOutputStatistics,
+    AsyncWriteFailure, BackendDeviceKey, BackendManager, BackendManagerDebugSnapshot, DeviceId,
+    DeviceOutputStatistics, LedOutputReader,
 };
 
 impl BackendManager {
+    /// Subscribe to the device's current LED queue without creating one.
+    #[must_use]
+    pub fn subscribe_led_output(&self, backend: &str, device: DeviceId) -> Option<LedOutputReader> {
+        self.output
+            .queues()
+            .find(|((id, target), _)| id == backend && *target == device)
+            .map(|(_, queue)| queue.subscribe())
+    }
+
     /// Snapshot async write failures currently retained by output queues.
     #[must_use]
     pub fn async_write_failures(&self) -> Vec<AsyncWriteFailure> {

@@ -1833,14 +1833,14 @@ async fn status_reports_stale_source_health_without_captured_contents() {
 }
 
 #[tokio::test]
-async fn diagnose_default_set_includes_memory_as_a_finding() {
+async fn diagnose_explicit_memory_check_includes_memory_as_a_finding() {
     let response = test_app()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/api/v1/diagnose")
                 .header("content-type", "application/json")
-                .body(Body::from("{}"))
+                .body(Body::from(r#"{"checks":["memory"]}"#))
                 .expect("failed to build request"),
         )
         .await
@@ -1853,7 +1853,7 @@ async fn diagnose_default_set_includes_memory_as_a_finding() {
         .expect("diagnose checks should be an array")
         .iter()
         .find(|check| check["name"] == "servo_memory")
-        .expect("default diagnostics should include Servo memory");
+        .expect("explicit diagnostics should include Servo memory");
     assert_eq!(finding["category"], "memory");
     assert!(matches!(
         finding["status"].as_str(),

@@ -9,10 +9,10 @@ Tools are what an assistant calls over [MCP](@/agents/mcp-setup.md). All of them
 
 | To | Use |
 |---|---|
-| See what is going on | [`get_status`](#get-status), [`inspect_zone`](#inspect-zone), [`get_devices`](#get-devices), [`list_scenes`](#list-scenes), [`capture_canvas`](#capture-canvas) |
+| See what is going on | [`get_status`](#get-status), [`inspect_zone`](#inspect-zone), [`get_devices`](#get-devices), [`list_scenes`](#list-scenes), [`capture_canvas`](#capture-canvas), [`capture_leds`](#capture-leds) |
 | Change what a zone shows | [`list_effects`](#list-effects), [`set_effect`](#set-effect), [`adjust_controls`](#adjust-controls), [`add_layer`](#add-layer), [`set_color`](#set-color), [`clear_zone`](#clear-zone) |
 | Dim or switch off | [`set_brightness`](#set-brightness), [`set_output_power`](#set-output-power) |
-| Work with scenes | [`snapshot_scene`](#snapshot-scene), [`compose_scene`](#compose-scene), [`create_scene`](#create-scene), [`activate_scene`](#activate-scene), [`deactivate_scene`](#deactivate-scene) |
+| Work with scenes | [`snapshot_scene`](#snapshot-scene), [`compose_scene`](#compose-scene), [`create_scene`](#create-scene), [`activate_scene`](#activate-scene), [`deactivate_scene`](#deactivate-scene), [`cleanup`](#cleanup) |
 | Put a face on a screen | [`set_display_face`](#set-display-face) |
 | Hand lights to another app | [`set_zone_control`](#set-zone-control) |
 | Write an effect | [`install_effect`](#install-effect), [`get_effect_console`](#get-effect-console), [`capture_canvas`](#capture-canvas) |
@@ -121,7 +121,13 @@ Returns the whole `snapshot`, and `reading` when you asked for one sensor.
 
 ### diagnose
 
-Reads. The same health check as `hypercolor diagnose`. No arguments.
+Reads. Omit arguments for routine checks. Set `memory` to `true` to profile Servo memory too.
+Profiling can interrupt HTML rendering, so leave it off when measuring frame timing.
+
+Each device output includes its name and zones. Compare counter changes within one queue generation.
+`backend_suppressed` counts frames the driver skipped after queue admission. The broader
+`frames_suppressed` also counts duplicates caught before admission. A keepalive can reuse
+a cached payload. Normal pacing appears under `coalesced_target_cadence`.
 
 Returns `checks`, each with a `category`, `name`, `status` (`pass`, `warning`, or `fail`), and `detail`; a `summary` that counts them; and a `snapshot` with measurements for rendering, USB, and every device. [Diagnose a dark or slow device](@/agents/workflows.md#workflow-d-diagnose-a-dark-or-slow-device) shows how to read it.
 
@@ -149,6 +155,10 @@ Reads. Search the catalog. Each effect comes with its name, description, categor
 Returns `effects`, `total`, `has_more`, `limit`, and `offset`. Effects in the `display` category are faces for screens. People can browse the same effects in the [catalog](@/effects/catalog.md).
 
 ### set_effect
+
+The replies to `set_effect`, `set_color`, `adjust_controls` and `add_layer` include the
+zone's layers, revision and run epoch. For rig details pass `"include":["members","layout"]`,
+either of those entries alone, or read `inspect_zone` separately.
 
 Replaces. Not safe to repeat. Play an effect in a zone, and switch that zone on. If the whole rig is paused, it stays paused when you name a zone. Without `zone`, it resumes, and every zone that is on lights up.
 
@@ -202,6 +212,9 @@ Changes. Not safe to repeat: every call adds another layer. Put an effect on top
 | Argument | Type | Default | |
 |---|---|---|---|
 | `effect` | string, required | | Effect ID, name, or unique part of a name |
+| `name` | string | unnamed | Layer name for later edits |
+| `adjust` | object | unchanged colors | Layer adjustments such as `{"brightness":1.05}` |
+| `transform` | object | identity | Placement such as `{"scale":[0.5,1]}` |
 | `zone` | string | primary zone | |
 | `outputs` | list | the whole zone | The lights it is limited to. A device stands for all of its lights in the zone |
 | `blend` | string | `alpha` | `replace`, `alpha`, `add`, `screen`, `multiply`, `overlay`, `soft_light`, `color_dodge`, `difference`, `tint`, or `luma_reveal` |
@@ -356,7 +369,7 @@ If the primary zone is among them, the scene also holds the faces on your screen
 
 ### compose_scene
 
-Changes. Not safe to repeat once you save. Design a look for several zones without touching the lights. It shows you the result first, and saves a locked scene when you ask it to.
+Changes. Not safe to repeat once you save. Design a look for several zones without touching the lights. Omit the effect to copy the zone's current layers. A new effect replaces whole-zone layers and keeps scoped overlays. The zone retains its brightness and power unless you change them.
 
 | Argument | Type | Default | |
 |---|---|---|---|
@@ -364,6 +377,7 @@ Changes. Not safe to repeat once you save. Design a look for several zones witho
 | `zones` | list, required | | One entry for each zone, as below |
 | `palette` | object | | Colors by a name you choose, such as `{"reading": "#ffaa65"}` |
 | `preview` | boolean | `true` | `false` saves the scene |
+| `mutation_mode` | string | `snapshot` | Choose `live` to edit the new scene once active |
 | `revision`, `run_epoch` | integer, string | | From the preview. Refuses to save if a scene or a zone changed since |
 
 Each zone takes a `zone` (ID or complete name) and at most one of `color` (`#rrggbb`), `effect` (ID or complete name), or `role` (a name from `palette`). With none of them it keeps its layers. `brightness` (0 to 100) and `enabled` are optional.
@@ -393,7 +407,16 @@ Changes. Not safe to repeat. Create an empty scene. It does not save what your l
 | `mutation_mode` | string | `live` | `live` saves changes made while the scene is on. `snapshot` locks it |
 | `enabled` | boolean | `true` | |
 
-Returns `scene_id`, `name`, `enabled`, and `mutation_mode`. Activate it, then fill it with `set_effect`. The zones it covers are dark until you do, so name only the ones you mean to fill.
+Returns `scene_id`, `name`, `enabled`, and `mutation_mode`. Its empty zones inherit current power and brightness. Activating them blanks their lighting.
+Use `compose_scene` to stage a look before activation.
+
+### cleanup
+
+Deletes one experiment. Pass the private `cleanup_token` returned by `create_scene`,
+`snapshot_scene`, a saved `compose_scene` or a new `install_effect`. Tokens expire on
+daemon restart. Deactivate the scene first. Remove scenes before their effects.
+The call refuses an effect whose file changed or that a scene, playlist, favorite or preset
+still uses. A successful call returns `removed_id` and consumes the token.
 
 ---
 
@@ -429,7 +452,9 @@ Replaces. Not safe to repeat. Install an HTML effect, or replace one with the sa
 
 | Argument | Type | Default | |
 |---|---|---|---|
-| `html` | string, required | | The complete page, up to 1 MiB |
+| `html` | string | required unless editing | The complete page, up to 1 MiB |
+| `cleanup_token` | string | | Your latest token, in place of a file name |
+| `edits` | list | | With a token, replace `html` with ordered pairs like `[{"old":"rate=3","new":"rate=2"}]` |
 | `file_name` | string | from the title | Such as `ember.html`, up to 128 characters |
 
 The page needs a `<title>`, a `<script>`, and something to draw on: `<canvas id="exCanvas">`, or `<div id="faceContainer">` for a face. If anything is wrong, nothing is installed, and one error lists all the problems.
@@ -448,7 +473,10 @@ Pages have no network access. One that shows live data can [name the sites it ne
 }
 ```
 
-A new effect is only added to the catalog, so apply it with `set_effect` once. After that, installing under the same `file_name` keeps the ID, and every layer that runs the effect loads the new version by itself.
+A new file returns a private `cleanup_token`. Keep the latest token after each edit.
+Each `old` must occur exactly once when its turn comes. The whole page is validated
+before any change lands. Reinstalling by name alone updates the page without granting
+cleanup rights. Running layers reload automatically.
 
 ### get_effect_console
 
@@ -488,6 +516,7 @@ Reads. A picture of what Hypercolor is drawing, or a short series to judge motio
 
 | Argument | Type | Default | |
 |---|---|---|---|
+| `zone` | string | composite | ID or exact name of the zone to capture |
 | `frames` | integer | `1` | 1 to 8 |
 | `interval_ms` | integer | `250` | Pause between frames, 0 to 2000 milliseconds |
 | `width` | integer | `320` | 16 to 4096 pixels. Never enlarged beyond the canvas |
@@ -498,6 +527,16 @@ Returns the images, plus `frames` with each one's size, time, and `fresh`, and t
 Keep in mind when looking at one:
 
 - It is the picture before it is reduced to one color per LED, at full brightness. It shows what the effect draws, and cannot tell you whether a light is on.
-- With several zones, each zone is drawn only where its lights sit in the layout, and the rest is black. To see the whole picture of one zone, use [`GET /api/v1/scene/zones/{zone}/frame`](@/api/rest.md).
+- With several zones, each zone is drawn only where its lights sit in the layout, and the rest is black. For one zone, pass `zone` or use [`GET /api/v1/scene/zones/{zone}/frame`](@/api/rest.md).
 - `fresh: false` means that no new frame came within 1.5 seconds. The series ends there with the last picture available, which can be smaller.
 - With nothing drawn yet, the call fails and asks you to apply an effect.
+
+### capture_leds
+
+Reads. Pass `device` (ID, name or unique substring) and optionally `frames` (1 to 8).
+Each frame lists RGB bytes in LED order after sampling and brightness. Compare
+`min_rgb`, `max_rgb` and `toggles` per LED. A toggle crosses between black and lit.
+
+The burst starts with the last queued frame. It can miss intermediate updates and ends
+early if the queue stays quiet. Check sequence numbers and ages. Driver encoding,
+suppression and delivery happen later, so even changing bytes cannot confirm a lamp lit.

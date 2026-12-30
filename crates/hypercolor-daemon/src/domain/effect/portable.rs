@@ -17,7 +17,7 @@ use hypercolor_types::portable_setup::{PortableBlob, PortableEffect, is_portable
 use tokio::sync::OwnedRwLockWriteGuard;
 use uuid::Uuid;
 
-use super::EffectContext;
+use super::{EffectContext, InstalledPages};
 use crate::domain::DomainError;
 use crate::persistence::{AtomicWriteWaitOutcome, PersistenceShutdown};
 use crate::portable_setup_state::{EffectPlan, RetiredEffect};
@@ -33,7 +33,7 @@ pub(crate) struct PortableEffectsRestore<'a> {
 
 /// All live catalog mutation is excluded until the coordinator publishes.
 pub(crate) struct PreparedPortableEffects {
-    _update_guard: OwnedRwLockWriteGuard<()>,
+    _update_guard: OwnedRwLockWriteGuard<InstalledPages>,
     registry: OwnedRwLockWriteGuard<EffectRegistry>,
     candidate: Option<EffectRegistry>,
     desired: BTreeMap<Uuid, PortableEffect>,
@@ -78,7 +78,7 @@ impl EffectContext {
 }
 
 fn prepare(
-    update_guard: OwnedRwLockWriteGuard<()>,
+    update_guard: OwnedRwLockWriteGuard<InstalledPages>,
     registry: OwnedRwLockWriteGuard<EffectRegistry>,
     restore: PortableEffectsRestore<'_>,
 ) -> Result<PreparedPortableEffects, DomainError> {

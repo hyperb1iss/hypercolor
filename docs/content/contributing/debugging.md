@@ -54,7 +54,7 @@ hypercolor diagnose -j | jq '.snapshot.render'           # the numbers behind it
 hypercolor diagnose --report /tmp/hypercolor-diag.json   # the whole report
 ```
 
-The CLI calls `POST /api/v1/diagnose`, which wraps the same body in `.data`. The checks that run by default are `daemon`, `render`, `devices`, `conflicts`, `config`, `input`, `memory`, and `openrgb`. A name the daemon does not know answers with a warning whose detail is `unknown check`. `--system` adds one row with the uptime. `macos_screen_parity` runs only when you ask for it by name, and needs [protected control](@/api/auth-and-security.md).
+The CLI calls `POST /api/v1/diagnose`, which wraps the same body in `.data`. The checks that run by default are `daemon`, `render`, `devices`, `conflicts`, `config`, `input`, and `openrgb`. A name the daemon does not know answers with a warning whose detail is `unknown check`. `--system` adds one row with the uptime. `macos_screen_parity` runs only when you ask for it by name, and needs [protected control](@/api/auth-and-security.md).
 
 The table shows row names with spaces where the JSON has underscores.
 
@@ -84,6 +84,8 @@ When the render thread fails, the daemon rebuilds the pipeline and carries on. A
 
 `output_source` is `current_frame` when the LEDs got the frame that was just drawn. `published_frame` and `routed_reuse` are reused colors: normal when nothing changed, and a sign of a slow GPU when the scene is moving.
 
+A compositor running at 60 fps can still reuse an HTML effect's previous picture. Compare `snapshot.render.servo_soft_stalls_total` across reports to spot late HTML frames. The `recent_window` fields `retained_effect`, `reused_canvas` and `zone_composition_skips` also count intentional reuse, such as a still color.
+
 ### Device rows
 
 | Row | Read it like this |
@@ -95,21 +97,23 @@ When the render thread fails, the daemon rebuilds the pipeline and carries on. A
 | `smbus_broker` | Windows only: the service that reaches motherboard and memory lighting. |
 | `competing_software` | From the `conflicts` check: other lighting programs that are running. |
 
-`output_queues` warns as soon as `lagging` or `dropped_total` is above zero, and both also count devices that are slower than the render loop by design. To tell a slow device from a struggling one, look at its item in the snapshot:
+`output_queues` warns when a worker falls behind after allowing for its target cadence and intentional skips. Look for `lagging` on the device in question.
 
 ```bash
 hypercolor diagnose -j | jq '.snapshot.device_output.items[]
-  | {backend_id, fps_target, delivered_fps, coalesced_target_cadence,
-     coalesced_backend_overrun, avg_write_ms, errors_total, last_error}'
+  | {name, zones, backend_id, fps_target, delivered_fps, lagging, backend_suppressed,
+     coalesced_target_cadence, coalesced_backend_overrun, avg_write_ms, errors_total, last_error}'
 ```
 
-A healthy device delivers close to its `fps_target`, and its skipped frames land in `coalesced_target_cadence`. When `coalesced_backend_overrun` climbs, the transport cannot keep up. An `avg_write_ms` above `1000 / fps_target` says the same.
+Compare counters from the same `queue_generation`. The queue counts exact duplicates in `accepted` and `frames_suppressed` before incrementing `frames_received` for the frames it keeps. A driver can then skip an admitted frame, for example when WLED finds very little color change. Each such skip increments both `backend_suppressed` and `frames_suppressed`.
+
+`frames_dropped` includes replacements while pacing to the device's target rate (`coalesced_target_cadence`) and while the worker was busy (`coalesced_backend_overrun`). Cached replays (`cached_payload_reassertions`) and frames still in flight can also make the number sent differ from what you expect.
 
 ### Other rows
 
 - `config_persistence` warns while the config file on disk is behind the live config, and names the file and the error.
 - The `input` check passes as one row, `source_health`. When a source that something needs is not delivering, you get a row named after it instead, with an error code, the reason, and a remedy.
-- `servo_memory` reads Servo's own memory report. It warns when no HTML effect has started Servo yet, on Windows, where the reporter could bring the daemon down, and in builds without Servo.
+- `servo_memory` runs only on request because profiling can briefly stall HTML effects. It warns when no HTML effect has started Servo yet, on Windows, where the reporter could bring the daemon down, and in builds without Servo.
 
 ## Frame timing
 
@@ -244,6 +248,8 @@ If memory grows over a long session, compare the `servo_memory` row before and a
 ```bash
 hypercolor diagnose --check memory
 ```
+
+With MCP, use `diagnose {"memory":true}`. Compare the main process's resident memory (`main_resident_bytes`) or its proportional share of physical memory (`main_pss_bytes`) where available. `main_vsize_bytes` includes virtual address space. Older reports added these overlapping measurements and heap statistics into `non_explicit_bytes`. That sum cannot tell you how much RAM the process uses.
 
 ## Display faces
 

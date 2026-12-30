@@ -139,7 +139,6 @@ async fn system_status_with_privacy(
 ) -> SystemStatus {
     let device_count = state.device_registry.len().await;
     let effect_count = state.domains.effects.len().await;
-    let scene_count = state.scene_manager.snapshot().await.scene_count();
     let subscribers = state.event_bus.subscriber_count();
 
     // Query the active scene for its primary effect name.
@@ -149,12 +148,19 @@ async fn system_status_with_privacy(
         .active_primary_effect()
         .await
         .map(|(_, effect)| effect.name);
-    let (active_scene, active_scene_snapshot_locked) = {
-        let scene_manager = state.scene_manager.snapshot().await;
-        scene_manager.active_scene().map_or((None, false), |scene| {
-            (Some(scene.name.clone()), scene.blocks_runtime_mutation())
+    let (active_scene, active_scene_snapshot_locked, scene_count) = state
+        .scene_manager
+        .read_with(|scene_manager| {
+            let (active, locked) = scene_manager.active_scene().map_or((None, false), |scene| {
+                (Some(scene.name.clone()), scene.blocks_runtime_mutation())
+            });
+            (
+                active,
+                locked,
+                crate::resource_summary::named_scenes(scene_manager).count(),
+            )
         })
-    };
+        .await;
 
     let (performance, input_time_histogram) = {
         let performance = state.performance.read().await;
@@ -243,8 +249,11 @@ async fn system_status_with_privacy(
     let effect_health = effect_health_status(performance.effect_health, &state.render_acceleration);
     let preview_runtime = preview_runtime_status(&state.preview_runtime);
 
-    let input_status =
-        input_status_snapshot_with_privacy(&state.domains.platform, include_private_diagnostics);
+    let input_status = input_status_snapshot_with_privacy(
+        &state.domains.platform,
+        &state.input_publication_demands,
+        include_private_diagnostics,
+    );
     let audio_available = input_status.sources.iter().any(|source| {
         source.kind == "audio"
             && !source.retired

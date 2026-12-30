@@ -3134,6 +3134,7 @@ Design a scene off the live stack. A preview never adds a library entry.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `mutation_mode` | string or null | no | Save a locked snapshot by default. Choose live to edit the new look in place after activation. Matches `^(live\|snapshot)$`. |
 | `name` | string | yes |  |
 | `palette` | map of string | no | Hex colors by fixture role, for example key, fill and accent. |
 | `preview` | boolean | no | Omit or set true to inspect the result before saving. |
@@ -4524,6 +4525,8 @@ Referenced content that must be installed or imported on this computer.
 | `avg_transport_latency_ms` | integer (int32) | yes |  |
 | `avg_write_ms` | integer (int32) | yes |  |
 | `backend_id` | string | yes |  |
+| `backend_suppressed` | integer (int64) | no | Subset skipped after queue admission, such as near-identical WLED frames. |
+| `cached_payload_reassertions` | integer (int64) | no | Cached payloads queued for liveness outside the render frame count. |
 | `coalesced` | integer (int64) | yes |  |
 | `coalesced_backend_overrun` | integer (int64) | yes |  |
 | `coalesced_target_cadence` | integer (int64) | yes |  |
@@ -4540,7 +4543,9 @@ Referenced content that must be installed or imported on this computer.
 | `frames_dropped` | integer (int64) | yes |  |
 | `frames_received` | integer (int64) | yes |  |
 | `frames_sent` | integer (int64) | yes |  |
+| `frames_suppressed` | integer (int64) | no | Exact duplicates skipped before queue admission plus backend skips. |
 | `id` | string | yes |  |
+| `lagging` | boolean | no | Worker fell behind in the latest metrics interval after accounting for target cadence and intentional frame suppression. |
 | `last_error` | string or null | no |  |
 | `last_sent_ago_ms` | integer (int64) or null | no |  |
 | `last_sequence` | integer (int64) | yes |  |
@@ -4548,6 +4553,7 @@ Referenced content that must be installed or imported on this computer.
 | `last_transport_failed_sequence` | integer (int64) | yes |  |
 | `last_transport_started_sequence` | integer (int64) | yes |  |
 | `mapped_layout_ids` | array of string | yes |  |
+| `name` | string or null | no | Registry name when the device is still present. |
 | `queue_generation` | integer (int64) | yes |  |
 | `transport_completed` | integer (int64) | yes |  |
 | `transport_declined` | integer (int64) | no | Delivery attempts the transport delivered and the device declined. A declined frame counts as neither completed nor failed. Once none is in flight, `transport_started` equals `transport_completed` plus `transport_declined` plus the failed attempts that reached the transport, since `transport_failed` also counts attempts rejected before any I/O. Daemons older than this field omit it. |
@@ -4555,6 +4561,7 @@ Referenced content that must be installed or imported on this computer.
 | `transport_started` | integer (int64) | yes |  |
 | `uses_frame_sink` | boolean | yes |  |
 | `worker_finished` | boolean | yes |  |
+| `zones` | array of string | no | Rig zone names in layout order. A device can span multiple zones. |
 
 <div class="schema-anchor" id="DiagnoseDeviceOutputSnapshot"></div>
 
@@ -4644,30 +4651,37 @@ Referenced content that must be installed or imported on this computer.
 | `latest_frame` | [`DiagnoseLatestFrameSnapshot`](@/api/rest-schemas.md#DiagnoseLatestFrameSnapshot) or null | no |  |
 | `output_demand` | [`RenderOutputDemandStatus`](@/api/rest-schemas.md#RenderOutputDemandStatus) | no | What consumes rendered frames, and whether the loop parked because nothing does. Absent from older daemons. |
 | `recent_window` | [`DiagnoseRenderWindowSnapshot`](@/api/rest-schemas.md#DiagnoseRenderWindowSnapshot) | yes |  |
+| `servo_render_cached_frames_total` | integer (int64) | no |  |
+| `servo_render_scene_requests_total` | integer (int64) | no |  |
+| `servo_render_superseded_total` | integer (int64) | no |  |
+| `servo_soft_stalls_total` | integer (int64) | no | Process-wide Servo counters. Compare deltas across snapshots to distinguish HTML producer stalls from compositor or sampling delays. |
 | `supervision` | [`RenderSupervisionStatus`](@/api/rest-schemas.md#RenderSupervisionStatus) | no | Supervised render thread health, restart counts, and the last failure. Absent from older daemons. |
 
 <div class="schema-anchor" id="DiagnoseRenderWindowSnapshot"></div>
 
 ### DiagnoseRenderWindowSnapshot
 
-| Field | Type | Required |
-| --- | --- | --- |
-| `frames` | integer (int32) | yes |
-| `gpu_sample_cpu_fallback` | integer (int32) | yes |
-| `gpu_sample_deferred` | integer (int32) | yes |
-| `gpu_sample_queue_saturated` | integer (int32) | yes |
-| `gpu_sample_retry_hit` | integer (int32) | yes |
-| `gpu_sample_stale` | integer (int32) | yes |
-| `gpu_sample_wait_blocked` | integer (int32) | yes |
-| `output_current_frame` | integer (int32) | yes |
-| `output_error_frames` | integer (int32) | yes |
-| `output_published_frame` | integer (int32) | yes |
-| `output_reused_published_frame` | integer (int32) | yes |
-| `output_routed_reuse` | integer (int32) | yes |
-| `publish_avg_ms` | number (double) | yes |
-| `publish_p95_ms` | number (double) | yes |
-| `push_avg_ms` | number (double) | yes |
-| `push_p95_ms` | number (double) | yes |
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `frames` | integer (int32) | yes |  |
+| `gpu_sample_cpu_fallback` | integer (int32) | yes |  |
+| `gpu_sample_deferred` | integer (int32) | yes |  |
+| `gpu_sample_queue_saturated` | integer (int32) | yes |  |
+| `gpu_sample_retry_hit` | integer (int32) | yes |  |
+| `gpu_sample_stale` | integer (int32) | yes |  |
+| `gpu_sample_wait_blocked` | integer (int32) | yes |  |
+| `output_current_frame` | integer (int32) | yes |  |
+| `output_error_frames` | integer (int32) | yes |  |
+| `output_published_frame` | integer (int32) | yes |  |
+| `output_reused_published_frame` | integer (int32) | yes |  |
+| `output_routed_reuse` | integer (int32) | yes |  |
+| `publish_avg_ms` | number (double) | yes |  |
+| `publish_p95_ms` | number (double) | yes |  |
+| `push_avg_ms` | number (double) | yes |  |
+| `push_p95_ms` | number (double) | yes |  |
+| `retained_effect` | integer (int32) | no | Compositor frames retaining an effect surface, including intentional reuse when a producer runs below the compositor cadence. |
+| `reused_canvas` | integer (int32) | no |  |
+| `zone_composition_skips` | integer (int32) | no |  |
 
 <div class="schema-anchor" id="DiagnoseRequest"></div>
 
@@ -4675,8 +4689,9 @@ Referenced content that must be installed or imported on this computer.
 
 Optional body for `POST /api/v1/diagnose`.
 
-Omitting `checks` runs the full check set; `system` adds the host
-environment section to the report.
+Omitting `checks` runs the lightweight checks. Request `memory` explicitly
+to profile Servo. Profiling can briefly interrupt HTML rendering.
+`system` adds the daemon uptime.
 
 | Field | Type | Required |
 | --- | --- | --- |

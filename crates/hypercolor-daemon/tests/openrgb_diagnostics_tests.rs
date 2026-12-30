@@ -239,7 +239,15 @@ fn isolated_state() -> (AppState, tempfile::TempDir) {
 async fn the_default_check_set_reports_the_bridge_as_disabled() {
     let (state, _tmp) = isolated_state();
 
-    let response = state.domains.diagnostics.collect_default().await;
+    let response = state
+        .domains
+        .diagnostics
+        .collect_standard(
+            &state.server_identity.version,
+            &state.input_publication_demands,
+            false,
+        )
+        .await;
     let check = response
         .checks
         .iter()

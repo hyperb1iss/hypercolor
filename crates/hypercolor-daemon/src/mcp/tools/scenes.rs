@@ -2,9 +2,12 @@
 
 use serde_json::{Value, json};
 
-use super::zones::{ZoneMatch, requested_zones, resolve_zone, zones_schema};
+use super::zones::{
+    ZoneMatch, edited_zone, requested_zones, resolve_zone, zone_include_schema, zones_schema,
+};
 use super::{ToolDefinition, ToolError, output_schema, serialize_result};
 use crate::app_state::AppState;
+use crate::domain::effect::guest::EffectAuthor;
 use crate::domain::scene::{
     ActivateScene, CreateScene, DeactivateScene, SnapshotScene, activate_scene_fenced,
     create_scene, deactivate_scene, snapshot_scene,
@@ -15,7 +18,7 @@ use crate::mcp::results::{
     ActivateSceneResult, AdjustControlsResult, CreateSceneResult, SceneListItem, SceneListResult,
 };
 use crate::mcp::selector::SelectorCandidate;
-use crate::resource_summary::scene_summary;
+use crate::resource_summary::{named_scenes, scene_summary};
 use hypercolor_types::api::scene::{PatchControlsRequest, SceneDocument, SceneFence};
 use hypercolor_types::api::scenes::{ActivatedSceneRef, SceneSummary};
 use hypercolor_types::control::control_value_json_schema;
@@ -83,7 +86,7 @@ pub(super) fn build_create_scene() -> ToolDefinition {
     ToolDefinition {
         name: "create_scene".into(),
         title: "Create Scene".into(),
-        description: "Create a reusable lighting scene with nothing in its zones yet. Activate it, then set effects to build it up.".into(),
+        description: "Create an empty scene with current zone brightness and power. Activating it blanks those zones. To keep the current look or stage a new effect before activation, use compose_scene with mutation_mode=live.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -118,6 +121,13 @@ pub(super) fn build_create_scene() -> ToolDefinition {
     }
 }
 
+#[derive(serde::Serialize, utoipa::ToSchema)]
+struct SnapshotResult {
+    #[serde(flatten)]
+    scene: SceneSummary,
+    cleanup_token: String,
+}
+
 pub(super) fn build_snapshot_scene() -> ToolDefinition {
     ToolDefinition {
         name: "snapshot_scene".into(),
@@ -133,7 +143,7 @@ pub(super) fn build_snapshot_scene() -> ToolDefinition {
             "required": ["name"],
             "additionalProperties": false
         }),
-        output_schema: output_schema::<SceneSummary>(),
+        output_schema: output_schema::<SnapshotResult>(),
         read_only: false,
         destructive: false,
         idempotent: false,
@@ -202,6 +212,7 @@ pub(super) fn build_adjust_controls() -> ToolDefinition {
                     "type": "string",
                     "description": "Layer ID, exact name, or unique name substring"
                 },
+                "include": zone_include_schema(),
                 "values": {
                     "type": "object",
                     "description": "Canonical typed ControlValue entries keyed by control ID",
@@ -302,6 +313,7 @@ pub(super) async fn handle_activate_scene_with_state(
 }
 
 pub(super) async fn handle_snapshot_scene_with_state(
+    author: EffectAuthor,
     params: &Value,
     state: &AppState,
 ) -> Result<Value, ToolError> {
@@ -320,10 +332,10 @@ pub(super) async fn handle_snapshot_scene_with_state(
         },
     )
     .await?;
-    serialize_result(scene_summary(
-        &created.scene,
-        &state.scene_manager.snapshot().await,
-    ))
+    serialize_result(SnapshotResult {
+        scene: scene_summary(&created.scene, &state.scene_manager.snapshot().await),
+        cleanup_token: state.experiments.scene(author, created.scene.id),
+    })
 }
 
 pub(super) async fn handle_deactivate_scene_with_state(
@@ -380,15 +392,12 @@ pub(super) async fn handle_clear_zone_with_state(
 
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let revision = document.revision;
-    let zone_id = resolve_zone(query, &document, ZoneMatch::Partial)?.id;
+    let zone = resolve_zone(query, &document, ZoneMatch::Partial)?;
+    let zone_id = zone.id;
 
     let written = retry_resolved_scene_target(
         revision,
-        || async {
-            crate::domain::scene_tree::read_document(&state.domains.scene_tree)
-                .await
-                .map(|document| document.revision)
-        },
+        || refresh_zone_revision(state, &zone),
         |expected_revision| async move {
             crate::domain::scene_tree::clear_scene(
                 &state.domains.scene_tree,
@@ -438,11 +447,7 @@ pub(super) async fn handle_adjust_controls_with_state(
 
     let written = retry_resolved_scene_target(
         revision,
-        || async {
-            crate::domain::scene_tree::read_document(&state.domains.scene_tree)
-                .await
-                .map(|document| document.revision)
-        },
+        || refresh_zone_revision(state, &zone),
         |expected_revision| {
             let values = patch.values.clone().into_iter().collect();
             let clear_bindings = patch.clear_bindings.clone();
@@ -464,7 +469,8 @@ pub(super) async fn handle_adjust_controls_with_state(
     )
     .await?;
     serialize_result(AdjustControlsResult {
-        zone: written.zone,
+        zone: edited_zone(written.zone, params),
+        run_epoch: document.run_epoch,
         revision: written.revision,
     })
 }
@@ -484,6 +490,25 @@ fn resolve_layer(
         .collect();
     crate::mcp::selector::resolve(query, candidates)
         .map_err(|error| ToolError::selector("layer", error))
+}
+
+// A live copy preserves layer IDs, so a change of owner can redirect an
+// otherwise valid retry into the original scene.
+pub(super) async fn refresh_zone_revision(
+    state: &AppState,
+    zone: &hypercolor_types::api::scene::ZoneResource,
+) -> Result<u64, DomainError> {
+    state
+        .scene_manager
+        .read_with_revision(|manager, revision| {
+            if manager.zone_owner(zone.id) != zone.scene.as_ref().map(|scene| scene.id) {
+                return Err(DomainError::conflict(
+                    "The zone now shows a different scene",
+                ));
+            }
+            Ok(revision)
+        })
+        .await
 }
 
 /// Run a fenced mutation against ids resolved from one read of the scene,
@@ -526,10 +551,7 @@ pub(super) async fn handle_list_scenes_with_state(
 
     let scene_manager = state.scene_manager.snapshot().await;
     let active_scene_id = scene_manager.active_scene_id().copied();
-    let scenes = scene_manager
-        .list()
-        .into_iter()
-        .filter(|scene| scene.kind != SceneKind::Ephemeral)
+    let scenes = named_scenes(&scene_manager)
         .filter(|scene| !enabled_only || scene.enabled)
         .map(|scene| SceneListItem {
             summary: scene_summary(scene, &scene_manager),
@@ -542,6 +564,7 @@ pub(super) async fn handle_list_scenes_with_state(
 }
 
 pub(super) async fn handle_create_scene_with_state(
+    author: EffectAuthor,
     params: &Value,
     state: &AppState,
 ) -> Result<Value, ToolError> {
@@ -581,6 +604,7 @@ pub(super) async fn handle_create_scene_with_state(
     .await?;
 
     serialize_result(CreateSceneResult {
+        cleanup_token: state.experiments.scene(author, created.scene.id),
         scene_id: created.scene.id.to_string(),
         name: created.scene.name,
         enabled: created.scene.enabled,
@@ -599,6 +623,20 @@ mod tests {
 
     use super::{ZoneMatch, resolve_layer, resolve_zone, retry_resolved_scene_target};
     use crate::domain::{DomainError, ResourceKind};
+
+    #[tokio::test]
+    async fn a_retry_cannot_follow_an_overlay_into_another_scene() {
+        let state = crate::app_state::AppState::new();
+        let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree)
+            .await
+            .expect("live scene");
+        let mut zone = document.zones.into_iter().next().expect("default zone");
+        super::refresh_zone_revision(&state, &zone)
+            .await
+            .expect("same owner");
+        zone.scene.as_mut().expect("owner").id = hypercolor_types::scene::SceneId::new();
+        assert!(super::refresh_zone_revision(&state, &zone).await.is_err());
+    }
 
     fn scene_document(
         revision: u64,

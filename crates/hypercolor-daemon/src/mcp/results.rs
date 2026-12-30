@@ -1,5 +1,7 @@
 use hypercolor_types::api::effects::{EffectNetworkAccess, EffectSummary};
-use hypercolor_types::api::scene::ZoneResource;
+use hypercolor_types::api::scene::{
+    SideEffectOutcome, TransitionType, ZoneLayoutResource, ZoneMember, ZoneResource, ZoneSceneRef,
+};
 use hypercolor_types::api::scenes::{ActivatedSceneRef, SceneSummary};
 use hypercolor_types::api::system::InputSourceStatus;
 use hypercolor_types::device::{DeviceOrigin, DeviceState, DriverPresentation};
@@ -31,6 +33,8 @@ pub(crate) struct EffectCatalogItem {
 /// Result of `install_effect`.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct InstalledEffectResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cleanup_token: Option<String>,
     pub(crate) id: String,
     pub(crate) name: String,
     /// Where the page was installed.
@@ -126,9 +130,41 @@ pub(crate) struct ZoneListResult {
     pub(crate) total: usize,
 }
 
+/// A lighting zone after an edit. Rig geometry and member identities
+/// are opt-in because neither changes during a layer edit.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct EditedZone {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) audio: hypercolor_types::scene::ZoneAudio,
+    pub(crate) color: Option<String>,
+    #[schema(value_type = Option<Object>)]
+    pub(crate) display_target: Option<hypercolor_types::scene::DisplayFaceTarget>,
+    #[schema(value_type = String)]
+    pub(crate) role: hypercolor_types::scene::ZoneRole,
+    pub(crate) enabled: bool,
+    pub(crate) brightness: f32,
+    pub(crate) scene: Option<ZoneSceneRef>,
+    pub(crate) layers: Vec<hypercolor_types::layer::SceneLayer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) members: Option<Vec<ZoneMember>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) layout: Option<ZoneLayoutResource>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct AddLayerResult {
+    #[serde(flatten)]
+    pub(crate) zone: EditedZone,
+    pub(crate) run_epoch: String,
+    pub(crate) revision: u64,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct AdjustControlsResult {
-    pub(crate) zone: ZoneResource,
+    pub(crate) zone: EditedZone,
+    pub(crate) run_epoch: String,
     pub(crate) revision: u64,
 }
 
@@ -267,6 +303,7 @@ pub(crate) struct SceneListItem {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct CreateSceneResult {
+    pub(crate) cleanup_token: String,
     pub(crate) scene_id: String,
     pub(crate) name: String,
     pub(crate) enabled: bool,
@@ -360,8 +397,11 @@ pub(crate) struct DisplayDeviceResult {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ApplyEffectResult {
-    #[serde(flatten)]
-    pub(crate) applied: hypercolor_types::api::scene::ApplyEffectResponse,
+    pub(crate) zone: EditedZone,
+    pub(crate) run_epoch: String,
+    pub(crate) revision: u64,
+    pub(crate) transition: TransitionType,
+    pub(crate) output: SideEffectOutcome,
     /// Global power observed after a zone-scoped change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) global_state: Option<hypercolor_types::api::output::OutputPowerMode>,

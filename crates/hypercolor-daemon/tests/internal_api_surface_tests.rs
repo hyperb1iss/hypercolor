@@ -350,7 +350,7 @@ fn input_status_projection_uses_platform_context() {
     }
     assert!(
         source("domain/diagnostics.rs")
-            .contains("input_status_snapshot(&self.authorities.platform)")
+            .contains("input_status_snapshot(&self.authorities.platform, demands)")
     );
 }
 
@@ -722,7 +722,9 @@ fn diagnostics_reads_one_consistent_transaction() {
     let diagnostics = source("domain/diagnostics.rs");
     assert!(diagnostics.contains("pub struct DiagnosticsContext"));
     assert!(diagnostics.contains("struct DiagnosticsInputs"));
-    assert!(diagnostics.contains("async fn read_inputs(&self) -> DiagnosticsInputs"));
+    assert!(diagnostics.contains(
+        "async fn read_inputs(&self, demands: &InputPublicationDemandHandle) -> DiagnosticsInputs"
+    ));
     assert!(
         !diagnostics.contains("AppState"),
         "diagnostics must not project the API state"
@@ -749,7 +751,7 @@ fn diagnostics_reads_one_consistent_transaction() {
     let rest = source("api/diagnose.rs");
     assert!(rest.contains("hypercolor_types::api::diagnose::DiagnoseResponse"));
     let mcp = source("mcp/tools/system.rs");
-    assert!(mcp.contains("state.domains.diagnostics.collect_default()"));
+    assert!(mcp.contains(".collect_standard("));
     assert!(mcp.contains("hypercolor_types::api::diagnose::DiagnoseResponse"));
 }
 

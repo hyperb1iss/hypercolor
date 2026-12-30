@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::app_state::AppState;
 use crate::mcp::results::{SceneListItem, ZoneListResult};
-use crate::resource_summary::{EffectListIncludes, effect_summary, scene_summary};
+use crate::resource_summary::{EffectListIncludes, effect_summary, named_scenes, scene_summary};
 
 /// Definition of a single MCP resource.
 #[derive(Debug, Clone)]
@@ -143,10 +143,7 @@ async fn read_zones_with_state(state: &AppState) -> Value {
 async fn read_scenes_with_state(state: &AppState) -> Value {
     let scene_manager = state.scene_manager.snapshot().await;
     let active_scene_id = scene_manager.active_scene_id().copied();
-    let payload = scene_manager
-        .list()
-        .into_iter()
-        .filter(|scene| scene.kind != hypercolor_types::scene::SceneKind::Ephemeral)
+    let payload = named_scenes(&scene_manager)
         .map(|scene| SceneListItem {
             summary: scene_summary(scene, &scene_manager),
             active: Some(scene.id) == active_scene_id,

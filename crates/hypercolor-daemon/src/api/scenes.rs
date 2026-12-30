@@ -15,7 +15,7 @@ use crate::api::extract::{ApiJson, ApiPath};
 use crate::app_state::AppState;
 use crate::domain::zone_selector::requested_zones;
 use crate::domain::{DomainError, ResourceKind};
-use crate::resource_summary::scene_summary;
+use crate::resource_summary::{named_scenes, scene_summary};
 
 // ── Request / Response Types ─────────────────────────────────────────────
 
@@ -32,11 +32,7 @@ pub use hypercolor_types::api::scenes::{
 /// `GET /api/v1/scenes` — List all scenes.
 pub async fn list_scenes(State(state): State<Arc<AppState>>) -> Response {
     let manager = state.scene_manager.snapshot().await;
-    let scenes = manager.list();
-
-    let items: Vec<SceneSummary> = scenes
-        .iter()
-        .filter(|scene| scene.kind != SceneKind::Ephemeral)
+    let items: Vec<SceneSummary> = named_scenes(&manager)
         .map(|scene| scene_summary(scene, &manager))
         .collect();
 

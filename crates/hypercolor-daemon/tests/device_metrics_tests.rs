@@ -50,6 +50,7 @@ fn sample_stats_with_received(
         transport_failed: errors_total,
         transport_declined: 0,
         frames_suppressed: 0,
+        backend_suppressed: 0,
         cached_payload_reassertions: 0,
         bytes_sent,
         completed_payload_bytes: bytes_sent,
@@ -100,6 +101,55 @@ fn collector_reports_zero_rates_without_a_baseline() {
     assert_eq!(collected.items[0].fps_actual, 0.0);
     assert_eq!(collected.items[0].payload_bps_estimate, 0);
     assert_eq!(collected.items[0].worker_recoveries, 2);
+}
+
+#[test]
+fn collector_distinguishes_cadence_and_backend_skips_from_real_lag() {
+    let id = DeviceId::new();
+    let mut collector = DeviceMetricsCollector::new(Arc::new(ArcSwap::from_pointee(
+        DeviceMetricsSnapshot::default(),
+    )));
+    let start = Instant::now();
+    let mut sample = sample_stats(id, 0, 0, 0, None);
+    sample.target_fps = 30;
+    sample.coalesced_target_cadence = 0;
+    collector.update_from_statistics_at(vec![sample.clone()], start, 0);
+
+    let mut read = |sample: &DeviceOutputStatistics, seconds| {
+        collector
+            .update_from_statistics_at(
+                vec![sample.clone()],
+                start + Duration::from_secs(seconds),
+                0,
+            )
+            .items
+            .remove(0)
+    };
+    sample.frames_received = 60;
+    sample.transport_completed = 10;
+    sample.coalesced_target_cadence = 30;
+    sample.backend_suppressed = 20;
+    sample.frames_suppressed = 28;
+    sample.cached_payload_reassertions = 2;
+    let paced = read(&sample, 1);
+    assert!(!paced.lagging);
+    assert_eq!(paced.backend_suppressed, 20);
+    assert_eq!(paced.frames_suppressed, 28);
+    assert_eq!(paced.cached_payload_reassertions, 2);
+
+    sample.frames_received += 60;
+    sample.transport_completed += 10;
+    sample.coalesced_target_cadence += 30;
+    sample.coalesced_backend_overrun += 20;
+    sample.frames_suppressed += 20; // exact duplicates before admission
+    assert!(read(&sample, 2).lagging);
+
+    sample.frames_received += 60;
+    sample.transport_completed += 30;
+    assert!(!read(&sample, 3).lagging);
+    sample.queue_generation += 1;
+    sample.frames_received += 60;
+    assert!(!read(&sample, 4).lagging);
 }
 
 #[test]

@@ -3167,12 +3167,20 @@ pub async fn create_scene(
 ) -> Result<SceneWritten, DomainError> {
     let mut mutation = ctx.scene.begin_mutation().await;
     ensure_rig_zones(mutation.scenes(), command.zones.as_deref())?;
+    let current = mutation.scenes().active_scene();
     let zones = mutation
         .scenes()
         .zone_records()
         .iter()
         .filter(|record| names_zone(command.zones.as_deref(), record.id))
-        .map(|record| record.with_look(ZoneLook::default()))
+        .map(|record| {
+            let mut look = ZoneLook::default();
+            if let Some(zone) = current.and_then(|s| s.zones.iter().find(|z| z.id == record.id)) {
+                look.brightness = zone.brightness;
+                look.enabled = zone.enabled;
+            }
+            record.with_look(look)
+        })
         .collect();
     let scene = Scene {
         id: SceneId::new(),

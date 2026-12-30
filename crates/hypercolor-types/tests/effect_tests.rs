@@ -645,6 +645,21 @@ fn control_binding_normalized_clamps_runtime_fields() {
 }
 
 #[test]
+fn raw_numeric_literals_follow_float_defaults_before_validation() {
+    let mut control = sample_slider_control();
+    control.min = Some(0.5);
+    let admit = |control: &ControlDefinition, value: i32| {
+        control
+            .admit_effect_json(&serde_json::json!(value))
+            .expect("numeric value")
+    };
+    assert_eq!(admit(&control, 7), ControlValue::Float(7.0));
+    assert_eq!(admit(&control, 0), ControlValue::Float(0.5));
+    control.default_value = ControlValue::Int(5);
+    assert_eq!(admit(&control, 7), ControlValue::Int(7));
+}
+
+#[test]
 fn numeric_validation_preserves_integer_variant_and_width() {
     let mut control = sample_slider_control();
     control.min = None;

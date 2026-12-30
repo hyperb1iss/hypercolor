@@ -6,11 +6,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::{Value, json};
 
+use super::zones::requested_zone;
 use super::{ToolDefinition, ToolError, ToolImage, ToolResponse, output_schema, serialize_result};
 use crate::app_state::AppState;
 use crate::canvas_capture::{
     CanvasCaptureRequest, CanvasImageFormat, MAX_CAPTURE_DIMENSION, MAX_CAPTURE_FRAMES,
-    MAX_CAPTURE_INTERVAL, capture_canvas,
+    MAX_CAPTURE_INTERVAL, ZoneCaptureMode, capture_canvas, capture_zone,
 };
 use crate::mcp::results::{CanvasCaptureFrameResult, CanvasCaptureResult};
 
@@ -24,10 +25,14 @@ pub(super) fn build_capture_canvas() -> ToolDefinition {
     ToolDefinition {
         name: "capture_canvas".into(),
         title: "Capture Canvas".into(),
-        description: "Look at what Hypercolor is rendering right now. Returns the composed effect canvas as images, one per frame, plus frame metadata. Use frames above 1 with interval_ms to judge motion and speed. The canvas is what effects draw at full brightness before LED sampling; the physical LEDs show a sampled, brightness-scaled version of it. If no new full-size frame arrives, the last available preview has fresh=false and ends the burst.".into(),
+        description: "See one zone's full canvas or the composite across zones. Returns images and frame metadata before LED sampling and brightness. Use frames and interval_ms to judge motion. If no new full-size frame arrives, the last available preview has fresh=false and ends the burst. Use capture_leds for the RGB bytes queued for a device.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
+                "zone": {
+                    "type": "string",
+                    "description": "Capture only this lighting zone's full canvas by ID or exact name. Omit for the composite."
+                },
                 "frames": {
                     "type": "integer",
                     "description": "How many frames to capture",
@@ -96,7 +101,19 @@ pub(super) async fn handle_capture_canvas_with_state(
         height: 0,
         format,
     };
-    let captured = capture_canvas(&state.preview_runtime, request).await?;
+    let captured = match requested_zone(params, state).await? {
+        Some(zone) => {
+            capture_zone(
+                &state.preview_runtime,
+                &state.scene_manager,
+                zone.id,
+                ZoneCaptureMode::Fresh,
+                request,
+            )
+            .await?
+        }
+        None => capture_canvas(&state.preview_runtime, request).await?,
+    };
 
     let (source_width, source_height) = captured
         .first()

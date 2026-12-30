@@ -18,22 +18,27 @@ description: >-
 You can see what you render and read what it throws, so never declare an effect done
 from the source alone. Every change ends with a console read and a capture.
 
-Step 2 replaces what a zone is showing, on lights someone is using. Note the zone's
-current effect and scene first (`hypercolor zones list -j`, or `get_status` over MCP), and put
-it back when you finish. Better still, work in a scene of your own and delete it afterwards:
+## Preview on one zone
 
-```bash
-hypercolor scenes create "Effect preview" --zone Desk -j | jq -r .id    # note this ID
-hypercolor scenes activate <scene-id> --transition 0
-hypercolor zones list -j | jq -r '.items[] | select(.name == "Desk") | .scene.id'
-```
+With MCP, install under a new file name. Keep the effect ID and private `cleanup_token`.
+Stage the complete look while the previous scene is still playing.
 
-Go on only if the last command prints your ID. A scene with a higher priority stays on top of
-yours, and then everything you apply is saved into that one. When you are done, run
-`hypercolor scenes delete <scene-id> --yes`.
+1. Call `compose_scene` with
+   `{"name":"Effect preview","mutation_mode":"live","zones":[{"zone":"Desk","effect":"<effect-id>"}]}`.
+   The new base goes under the current scoped layers. Their names, adjustments, controls and
+   order carry over, along with the zone's brightness and power. Omit `effect` to copy the entire stack.
+2. Check the preview, repeat with `preview:false` and its `revision` and `run_epoch`.
+   Keep the scene's own `cleanup_token`. Pass the saved `scene_id` as `name` to `activate_scene`
+   with the **save's** revision and run epoch. Skip `set_effect` if you already staged the effect.
+3. Check `get_status` before tuning. If the zone's scene ID differs, your edits would land
+   in another scene. Otherwise read the base layer ID from `inspect_zone`.
+4. When undoing the preview, call `deactivate_scene {name:"<scene-id>"}`. To discard the
+   experiment, call `cleanup {cleanup_token}` with the scene token first, then the latest
+   effect token. Keep these tokens private. They expire on daemon restart.
 
-With MCP and no shell, use `create_scene` and `activate_scene`, check with `get_status` that the
-zone's `scene` is yours, and finish with `deactivate_scene {name: "<scene-id>"}`.
+With the CLI, put the same recipe in a JSON file, run `hypercolor scenes compose look.json --save`,
+then `hypercolor scenes activate <scene-id> --transition 0`. Check the scene ID with
+`hypercolor zones list -j`. Undo with `hypercolor scenes delete <scene-id> --yes`.
 
 Always name the zone when you apply. Without one, a
 paused rig resumes and every zone lights up.
@@ -43,11 +48,11 @@ paused rig resumes and every zone lights up.
 | Step | MCP | CLI |
 | --- | --- | --- |
 | 1. Install the page | `install_effect {html, file_name}` | `hypercolor effects install fx.html` |
-| 2. Apply it, once | `set_effect {query: <id>, zone: "Desk"}` | `hypercolor effects activate <id> --zone Desk` |
+| 2. Apply once if you did not stage it | `set_effect {query: <id>, zone: "Desk"}` | `hypercolor effects activate <id> --zone Desk` |
 | 3. Read errors | `get_effect_console {after: <console_after>, level: "warn"}` | `hypercolor effects console --after <N> --level warn` |
-| 4. Look at it | `capture_canvas {frames: 4, interval_ms: 200}` | `hypercolor effects capture -o fx.png --frames 4 --interval-ms 200`, then view the files |
+| 4. Look at it | `capture_canvas {zone: "Desk", frames: 4, interval_ms: 200}` | `hypercolor effects capture -o fx.png --frames 4 --interval-ms 200`, then view the files |
 | 5. Tune live | `adjust_controls {zone, layer, values: {speed: {kind: "float", value: 2}}}` | `hypercolor effects patch --param speed=2 --zone Desk` |
-| 6. Edit and reinstall | `install_effect` with the same `file_name` | `hypercolor effects install fx.html` |
+| 6. Edit and reinstall | `install_effect {cleanup_token, edits:[{old,new}]}` | `hypercolor effects install fx.html` |
 
 Leave out the zone and the effect goes to the primary zone, which is also where
 `effects install --activate` puts it. The layer ID for `adjust_controls` is in the result
@@ -70,12 +75,15 @@ the installed HTML is build output. Read `references/sdk-workspace.md` before yo
 
 ## How reloads behave
 
+- **Patch your page by token.** Each `old` must match once. Edits run in order and install
+  together after validation. Use the returned token next time. For a rewrite send the token
+  and `html`. A file-name overwrite alone gives no right to delete a preexisting page.
 - **Keep one file name for the whole session.** The effect id comes from the
   installed path, so reinstalling the same name replaces the effect in place and
   a layer already running it reloads the new page on its own. A new name makes a
   second effect that nothing is running.
 - **Do not re-apply after a reinstall.** `set_effect` and `--activate` replace the
-  zone's whole layer stack and reset every control to its default.
+  zone's whole-zone layers and reset the new base controls. Scoped overlays stay on top.
 - **Every reinstall restarts the page.** Time, particles, and any other script
   state start over. Use controls for tuning, since a control patch reaches the
   running page without a reload.
@@ -92,14 +100,16 @@ the installed HTML is build output. Read `references/sdk-workspace.md` before yo
   applies after the capture.
 - **With several zones, the capture is a composite.** Each zone is drawn only where its
   lights sit in the layout, and the rest is black. That is not your effect failing to fill
-  the frame. For the zone's whole picture, save
+  the frame. For the zone's whole picture, pass `zone` or save
   `GET /api/v1/scene/zones/{zone}/frame?format=png&width=320` to a file and view it.
 - **`fresh: false`** means no new full-size frame arrived. The CLI warns and
   REST sends `X-Canvas-Fresh: 0`. A burst ends with the last available
   preview, which can be smaller than the canvas.
-- **Identical frames across a burst usually mean the script threw** inside its
-  animation callback: one uncaught error ends the `requestAnimationFrame` chain.
-  The console has the error.
+- **Repeated frames** can mean a script error or a stalled producer. Check the console
+  and `diagnose` for retained frames. Memory profiling can stall HTML effects, so keep
+  `memory` off while checking pacing.
+- **Inspect LED values** with `capture_leds {device, frames:4}`. These RGB bytes include
+  sampling and brightness. The driver can still suppress, encode or fail to deliver them.
 - **Console locations point at your file.** The engine loads a copy of your page
   with an injected preamble; messages are rewritten to the author's path and
   line, and each entry carries `line` and `source_file`.
