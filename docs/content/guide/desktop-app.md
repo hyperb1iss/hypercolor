@@ -17,7 +17,7 @@ The window shows the same web UI you get at `http://localhost:9420`. Links to ot
 
 Closing the window hides it. Hypercolor keeps running in the tray, and your lights stay on. To quit for real, choose **Quit** in the tray menu.
 
-Click the tray icon to show or hide the window. On macOS a click opens the menu instead, so use **Show Window** there.
+Click the tray icon to show or hide the window. On macOS a click opens the menu instead, so use **Show Window** there or click the Dock icon.
 
 ---
 
