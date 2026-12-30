@@ -221,7 +221,7 @@ if-addrs = "0.16.0"
 mdns-sd = "0.22"
 mach2 = "0.8"
 nusb = { version = "0.2.7", features = ["tokio"] }
-zbus = { version = "6.9.0", default-features = false, features = ["tokio"] }
+zbus = { version = "6.11.0", default-features = false, features = ["tokio"] }
 
 # Screen capture
 ash = "0.38"
