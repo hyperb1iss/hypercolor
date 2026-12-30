@@ -281,7 +281,18 @@ pub async fn apply_effect_preset(
     let mut request = body.map(|ApiJson(body)| body).unwrap_or_default();
     request.preset_id = Some(preset);
 
-    apply_effect(State(state), ApiPath(id), headers, Some(ApiJson(request))).await
+    start_effect(&state, id, &headers, request, MissingPreset::Refuse).await
+}
+
+/// What becomes of a request that names a preset nobody has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MissingPreset {
+    /// The preset is what was asked for.
+    Refuse,
+    /// The request carries its own values, and the preset only says where
+    /// they came from. A client remembers both and learns of a deleted
+    /// preset no other way, so it would never start this effect again.
+    Forget,
 }
 
 /// `POST /api/v1/effects/{id}/apply` — Start rendering an effect.
@@ -292,10 +303,29 @@ pub async fn apply_effect(
     body: Option<ApiJson<SceneApplyEffectRequest>>,
 ) -> Response {
     let request = body.map(|ApiJson(body)| body).unwrap_or_default();
+    let carries_values = request
+        .controls
+        .as_ref()
+        .is_some_and(|controls| !controls.is_empty());
+    let missing_preset = if carries_values {
+        MissingPreset::Forget
+    } else {
+        MissingPreset::Refuse
+    };
+    start_effect(&state, id, &headers, request, missing_preset).await
+}
+
+async fn start_effect(
+    state: &Arc<AppState>,
+    id: String,
+    headers: &HeaderMap,
+    request: SceneApplyEffectRequest,
+    missing_preset: MissingPreset,
+) -> Response {
     let transition = match request.transition.unwrap_or_default() {
         TransitionType::Cut => RequestedTransition::cut(),
     };
-    let fence = match crate::api::scene::parse_if_match(&headers) {
+    let fence = match crate::api::scene::parse_if_match(headers) {
         Ok(fence) => fence,
         Err(error) => return error.into_response(),
     };
@@ -325,8 +355,8 @@ pub async fn apply_effect(
         None => None,
         Some(preset_ref) => {
             let preset_ref = preset_ref.to_string();
-            let Some(preset) = resolve_effect_preset(state.as_ref(), &metadata, &preset_ref).await
-            else {
+            let preset = resolve_effect_preset(state.as_ref(), &metadata, &preset_ref).await;
+            if preset.is_none() {
                 if let Some(saved) =
                     state
                         .library_store()
@@ -344,9 +374,12 @@ pub async fn apply_effect(
                     ))
                     .into_response();
                 }
-                return DomainError::not_found(ResourceKind::Preset, &preset_ref).into_response();
-            };
-            Some(preset)
+                if missing_preset == MissingPreset::Refuse {
+                    return DomainError::not_found(ResourceKind::Preset, &preset_ref)
+                        .into_response();
+                }
+            }
+            preset
         }
     };
 

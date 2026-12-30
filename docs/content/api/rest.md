@@ -1507,6 +1507,11 @@ with its zone switched off.
 }
 ```
 
+A `preset_id` sent without `controls` starts the effect with that preset's
+values, and an ID that names no preset is `404`. With `controls`, your values
+win and the preset only says where they came from, so one deleted since is left
+out and the effect starts.
+
 Omit `zone` to target the primary zone, which the daemon creates if needed. The
 response contains the updated zone resource, including the new layer id, the
 applied transition, and the output-wake outcome. A post-commit wake failure is

@@ -297,7 +297,7 @@ async fn system_status_with_privacy(
 
     SystemStatus {
         running,
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: state.server_identity.version.clone(),
         config_path,
         data_dir,
         cache_dir,

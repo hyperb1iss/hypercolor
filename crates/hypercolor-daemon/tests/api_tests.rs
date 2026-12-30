@@ -1619,6 +1619,7 @@ async fn health_check_reports_the_served_identity_version() {
 
     assert_eq!(health["version"], "98.76.5-extended");
     assert_eq!(system["data"]["identity"]["version"], health["version"]);
+    assert_eq!(system["data"]["status"]["version"], health["version"]);
 }
 
 #[tokio::test]
@@ -7330,6 +7331,67 @@ async fn apply_effect_with_preset_id_sets_zone_preset_atomically() {
         speed,
         hypercolor_types::control::ControlValue::Float(value) if (*value - 3.5).abs() < 0.01
     ));
+}
+
+/// A page remembers an effect's values and the preset they came from. Once
+/// that preset is deleted, the values still start the effect.
+#[tokio::test]
+async fn apply_effect_with_its_own_values_outlives_a_deleted_preset() {
+    let state = Arc::new(isolated_state());
+    insert_test_effect(&state, "solid_color").await;
+    let app = test_app_with_state(Arc::clone(&state));
+    let gone = "01a2c5e3-3bd0-7383-8d20-4ef82018cd67";
+    let post = |uri: String, body: String| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .expect("failed to build request"),
+            )
+            .await
+            .expect("failed to execute request")
+            .status()
+        }
+    };
+
+    let apply = "/api/v1/effects/solid_color/apply".to_owned();
+    let values = r#""controls":{"speed":{"kind":"float","value":3.5}}"#;
+    let remembered = format!(r#"{{"preset_id":"{gone}",{values}}}"#);
+    assert_eq!(post(apply.clone(), remembered).await, StatusCode::OK);
+
+    let manager = state.scene_manager.snapshot().await;
+    let primary = manager
+        .active_scene()
+        .and_then(Scene::primary_zone)
+        .expect("primary zone should exist after apply");
+    assert_eq!(zone_effect_preset(primary), None);
+    assert!(matches!(
+        zone_effect_controls(primary).and_then(|controls| controls.get("speed").cloned()),
+        Some(hypercolor_types::control::ControlValue::Float(value)) if (value - 3.5).abs() < 0.01
+    ));
+
+    // Asking for the preset itself is still refused, whatever comes with it.
+    for (uri, body) in [
+        (apply.clone(), format!(r#"{{"preset_id":"{gone}"}}"#)),
+        (
+            apply,
+            format!(r#"{{"preset_id":"{gone}","controls":{{}}}}"#),
+        ),
+        (
+            format!("/api/v1/effects/solid_color/presets/{gone}/apply"),
+            format!("{{{values}}}"),
+        ),
+    ] {
+        assert_eq!(
+            post(uri.clone(), body.clone()).await,
+            StatusCode::NOT_FOUND,
+            "{uri} {body}"
+        );
+    }
 }
 
 #[tokio::test]

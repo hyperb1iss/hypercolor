@@ -177,7 +177,7 @@ impl ServerHandler for HypercolorMcpServer {
 
         ServerConfig::new(capabilities)
             .with_server_info(
-                Implementation::new("hypercolor", env!("CARGO_PKG_VERSION"))
+                Implementation::new("hypercolor", self.state.server_identity.version.clone())
                     .with_title("Hypercolor RGB Lighting Controller")
                     .with_description(
                         "AI-powered RGB lighting control for Linux with effects, devices, layouts, scenes, and diagnostics.",
