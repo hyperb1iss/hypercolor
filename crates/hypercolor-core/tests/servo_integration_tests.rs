@@ -165,6 +165,11 @@ const CASES: &[Case] = &[
         ignored: None,
     },
     Case {
+        name: "servo_keeps_the_drawing_buffer_of_a_plain_webgl_page",
+        run: keeps_the_drawing_buffer_of_a_plain_webgl_page,
+        ignored: None,
+    },
+    Case {
         name: "servo_keeps_presenting_page_and_host_animation",
         run: keeps_presenting_page_and_host_animation,
         ignored: None,
@@ -891,6 +896,47 @@ gl.clear(gl.COLOR_BUFFER_BIT);",
         is_solid(&tick.frame, AZURE)
     });
     run.finish();
+    Outcome::Passed
+}
+
+/// A paint can read a WebGL surface that Servo is already reusing, so the
+/// drawing buffer must hold the last picture even when a page, or the library
+/// it uses, asks for a plain context. The page draws azure once, reads its own
+/// buffer two frames later, and paints green if the picture was still there.
+fn keeps_the_drawing_buffer_of_a_plain_webgl_page() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    for context in ["webgl", "webgl2"] {
+        let metadata = write_page(
+            &dir,
+            &format!("{context}-plain"),
+            &format!(
+                "const gl = canvas.getContext('{context}', {{ alpha: false, preserveDrawingBuffer: false }});
+if (!gl) {{ throw new Error('{context} is unavailable'); }}
+function fill(r, g, b) {{ gl.clearColor(r, g, b, 1); gl.clear(gl.COLOR_BUFFER_BIT); }}
+let frames = 0;
+function frame() {{
+  frames += 1;
+  if (frames === 1) fill(0, 128 / 255, 1);
+  if (frames === 3) {{
+    const pixel = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    if (pixel[2] > 200) fill(0, 1, 0); else fill(1, 0, 0);
+  }}
+  requestAnimationFrame(frame);
+}}
+requestAnimationFrame(frame);"
+            ),
+        );
+        let mut run = ServoRun::start(&metadata);
+        let verdict = run.render_until("a verdict on the drawing buffer", |tick| {
+            is_solid(&tick.frame, GREEN) || is_solid(&tick.frame, RED)
+        });
+        assert!(
+            is_solid(&verdict, GREEN),
+            "{context}: the drawing buffer was cleared between frames"
+        );
+        run.finish();
+    }
     Outcome::Passed
 }
 
