@@ -903,6 +903,8 @@ gl.clear(gl.COLOR_BUFFER_BIT);",
 /// drawing buffer must hold the last picture even when a page, or the library
 /// it uses, asks for a plain context. The page draws azure once, reads its own
 /// buffer two frames later, and paints green if the picture was still there.
+/// Its attributes are inherited and non-enumerable, which WebGL accepts, so
+/// they must reach the context too.
 fn keeps_the_drawing_buffer_of_a_plain_webgl_page() -> Outcome {
     let dir = tempdir().expect("tempdir should create");
     for context in ["webgl", "webgl2"] {
@@ -910,8 +912,13 @@ fn keeps_the_drawing_buffer_of_a_plain_webgl_page() -> Outcome {
             &dir,
             &format!("{context}-plain"),
             &format!(
-                "const gl = canvas.getContext('{context}', {{ alpha: false, preserveDrawingBuffer: false }});
+                "const gl = canvas.getContext('{context}', Object.create(
+  {{ alpha: false }},
+  {{ depth: {{ value: false }}, preserveDrawingBuffer: {{ value: false }} }},
+));
 if (!gl) {{ throw new Error('{context} is unavailable'); }}
+const {{ alpha, depth }} = gl.getContextAttributes();
+if (alpha || depth) {{ throw new Error('{context} lost the attributes the page asked for'); }}
 function fill(r, g, b) {{ gl.clearColor(r, g, b, 1); gl.clear(gl.COLOR_BUFFER_BIT); }}
 let frames = 0;
 function frame() {{

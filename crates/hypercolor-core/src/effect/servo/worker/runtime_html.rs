@@ -120,7 +120,8 @@ pub(in crate::effect::servo) fn cleanup_runtime_html_path(path: &Path) {
 const KEEP_DRAWING_BUFFER_SCRIPT: &str = r"  const getContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (type, attributes) {
     if (!/^(experimental-)?webgl2?$/.test(type)) return getContext.apply(this, arguments);
-    return getContext.call(this, type, { ...attributes, preserveDrawingBuffer: true });
+    const kept = Object.create(Object(attributes), { preserveDrawingBuffer: { value: true } });
+    return getContext.call(this, type, kept);
   };
 ";
 
@@ -246,7 +247,7 @@ mod tests {
         assert!(script.contains("globalThis[\"color\"] = \"#00ffaa\""));
         assert!(script.contains("globalThis[\"overlay\"] = \"#4080bf\""));
         assert!(script.contains("window.__hypercolorCaptureMode = true"));
-        assert!(script.contains("preserveDrawingBuffer: true"));
+        assert!(script.contains("preserveDrawingBuffer: { value: true }"));
         assert!(script.contains("globalThis.__hypercolorCaptureMode = true"));
         assert!(!script.contains("__hypercolorHostDrivenAnimation"));
     }
@@ -321,7 +322,7 @@ mod tests {
         let runtime_html =
             std::fs::read_to_string(&runtime_path).expect("runtime html should be readable");
         assert!(runtime_html.contains("window.__hypercolorCaptureMode = true"));
-        assert!(runtime_html.contains("preserveDrawingBuffer: true"));
+        assert!(runtime_html.contains("preserveDrawingBuffer: { value: true }"));
         assert!(runtime_html.contains("window.__hypercolorHostDrivenAnimation = true"));
         assert!(
             runtime_html.find("window.__hypercolorHostDrivenAnimation = true")
