@@ -1619,6 +1619,7 @@ async fn health_check_reports_the_served_identity_version() {
 
     assert_eq!(health["version"], "98.76.5-extended");
     assert_eq!(system["data"]["identity"]["version"], health["version"]);
+    assert_eq!(system["data"]["status"]["version"], health["version"]);
 }
 
 #[tokio::test]

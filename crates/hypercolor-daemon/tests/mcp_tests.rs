@@ -753,7 +753,13 @@ fn extract_jsonrpc_payload(body: &str) -> Value {
 
 #[tokio::test]
 async fn mcp_http_initialize_returns_json_in_stateless_mode() {
-    let (state, _tempdir) = isolated_state_with_tempdir();
+    let (mut state, _tempdir) = isolated_state_with_tempdir();
+    // A build that extends the daemon serves its own release version.
+    state.server_identity.version = "98.76.5-extended".to_owned();
+    let status = execute_tool_with_state("get_status", &json!({}), &state)
+        .await
+        .expect("get_status should answer");
+    assert_eq!(status["version"], "98.76.5-extended");
 
     let state = Arc::new(state);
     let router = mcp::build_router(Arc::clone(&state), &stateless_mcp_config()).with_state(state);
@@ -778,6 +784,7 @@ async fn mcp_http_initialize_returns_json_in_stateless_mode() {
     assert!(result["capabilities"]["resources"].is_object());
     assert!(result["capabilities"]["prompts"].is_object());
     assert_eq!(result["serverInfo"]["name"], "hypercolor");
+    assert_eq!(result["serverInfo"]["version"], "98.76.5-extended");
     assert!(
         result["capabilities"].get("logging").is_none(),
         "server should not advertise unsupported logging"

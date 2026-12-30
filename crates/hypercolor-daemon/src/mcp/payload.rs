@@ -120,7 +120,7 @@ pub(crate) async fn build_status_payload(state: &AppState) -> StatusResult {
         },
         zones,
         uptime_seconds: state.start_time.elapsed().as_secs(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: state.server_identity.version.clone(),
     }
 }
 
