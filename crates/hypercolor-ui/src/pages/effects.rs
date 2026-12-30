@@ -464,7 +464,9 @@ pub fn EffectsPage() -> impl IntoView {
             >
                 <HeaderTrailing slot>
                     <ScenePicker />
-                    <InstallEffectPanel />
+                    // Effects are installed on the installation itself.
+                    {(!crate::remote_bridge::is_available())
+                        .then(|| view! { <InstallEffectPanel /> })}
                 </HeaderTrailing>
                 <HeaderToolbar slot>
                     <Show when=move || switches_view.get() fallback=find_tools>
