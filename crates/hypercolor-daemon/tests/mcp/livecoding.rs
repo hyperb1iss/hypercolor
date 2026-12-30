@@ -181,6 +181,30 @@ async fn identical_upload_revokes_the_previous_creators_rights() {
 }
 
 #[tokio::test]
+async fn external_replacement_with_identical_content_invalidates_cleanup() {
+    let (state, _dir) = isolated_state_with_tempdir();
+    let page = execute_tool_with_state("install_effect", &json!({"html":LIVECODE_HTML}), &state)
+        .await
+        .expect("create");
+    let path = page["path"].as_str().expect("path");
+    fs::write(path, LIVECODE_HTML).expect("external rewrite");
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("file")
+        .set_modified(std::time::UNIX_EPOCH)
+        .expect("distinguish writes even on a coarse filesystem clock");
+    execute_tool_with_state(
+        "cleanup",
+        &json!({"cleanup_token":page["cleanup_token"]}),
+        &state,
+    )
+    .await
+    .expect_err("a new file version belongs to its writer");
+    assert_eq!(fs::read_to_string(path).expect("page"), LIVECODE_HTML);
+}
+
+#[tokio::test]
 async fn page_receipt_survives_parent_normalization_and_respects_favorites() {
     let dir = tempfile::tempdir().expect("isolated");
     let parent = dir.path().join("sub");

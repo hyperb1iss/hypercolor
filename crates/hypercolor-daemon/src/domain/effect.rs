@@ -127,6 +127,7 @@ pub(crate) struct EffectFileVersion {
     pub(crate) path: PathBuf,
     token: uuid::Uuid,
     author: guest::EffectAuthor,
+    modified: Option<SystemTime>,
     digest: [u8; 32],
     len: usize,
 }
@@ -146,10 +147,10 @@ impl EffectFileVersion {
     pub(crate) fn read(&self) -> Result<String, DomainError> {
         use std::io::Read;
         let changed = || DomainError::conflict("The installed page has changed or was removed");
-        if !self
-            .path
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() == self.len as u64)
+        let metadata = self.path.symlink_metadata().map_err(|_| changed())?;
+        if !metadata.is_file()
+            || metadata.len() != self.len as u64
+            || metadata.modified().ok() != self.modified
         {
             return Err(changed());
         }
@@ -628,21 +629,20 @@ impl EffectContext {
         let modified = path
             .metadata()
             .and_then(|metadata| metadata.modified())
-            .unwrap_or_else(|_| SystemTime::now());
+            .ok();
         let registry = self.registry.read().await;
         let base_generation = registry.generation();
         let mut candidate = registry.clone();
         drop(registry);
-        let (mut report, effect_id) =
-            candidate
-                .reload_source(path, raw_html, modified)
-                .map_err(|error| {
-                    DomainError::Internal(anyhow::anyhow!(
-                        "Failed to register uploaded effect '{}': {}",
-                        error.path.display(),
-                        error.message
-                    ))
-                })?;
+        let (mut report, effect_id) = candidate
+            .reload_source(path, raw_html, modified.unwrap_or_else(SystemTime::now))
+            .map_err(|error| {
+                DomainError::Internal(anyhow::anyhow!(
+                    "Failed to register uploaded effect '{}': {}",
+                    error.path.display(),
+                    error.message
+                ))
+            })?;
         let Some(effect_id) = effect_id else {
             return Err(DomainError::validation(
                 "Uploaded effect is not supported by this daemon build.",
@@ -674,6 +674,7 @@ impl EffectContext {
                 path: path.to_owned(),
                 token: uuid::Uuid::new_v4(),
                 author,
+                modified,
                 digest: Sha256::digest(raw_html).into(),
                 len: raw_html.len(),
             });
