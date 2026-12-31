@@ -114,16 +114,35 @@ fn load_or_create_instance_id() -> Result<String> {
 
 fn default_instance_name() -> String {
     env_hostname()
-        .or_else(os_hostname)
+        .or_else(configured_hostname)
+        .or_else(reported_hostname)
+        .and_then(|host| instance_name_from_host(&host))
         .unwrap_or_else(|| DEFAULT_INSTANCE_NAME.to_owned())
 }
 
-/// Every host name this machine reports, for the names a keyless request
-/// may call the daemon by.
+/// The name people know a host by: macOS reports `studio.local`, and a host
+/// nobody named reports `localhost`.
+fn instance_name_from_host(host: &str) -> Option<String> {
+    let host = host.trim().trim_end_matches('.');
+    let name = match host.len().checked_sub(".local".len()) {
+        Some(end) if host.is_char_boundary(end) && host[end..].eq_ignore_ascii_case(".local") => {
+            &host[..end]
+        }
+        _ => host,
+    };
+    let unnamed = name.is_empty()
+        || name.eq_ignore_ascii_case("localhost")
+        || name.to_ascii_lowercase().starts_with("localhost.");
+    (!unnamed).then(|| name.to_owned())
+}
+
+/// Every host name this machine was given, for the names a keyless request
+/// may call the daemon by. Never the name it merely answers to: a network can
+/// assign that one.
 pub(crate) fn system_host_names() -> Vec<String> {
     let mut names = env_hostname()
         .into_iter()
-        .chain(os_hostname())
+        .chain(configured_hostname())
         .collect::<Vec<_>>();
     names.dedup();
     names
@@ -142,8 +161,9 @@ fn env_hostname() -> Option<String> {
     })
 }
 
+/// The name an administrator gave this host.
 #[cfg(unix)]
-fn os_hostname() -> Option<String> {
+fn configured_hostname() -> Option<String> {
     std::fs::read_to_string("/etc/hostname")
         .ok()
         .and_then(|value| {
@@ -157,6 +177,46 @@ fn os_hostname() -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn os_hostname() -> Option<String> {
+fn configured_hostname() -> Option<String> {
     None
+}
+
+/// The name the operating system answers to now. macOS has no
+/// `/etc/hostname`, and a background service has no name in its environment.
+///
+/// A network can assign this name, so a request may not call the daemon by it
+/// alone. The advertised `.local` address adds this installation's own ID.
+fn reported_hostname() -> Option<String> {
+    sysinfo::System::host_name()
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{instance_name_from_host, reported_hostname};
+
+    #[test]
+    fn a_host_is_named_the_way_people_know_it() {
+        for (host, name) in [
+            ("studio.local", Some("studio")),
+            ("Studio.LOCAL.", Some("Studio")),
+            ("studio", Some("studio")),
+            ("studio.example.com", Some("studio.example.com")),
+            ("localhost", None),
+            ("localhost.localdomain", None),
+            (".local", None),
+            (" ", None),
+        ] {
+            assert_eq!(instance_name_from_host(host).as_deref(), name, "{host:?}");
+        }
+    }
+
+    /// Reading `/etc/hostname` found nothing on macOS, so every Mac called
+    /// itself "hypercolor".
+    #[test]
+    fn the_operating_system_knows_its_host_name() {
+        assert!(reported_hostname().is_some());
+    }
 }
