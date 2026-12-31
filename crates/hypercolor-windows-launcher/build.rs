@@ -1,4 +1,5 @@
-//! Link the Visual C++ runtime into these programs.
+//! Give the launcher its icon, and link the Visual C++ runtime into these
+//! programs.
 //!
 //! The launcher and the bootstrap slots live outside the units, where no
 //! app-local copy of the runtime sits beside them, and a clean Windows
@@ -11,6 +12,9 @@ use std::{env, fs};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        brand_launcher();
+    }
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
@@ -30,6 +34,21 @@ fn main() {
     for library in ["libcmt.lib", "libvcruntime.lib", "ucrt.lib"] {
         println!("cargo:rustc-link-arg=/DEFAULTLIB:{library}");
     }
+}
+
+/// Shortcuts and the sign-in entry run the launcher, so Windows shows this
+/// program's icon and name for all of Hypercolor.
+fn brand_launcher() {
+    const ICON: &str = "../hypercolor-app/icons/icon.ico";
+    println!("cargo:rerun-if-changed={ICON}");
+    let icon = Path::new(&env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
+        .join(ICON);
+    tauri_winres::WindowsResource::new()
+        .set("ProductName", "Hypercolor")
+        .set("FileDescription", "Hypercolor")
+        .set_icon(icon.to_str().expect("the checkout path is UTF-8"))
+        .compile_for(&["hypercolor-launcher"])
+        .expect("compile the launcher's icon and name");
 }
 
 /// `rustc` names `msvcrt.lib` itself, which `/NODEFAULTLIB` does not reach,
