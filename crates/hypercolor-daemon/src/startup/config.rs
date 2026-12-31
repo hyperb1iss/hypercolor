@@ -70,13 +70,15 @@ pub(crate) fn normalize_daemon_driver_configs(config: &mut HypercolorConfig) {
     network::normalize_builtin_driver_config_entries(config);
 }
 
-pub(super) fn resolve_server_identity(config: &HypercolorConfig) -> Result<ServerIdentity> {
+pub(super) fn resolve_server_identity(
+    config: &HypercolorConfig,
+    reported_hostname: fn() -> Option<String>,
+) -> Result<ServerIdentity> {
     let instance_id = load_or_create_instance_id()?;
-    let instance_name = config
-        .network
-        .instance_name
-        .clone()
-        .unwrap_or_else(default_instance_name);
+    let instance_name = config.network.instance_name.clone().unwrap_or_else(|| {
+        first_usable_name([env_hostname, configured_hostname, reported_hostname])
+            .unwrap_or_else(|| DEFAULT_INSTANCE_NAME.to_owned())
+    });
 
     Ok(ServerIdentity {
         instance_id,
@@ -112,12 +114,12 @@ fn load_or_create_instance_id() -> Result<String> {
     Ok(instance_id)
 }
 
-fn default_instance_name() -> String {
-    env_hostname()
-        .or_else(configured_hostname)
-        .or_else(reported_hostname)
-        .and_then(|host| instance_name_from_host(&host))
-        .unwrap_or_else(|| DEFAULT_INSTANCE_NAME.to_owned())
+/// The first of `sources` that names the host. A source that only says
+/// `localhost` does not hide the ones after it.
+fn first_usable_name<const N: usize>(sources: [fn() -> Option<String>; N]) -> Option<String> {
+    sources
+        .into_iter()
+        .find_map(|source| source().and_then(|host| instance_name_from_host(&host)))
 }
 
 /// The name people know a host by: macOS reports `studio.local`, and a host
@@ -181,21 +183,9 @@ fn configured_hostname() -> Option<String> {
     None
 }
 
-/// The name the operating system answers to now. macOS has no
-/// `/etc/hostname`, and a background service has no name in its environment.
-///
-/// A network can assign this name, so a request may not call the daemon by it
-/// alone. The advertised `.local` address adds this installation's own ID.
-fn reported_hostname() -> Option<String> {
-    sysinfo::System::host_name()
-        .ok()
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{instance_name_from_host, reported_hostname};
+    use super::{first_usable_name, instance_name_from_host};
 
     #[test]
     fn a_host_is_named_the_way_people_know_it() {
@@ -213,10 +203,21 @@ mod tests {
         }
     }
 
-    /// Reading `/etc/hostname` found nothing on macOS, so every Mac called
-    /// itself "hypercolor".
     #[test]
-    fn the_operating_system_knows_its_host_name() {
-        assert!(reported_hostname().is_some());
+    fn a_source_without_a_usable_name_gives_way_to_the_next() {
+        let given = || Some("studio".to_owned());
+        let reported = || Some("desk.local".to_owned());
+        let localhost = || Some("localhost".to_owned());
+        let missing = || None;
+
+        assert_eq!(
+            first_usable_name([given, reported]).as_deref(),
+            Some("studio")
+        );
+        assert_eq!(
+            first_usable_name([localhost, missing, reported]).as_deref(),
+            Some("desk")
+        );
+        assert_eq!(first_usable_name([localhost, missing]), None);
     }
 }

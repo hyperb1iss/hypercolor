@@ -317,8 +317,8 @@ impl DaemonState {
         }
 
         progress.enter(DaemonStartupPhase::ResolvingIdentity);
-        let server_identity =
-            resolve_server_identity(config).context("failed to resolve server identity")?;
+        let server_identity = resolve_server_identity(config, capabilities.host_name)
+            .context("failed to resolve server identity")?;
         let api_extensions = Vec::new();
         let lifecycle_extensions = Vec::new();
 

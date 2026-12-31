@@ -58,6 +58,14 @@ pub(crate) struct AudioInputSpec {
 /// on request, and the factories a live configuration change rebuilds from.
 #[derive(Clone, Copy)]
 pub(crate) struct HostCapabilities {
+    /// The name the operating system answers to. macOS has no
+    /// `/etc/hostname`, and a background service has no name in its
+    /// environment.
+    ///
+    /// A network can assign this name, so a request may not call the daemon
+    /// by it alone. The advertised `.local` address adds this installation's
+    /// own ID.
+    pub(crate) host_name: fn() -> Option<String>,
     pub(crate) running_software: fn() -> HostInventory,
     pub(crate) hardware_broker: fn() -> Option<HardwareBrokerReport>,
     /// The daemon's own CPU scheduling, where the platform has classes to
@@ -74,6 +82,7 @@ pub(crate) struct HostCapabilities {
 impl HostCapabilities {
     /// The machine the daemon runs on.
     pub(crate) const NATIVE: Self = Self {
+        host_name: || sysinfo::System::host_name().ok(),
         running_software: crate::session::host_inventory,
         hardware_broker: crate::session::hardware_broker_report,
         cpu_scheduling: hypercolor_linux_session::cpu_scheduling,
@@ -88,6 +97,7 @@ impl HostCapabilities {
     /// A host with nothing on it: every reading is empty, and every factory
     /// builds a source that stays silent.
     pub(crate) const ISOLATED: Self = Self {
+        host_name: || None,
         running_software: || HostInventory::Listed(HostSoftwareSnapshot::default()),
         hardware_broker: || None,
         cpu_scheduling: || None,
@@ -166,5 +176,18 @@ impl HostPorts {
             capabilities: HostCapabilities::ISOLATED,
             user_dirs: Some(Arc::clone(dirs)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HostCapabilities;
+
+    /// Reading `/etc/hostname` found nothing on macOS, so every Mac called
+    /// itself "hypercolor".
+    #[test]
+    fn the_operating_system_knows_its_host_name() {
+        assert!((HostCapabilities::NATIVE.host_name)().is_some_and(|name| !name.is_empty()));
+        assert_eq!((HostCapabilities::ISOLATED.host_name)(), None);
     }
 }
