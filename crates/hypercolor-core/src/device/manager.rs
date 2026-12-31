@@ -74,8 +74,8 @@ impl SegmentRange {
 
 pub use super::output_queue::{
     AsyncWriteFailure, BackendManagerDebugSnapshot, BackendRoutingDebugSnapshot,
-    DeviceOutputStatistics, LayoutRoutingDebugEntry, OrphanedQueueDebugEntry,
-    OutputQueueDebugSnapshot,
+    DeviceOutputStatistics, LayoutRoutingDebugEntry, LedOutputReader, OrphanedQueueDebugEntry,
+    OutputQueueDebugSnapshot, QueuedLedFrame,
 };
 
 // ── BackendManager ──────────────────────────────────────────────────────────

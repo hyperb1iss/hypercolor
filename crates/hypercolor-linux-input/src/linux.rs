@@ -515,10 +515,27 @@ fn rescan_devices(context: &mut WorkerContext) {
                 catalog_changed = true;
             }
             Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                // Both supported input classes require EV_KEY. Sound and
+                // jack-switch nodes also live under /dev/input.
+                let irrelevant = path
+                    .file_name()
+                    .and_then(|node| {
+                        std::fs::read_to_string(
+                            Path::new("/sys/class/input")
+                                .join(node)
+                                .join("device/capabilities/ev"),
+                        )
+                        .ok()
+                    })
+                    .is_some_and(|bits| lacks_key_events(&bits));
                 statuses.push(DeviceOpenStatus {
                     path: path.clone(),
                     label: path.display().to_string(),
-                    state: DeviceOpenState::PermissionDenied,
+                    state: if irrelevant {
+                        DeviceOpenState::Ignored
+                    } else {
+                        DeviceOpenState::PermissionDenied
+                    },
                 });
             }
             Err(error) => {
@@ -765,6 +782,11 @@ fn collect_event_nodes(
     Ok(nodes)
 }
 
+fn lacks_key_events(bits: &str) -> bool {
+    u32::from_str_radix(bits.trim(), 16)
+        .is_ok_and(|events| events & (1 << evdev::EventType::KEY.0) == 0)
+}
+
 fn classify_device(device: &Device, keyboard: bool, pointer: bool) -> NativeCapabilities {
     classify_capabilities(
         device.supported_keys(),
@@ -1006,6 +1028,14 @@ mod tests {
             "read failed".to_owned(),
         );
         assert_eq!(revision.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn unrelated_event_nodes_do_not_need_keyboard_access() {
+        assert!(lacks_key_events("40001\n"));
+        assert!(lacks_key_events("21"));
+        assert!(!lacks_key_events("100013"));
+        assert!(!lacks_key_events("unknown"));
     }
 
     #[test]

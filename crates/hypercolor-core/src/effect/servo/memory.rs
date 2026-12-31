@@ -61,7 +61,14 @@ impl ServoMemoryReportSnapshot {
 
             for report in process.reports {
                 let kind = ServoMemoryReportKind::from_report_kind(&report.kind);
-                let bytes = u64::try_from(report.size).unwrap_or(u64::MAX);
+                let size = u64::try_from(report.size).unwrap_or(u64::MAX);
+                // Servo's system_reporter returns the raw smaps_rollup KiB
+                // for "pss". Its resident and virtual sizes are already bytes.
+                let bytes = if report.path == ["pss"] {
+                    size.saturating_mul(1024)
+                } else {
+                    size
+                };
                 process_report.totals.add(kind, bytes);
                 process_report.reports.push(ServoMemoryReport {
                     path: memory_report_path(&report.path),
@@ -171,14 +178,21 @@ mod tests {
                         kind: ReportKind::NonExplicitSize,
                         size: 256,
                     },
+                    Report {
+                        path: vec!["pss".to_owned()],
+                        kind: ReportKind::NonExplicitSize,
+                        size: 17,
+                    },
                 ],
             }],
         });
 
-        assert_eq!(snapshot.totals.report_count, 2);
+        assert_eq!(snapshot.totals.report_count, 3);
         assert_eq!(snapshot.totals.explicit_bytes, 64);
         assert_eq!(snapshot.totals.explicit_jemalloc_heap_bytes, 64);
-        assert_eq!(snapshot.totals.non_explicit_bytes, 256);
+        assert_eq!(snapshot.totals.non_explicit_bytes, 256 + 17 * 1024);
+        assert_eq!(snapshot.processes[0].reports[1].bytes, 256);
+        assert_eq!(snapshot.processes[0].reports[2].bytes, 17 * 1024);
         assert_eq!(snapshot.processes[0].reports[0].path, "explicit/layout");
     }
 }

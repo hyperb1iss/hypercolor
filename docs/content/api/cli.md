@@ -701,7 +701,7 @@ hypercolor diagnose --report ./hypercolor-report.txt
 
 | Flag | Purpose |
 | --- | --- |
-| `--check <NAME>` | Run specific checks only. Repeatable: `daemon`, `render`, `devices`, `conflicts`, `config`, `input`, `memory`, `openrgb`, and `macos_screen_parity`, which runs only when named. |
+| `--check <NAME>` | Repeat to select checks. The defaults are `daemon`, `render`, `devices`, `conflicts`, `config`, `input`, and `openrgb`. Request `memory` or `macos_screen_parity` explicitly. Profiling memory can briefly stall HTML effects. |
 | `--report <PATH>` | Write a full diagnostic report file for bug reports. |
 | `--system` | Add the daemon's uptime to the checks. |
 

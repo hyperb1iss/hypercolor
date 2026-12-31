@@ -31,6 +31,7 @@ use std::time::SystemTime;
 
 use hypercolor_core::bus::HypercolorBus;
 use hypercolor_core::effect::{EffectEntry, EffectRegistry, RescanReport};
+use sha2::{Digest, Sha256};
 use strum::VariantNames;
 use tempfile::NamedTempFile;
 
@@ -71,7 +72,7 @@ pub struct EffectContext {
     output: OutputContext,
     identity: EffectIdentityResources,
     event_bus: Arc<HypercolorBus>,
-    update_gate: Arc<RwLock<()>>,
+    update_gate: Arc<RwLock<InstalledPages>>,
     #[cfg(test)]
     resolution_test_barrier: Arc<std::sync::Mutex<Option<Arc<EffectResolutionTestBarrier>>>>,
     #[cfg(test)]
@@ -92,7 +93,7 @@ pub(crate) struct EffectResolutionTestBarrier {
 
 pub(crate) struct EffectRegistryUpdate {
     pending_file: Option<PendingEffectFile>,
-    update_guard: OwnedRwLockWriteGuard<()>,
+    update_guard: OwnedRwLockWriteGuard<InstalledPages>,
     registry: Arc<RwLock<EffectRegistry>>,
     base_generation: u64,
     candidate: EffectRegistry,
@@ -101,7 +102,7 @@ pub(crate) struct EffectRegistryUpdate {
 
 pub(crate) struct EffectRegistryPublication {
     pending_file: Option<PendingEffectFile>,
-    _update_guard: OwnedRwLockWriteGuard<()>,
+    update_guard: OwnedRwLockWriteGuard<InstalledPages>,
     registry: OwnedRwLockWriteGuard<EffectRegistry>,
     candidate: Option<EffectRegistry>,
     report: RescanReport,
@@ -112,9 +113,60 @@ pub(crate) struct InstalledEffect {
     pub(crate) metadata: EffectMetadata,
     pub(crate) source_path: PathBuf,
     pub(crate) replaced_existing: bool,
+    pub(crate) cleanup_token: Option<uuid::Uuid>,
+}
+
+// The same writer that publishes the catalog rotates or retires a page's
+// receipt, including when an ordinary upload replaces it with identical bytes.
+type InstalledPages = HashMap<PathBuf, EffectFileVersion>;
+
+/// Bind an edit or removal to the exact page the caller installed.
+#[derive(Clone)]
+pub(crate) struct EffectFileVersion {
+    pub(crate) id: EffectId,
+    pub(crate) path: PathBuf,
+    token: uuid::Uuid,
+    author: guest::EffectAuthor,
+    modified: Option<SystemTime>,
+    digest: [u8; 32],
+    len: usize,
+}
+
+impl EffectFileVersion {
+    fn ensure_current(&self, pages: &InstalledPages) -> Result<(), DomainError> {
+        if pages
+            .get(&self.path)
+            .is_some_and(|page| page.token == self.token)
+        {
+            Ok(())
+        } else {
+            Err(DomainError::conflict("The page has been replaced"))
+        }
+    }
+
+    pub(crate) fn read(&self) -> Result<String, DomainError> {
+        use std::io::Read;
+        let changed = || DomainError::conflict("The installed page has changed or was removed");
+        let metadata = self.path.symlink_metadata().map_err(|_| changed())?;
+        if !metadata.is_file()
+            || metadata.len() != self.len as u64
+            || metadata.modified().ok() != self.modified
+        {
+            return Err(changed());
+        }
+        let mut html = String::new();
+        fs::File::open(&self.path)
+            .and_then(|file| file.take(self.len as u64 + 1).read_to_string(&mut html))
+            .map_err(|_| changed())?;
+        if <[u8; 32]>::from(Sha256::digest(&html)) != self.digest {
+            return Err(changed());
+        }
+        Ok(html)
+    }
 }
 
 struct PendingEffectFile {
+    receipt: Option<EffectFileVersion>,
     path: PathBuf,
     rollback: Option<EffectFileRollback>,
 }
@@ -148,7 +200,7 @@ impl ResolvedEffect {
 
 /// Shared read admission that excludes catalog identity publication.
 pub struct EffectMutationAdmission {
-    _guard: OwnedRwLockReadGuard<()>,
+    _guard: OwnedRwLockReadGuard<InstalledPages>,
 }
 
 /// Effect controls validated against one catalog generation.
@@ -199,7 +251,7 @@ impl EffectContext {
             output,
             identity,
             event_bus,
-            update_gate: Arc::new(RwLock::new(())),
+            update_gate: Arc::default(),
             #[cfg(test)]
             resolution_test_barrier: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
@@ -538,13 +590,38 @@ impl EffectContext {
         }
     }
 
+    pub(crate) async fn page_receipt(
+        &self,
+        author: guest::EffectAuthor,
+        token: uuid::Uuid,
+    ) -> Result<EffectFileVersion, DomainError> {
+        self.update_gate
+            .read()
+            .await
+            .values()
+            .find(|page| page.token == token && page.author == author)
+            .cloned()
+            .ok_or_else(|| DomainError::conflict("Unknown or expired effect token"))
+    }
+
     pub(crate) async fn prepare_install(
         &self,
         path: &Path,
         raw_html: &str,
+        author: Option<guest::EffectAuthor>,
+        expected: Option<&EffectFileVersion>,
     ) -> Result<(EffectRegistryUpdate, EffectMetadata, bool), DomainError> {
         let gate = Arc::clone(&self.update_gate).write_owned().await;
-        let pending_file =
+        if let Some(page) = expected {
+            page.ensure_current(&gate)?;
+            if page.path != path {
+                return Err(DomainError::conflict(
+                    "The token belongs to a different page",
+                ));
+            }
+            page.read()?;
+        }
+        let mut pending_file =
             PendingEffectFile::replace(path, raw_html.as_bytes()).map_err(DomainError::Internal)?;
         #[cfg(test)]
         self.pause_after_install_write_for_test().await;
@@ -552,21 +629,20 @@ impl EffectContext {
         let modified = path
             .metadata()
             .and_then(|metadata| metadata.modified())
-            .unwrap_or_else(|_| SystemTime::now());
+            .ok();
         let registry = self.registry.read().await;
         let base_generation = registry.generation();
         let mut candidate = registry.clone();
         drop(registry);
-        let (mut report, effect_id) =
-            candidate
-                .reload_source(path, raw_html, modified)
-                .map_err(|error| {
-                    DomainError::Internal(anyhow::anyhow!(
-                        "Failed to register uploaded effect '{}': {}",
-                        error.path.display(),
-                        error.message
-                    ))
-                })?;
+        let (mut report, effect_id) = candidate
+            .reload_source(path, raw_html, modified.unwrap_or_else(SystemTime::now))
+            .map_err(|error| {
+                DomainError::Internal(anyhow::anyhow!(
+                    "Failed to register uploaded effect '{}': {}",
+                    error.path.display(),
+                    error.message
+                ))
+            })?;
         let Some(effect_id) = effect_id else {
             return Err(DomainError::validation(
                 "Uploaded effect is not supported by this daemon build.",
@@ -581,7 +657,28 @@ impl EffectContext {
                     "installed effect was absent from its candidate"
                 ))
             })?;
+        if expected.is_some_and(|page| page.id != effect_id) {
+            return Err(DomainError::conflict(
+                "An edit cannot change the effect's identity",
+            ));
+        }
         let replaced_existing = pending_file.replaced_existing();
+        if author.is_some() && !replaced_existing && report.added != 1 {
+            return Err(DomainError::conflict(
+                "An existing effect already owns this ID",
+            ));
+        }
+        if let Some(author) = author.filter(|_| !replaced_existing || expected.is_some()) {
+            pending_file.receipt = Some(EffectFileVersion {
+                id: effect_id,
+                path: path.to_owned(),
+                token: uuid::Uuid::new_v4(),
+                author,
+                modified,
+                digest: Sha256::digest(raw_html).into(),
+                len: raw_html.len(),
+            });
+        }
 
         Ok((
             EffectRegistryUpdate {
@@ -719,10 +816,6 @@ impl EffectContext {
 
 impl PendingEffectFile {
     fn replace(path: &Path, contents: &[u8]) -> anyhow::Result<Self> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("effect install path has no parent"))?;
-        fs::create_dir_all(parent)?;
         let rollback = match fs::read(path) {
             Ok(contents) => EffectFileRollback::Restore(contents),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -733,6 +826,7 @@ impl PendingEffectFile {
         replace_file_atomically(path, contents)?;
         Ok(Self {
             path: path.to_path_buf(),
+            receipt: None,
             rollback: Some(rollback),
         })
     }
@@ -741,8 +835,13 @@ impl PendingEffectFile {
         matches!(self.rollback.as_ref(), Some(EffectFileRollback::Restore(_)))
     }
 
-    fn commit(mut self) {
+    fn commit(mut self, pages: &mut InstalledPages) {
         self.rollback = None;
+        if let Some(receipt) = self.receipt.take() {
+            pages.insert(self.path.clone(), receipt);
+        } else {
+            pages.remove(&self.path);
+        }
     }
 
     fn rollback(&mut self) -> anyhow::Result<()> {
@@ -836,7 +935,7 @@ impl EffectRegistryUpdate {
         }
         Ok(EffectRegistryPublication {
             pending_file: self.pending_file,
-            _update_guard: self.update_guard,
+            update_guard: self.update_guard,
             registry,
             candidate: Some(self.candidate),
             report: self.report,
@@ -851,7 +950,7 @@ impl EffectRegistryPublication {
             .take()
             .expect("effect registry publication must publish exactly once");
         if let Some(pending_file) = self.pending_file.take() {
-            pending_file.commit();
+            pending_file.commit(&mut self.update_guard);
         }
         std::mem::take(&mut self.report)
     }

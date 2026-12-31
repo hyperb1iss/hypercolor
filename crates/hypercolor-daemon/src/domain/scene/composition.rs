@@ -10,7 +10,7 @@ use hypercolor_types::api::scenes::{
     ComposeSceneRequest, ComposeZone, ComposedScene, ComposedZone,
 };
 use hypercolor_types::layer::{SceneLayer, SceneLayerId};
-use hypercolor_types::scene::Zone;
+use hypercolor_types::scene::{SceneMutationMode, Zone};
 
 use super::{SceneLibraryContext, SnapshotScene, color_layer, snapshot_candidate};
 use crate::domain::DomainError;
@@ -85,6 +85,7 @@ pub(crate) async fn compose_scene(
         },
         super::SnapshotScope::Lighting,
     )?;
+    scene.mutation_mode = request.mutation_mode.unwrap_or(SceneMutationMode::Snapshot);
     let mut plan = ComposedScene {
         name: name.to_owned(),
         preview: request.preview,

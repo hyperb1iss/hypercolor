@@ -98,8 +98,8 @@ apply it with `POST /api/v1/effects/{effect}/presets/{preset}/apply`, a JSON con
 
 ## Leave a way back
 
-`set_effect`, `set_color`, and `clear_zone` replace a zone's layers, and there is no undo
-command. Worse, when the zone shows a saved scene whose `mutation_mode` is `live`, your edit
+`set_effect` and `set_color` replace whole-zone layers, keeping scoped overlays.
+`clear_zone` also clears scoped lighting layers. Worse, when the zone shows a saved scene whose `mutation_mode` is `live`, your edit
 is **saved into that scene**. Choose one of these first.
 
 **Trying something out: work in a scene of your own.** Everything beneath stays untouched, as
@@ -145,14 +145,15 @@ neither.
 
 **Only MCP, no shell.** The same two recipes work:
 
-- Own scene: `create_scene`, `activate_scene`, check with `get_status` that the zone's `scene` is
-  yours, then `set_effect`. Undo with `deactivate_scene {name:"<scene-id>"}`. MCP cannot delete the
-  scene, so tell the owner it is still in the list.
+- For a live copy, use `compose_scene` with `mutation_mode:"live"` and `zones:[{zone:"Desk"}]`.
+  Include `effect` on the zone to swap the base before activation. Save as below, activate by
+  ID and check `get_status` before editing. Undo with `deactivate_scene {name:"<scene-id>"}`.
+  To discard the copy, pass its private `cleanup_token` to `cleanup` before daemon restart.
 - Snapshot: `snapshot_scene {name, zones:["Desk"]}` returns the ID to activate later.
 
 **Nobody should see you work.** `compose_scene` describes a look for each zone and previews it
 without changing a light. Check the zones it lists, then repeat the call with `preview:false` and
-the preview's `revision` and `run_epoch`. That saves a locked scene; put it on by its `scene_id`.
+the preview's `revision` and `run_epoch`. The default is a locked scene. Activate it by `scene_id`.
 
 - `activate_scene {name:"Default"}` without `zones` takes **every** saved scene off the rig,
   including ones the owner put on. It is not an undo for your change.
@@ -180,9 +181,10 @@ the preview's `revision` and `run_epoch`. That saves a locked scene; put it on b
 - **Brightness multiplies.** A zone at 20% under a global 50% is close to dark. MCP and CLI
   arguments use 0 to 100; REST bodies and CLI JSON use 0.0 to 1.0.
 - **On a rig with several zones, `capture_canvas` is a composite**: each zone is drawn only
-  where its lights sit in the layout. For one zone's whole picture, save
+  where its lights sit in the layout. For one zone's whole picture, pass `zone` or save
   `GET /api/v1/scene/zones/{zone}/frame?width=320` to a file and view that. Both show the
-  image before LED sampling and brightness, so neither proves a device lit up.
+  image before LED sampling and brightness. `capture_leds {device}` shows queued RGB values
+  after those steps. Neither proves a device lit up.
 
 ## Schedules and triggers
 

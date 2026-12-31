@@ -163,7 +163,7 @@ pub struct OutputQueueDebugSnapshot {
     /// Total worker tasks replaced after finishing unexpectedly.
     pub worker_recoveries: u64,
 
-    /// Total frames accepted from the render loop.
+    /// Frames admitted to the queue after exact duplicate suppression.
     pub frames_received: u64,
 
     /// Total frames accepted from the render loop.
@@ -189,6 +189,9 @@ pub struct OutputQueueDebugSnapshot {
 
     /// Total frames intentionally suppressed by the output lane.
     pub frames_suppressed: u64,
+
+    /// Subset of suppressed frames skipped by the backend after queue admission.
+    pub backend_suppressed: u64,
 
     /// Payload bytes successfully written by the worker.
     pub bytes_sent: u64,
@@ -290,7 +293,7 @@ pub struct DeviceOutputStatistics {
     /// Total worker tasks replaced after finishing unexpectedly.
     pub worker_recoveries: u64,
 
-    /// Total frames accepted from the render loop.
+    /// Frames admitted to the queue after exact duplicate suppression.
     pub frames_received: u64,
 
     /// Total frames accepted from the render loop.
@@ -316,6 +319,9 @@ pub struct DeviceOutputStatistics {
 
     /// Total frames intentionally suppressed by the output lane.
     pub frames_suppressed: u64,
+
+    /// Subset of suppressed frames skipped by the backend after queue admission.
+    pub backend_suppressed: u64,
 
     /// Payload bytes successfully written by the worker.
     pub bytes_sent: u64,
@@ -416,6 +422,7 @@ impl DeviceOutputStatistics {
             transport_failed: 0,
             transport_declined: 0,
             frames_suppressed: 0,
+            backend_suppressed: 0,
             bytes_sent: 0,
             completed_payload_bytes: 0,
             frames_dropped: 0,
@@ -475,6 +482,7 @@ impl DeviceOutputStatistics {
             transport_failed: self.transport_failed,
             transport_declined: self.transport_declined,
             frames_suppressed: self.frames_suppressed,
+            backend_suppressed: self.backend_suppressed,
             bytes_sent: self.bytes_sent,
             completed_payload_bytes: self.completed_payload_bytes,
             frames_dropped: self.frames_dropped,
@@ -633,7 +641,8 @@ struct OutputQueueMetrics {
     cached_payload_reassertions: AtomicU64,
     frames_received: AtomicU64,
     frames_sent: AtomicU64,
-    frames_suppressed: AtomicU64,
+    duplicates: AtomicU64,
+    backend_suppressed: AtomicU64,
     worker_recoveries: AtomicU64,
     bytes_sent: AtomicU64,
     frames_dropped: AtomicU64,
@@ -674,7 +683,8 @@ impl OutputQueueMetrics {
             cached_payload_reassertions: AtomicU64::new(0),
             frames_received: AtomicU64::new(0),
             frames_sent: AtomicU64::new(0),
-            frames_suppressed: AtomicU64::new(0),
+            duplicates: AtomicU64::new(0),
+            backend_suppressed: AtomicU64::new(0),
             worker_recoveries: AtomicU64::new(0),
             bytes_sent: AtomicU64::new(0),
             frames_dropped: AtomicU64::new(0),
@@ -806,7 +816,7 @@ impl OutputQueueMetrics {
         if !self.is_current(id) {
             return;
         }
-        self.frames_suppressed.fetch_add(1, Ordering::Relaxed);
+        self.backend_suppressed.fetch_add(1, Ordering::Relaxed);
         self.last_sent_offset_us.store(
             duration_micros(sent_at.saturating_duration_since(self.started_at)),
             Ordering::Relaxed,
@@ -822,7 +832,7 @@ impl OutputQueueMetrics {
 
     fn record_accepted_duplicate(&self, id: DeviceDeliveryId) {
         if self.is_current(id) {
-            self.frames_suppressed.fetch_add(1, Ordering::Relaxed);
+            self.duplicates.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -959,7 +969,9 @@ impl OutputQueueMetrics {
         let frames_received = self.frames_received.load(Ordering::Relaxed);
         let accepted = self.accepted.load(Ordering::Relaxed);
         let frames_sent = self.frames_sent.load(Ordering::Relaxed);
-        let frames_suppressed = self.frames_suppressed.load(Ordering::Relaxed);
+        let backend_suppressed = self.backend_suppressed.load(Ordering::Relaxed);
+        let frames_suppressed =
+            backend_suppressed.saturating_add(self.duplicates.load(Ordering::Relaxed));
         let bytes_sent = self.bytes_sent.load(Ordering::Relaxed);
         let frames_dropped = self.frames_dropped.load(Ordering::Relaxed);
         let transport_started = self.transport_started.load(Ordering::Relaxed);
@@ -1011,6 +1023,7 @@ impl OutputQueueMetrics {
             transport_failed,
             transport_declined,
             frames_suppressed,
+            backend_suppressed,
             bytes_sent,
             completed_payload_bytes: bytes_sent,
             frames_dropped,
@@ -1148,6 +1161,42 @@ struct FramePayload {
     produced_at: Instant,
     /// Whether the worker queued this payload from its liveness cache.
     cached_reassertion: bool,
+}
+
+/// An owned copy of a queued frame. A burst cannot pin the buffers that
+/// the render thread recycles into subsequent frames.
+pub struct QueuedLedFrame {
+    /// RGB bytes in device order, after brightness and before driver encoding.
+    pub colors: Vec<[u8; 3]>,
+    /// Queue generation and sequence of the sample.
+    pub id: DeviceDeliveryId,
+    /// When this payload was queued.
+    pub produced_at: Instant,
+    /// Whether the worker queued this payload from its liveness cache.
+    pub cached_reassertion: bool,
+}
+
+/// A read-only view of one output queue. Consumers never hold a watch
+/// borrow while processing pixels or waiting for another payload.
+pub struct LedOutputReader(watch::Receiver<Option<Arc<FramePayload>>>);
+
+impl LedOutputReader {
+    /// Read the current payload, then each latest update until the queue closes.
+    /// Slow readers can skip frames. A queued payload does not imply delivery.
+    pub async fn next_frame(&mut self) -> Option<QueuedLedFrame> {
+        while self.0.changed().await.is_ok() {
+            let sample = self.0.borrow_and_update().as_deref().cloned();
+            if let Some(frame) = sample {
+                return Some(QueuedLedFrame {
+                    colors: Arc::unwrap_or_clone(frame.colors),
+                    id: frame.id,
+                    produced_at: frame.produced_at,
+                    cached_reassertion: frame.cached_reassertion,
+                });
+            }
+        }
+        None
+    }
 }
 
 #[derive(Debug)]
@@ -1612,6 +1661,12 @@ pub(super) struct OutputQueue {
 }
 
 impl OutputQueue {
+    pub(super) fn subscribe(&self) -> LedOutputReader {
+        let mut receiver = self.tx.subscribe();
+        receiver.mark_changed();
+        LedOutputReader(receiver)
+    }
+
     /// Spawn an output worker for one physical target.
     pub(super) fn spawn(
         backend_id: String,

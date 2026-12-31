@@ -5636,9 +5636,16 @@ async fn output_queue_does_not_count_suppressed_lane_outcomes_as_sent() {
     assert_eq!(queue.frames_received, 1);
     assert_eq!(queue.frames_sent, 0);
     assert_eq!(queue.frames_suppressed, 1);
+    assert_eq!(queue.backend_suppressed, 1);
     assert_eq!(queue.transport_started, 0);
     assert_eq!(queue.transport_completed, 0);
     assert_eq!(queue.last_transport_completed_sequence, 0);
+    manager.write_frame(&frame, &layout);
+    let stats = manager.device_output_statistics();
+    assert_eq!(stats[0].accepted, 2);
+    assert_eq!(stats[0].frames_received, 1);
+    assert_eq!(stats[0].frames_suppressed, 2);
+    assert_eq!(stats[0].backend_suppressed, 1);
 }
 
 #[tokio::test]

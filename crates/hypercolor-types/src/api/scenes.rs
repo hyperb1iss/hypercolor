@@ -440,6 +440,11 @@ const fn default_scene_enabled() -> bool {
 #[serde(deny_unknown_fields)]
 pub struct ComposeSceneRequest {
     pub name: String,
+    /// Save a locked snapshot by default. Choose live to edit the new look
+    /// in place after activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(value_type = Option<String>, pattern = "^(live|snapshot)$"))]
+    pub mutation_mode: Option<SceneMutationMode>,
     /// Omit or set true to inspect the result before saving.
     #[serde(default = "default_scene_enabled")]
     pub preview: bool,

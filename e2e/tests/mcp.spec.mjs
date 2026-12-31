@@ -149,13 +149,24 @@ test("an agent previews, applies and releases its own look without resuming glob
     expect(applied.global_state).toBe("paused");
     const inspection = await call("inspect_zone", { zone: hall });
     expect(inspection.revision).toBe(before.revision + 1);
-    expect(inspection.zone).toEqual(applied.zone);
+    expect(applied.zone).not.toHaveProperty("members");
+    expect(applied.zone).not.toHaveProperty("layout");
+    const { members, layout, ...compact } = inspection.zone;
+    expect(compact).toEqual(applied.zone);
+    const detailed = await call("set_color", {
+      zone: hall,
+      color: "#ff8040",
+      include: ["members", "layout"],
+    });
+    expect(detailed.zone.members).toEqual(members);
+    expect(detailed.zone.layout ?? null).toEqual(layout);
     expect(inspection.zone).toMatchObject({ enabled: true, brightness: 0.25 });
     expect(inspection.global_output.power).toBe("paused");
 
     const baseline = await live();
     const recipe = {
       name: uniqueName("Evening"),
+      mutation_mode: "live",
       palette: { reading: "#ff8844" },
       zones: [
         { zone: hall, brightness: 10 },
@@ -165,6 +176,7 @@ test("an agent previews, applies and releases its own look without resuming glob
     const plan = await call("compose_scene", recipe);
     expect(plan.preview).toBe(true);
     expect(plan.scene_id).toBeUndefined();
+    expect(plan.cleanup_token).toBeUndefined();
     expect(plan.zones.map((zone) => zone.id)).toEqual(zones);
     expect(await live()).toEqual(baseline);
 
@@ -199,6 +211,10 @@ test("an agent previews, applies and releases its own look without resuming glob
     await call("deactivate_scene", { name: reading.id });
     expect((await live()).zones).toEqual(baseline.zones);
     expect(await power()).toBe("paused");
+    for (const { cleanup_token } of [reading, evening]) {
+      const removed = await call("cleanup", { cleanup_token });
+      expect(removed.removed_id).toBe(saved.pop());
+    }
   } finally {
     try {
       for (const scene of saved.reverse()) {

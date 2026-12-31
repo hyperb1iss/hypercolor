@@ -24,9 +24,13 @@ mod composition;
 mod devices;
 mod displays;
 mod effects;
+mod experiments;
+mod leds;
 mod scenes;
 mod system;
 mod zones;
+
+pub(crate) use experiments::Experiments;
 
 /// Definition of a single MCP tool.
 #[derive(Debug, Clone)]
@@ -115,6 +119,8 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
         system::build_diagnose(),
         system::build_openrgb_status(),
         canvas::build_capture_canvas(),
+        leds::build_capture_leds(),
+        experiments::build_cleanup(),
         authoring::build_install_effect(),
         authoring::build_get_effect_console(),
     ]
@@ -571,9 +577,11 @@ async fn execute_structured_tool(
         "get_status" => system::handle_get_status_with_state(state).await,
         "activate_scene" => scenes::handle_activate_scene_with_state(params, state).await,
         "list_scenes" => scenes::handle_list_scenes_with_state(params, state).await,
-        "compose_scene" => composition::handle_compose_scene(params, state).await,
-        "create_scene" => scenes::handle_create_scene_with_state(params, state).await,
-        "snapshot_scene" => scenes::handle_snapshot_scene_with_state(params, state).await,
+        "compose_scene" => composition::handle_compose_scene(author, params, state).await,
+        "create_scene" => scenes::handle_create_scene_with_state(author, params, state).await,
+        "snapshot_scene" => scenes::handle_snapshot_scene_with_state(author, params, state).await,
+        "cleanup" => experiments::cleanup(author, params, state).await,
+        "capture_leds" => leds::handle_capture_leds_with_state(params, state).await,
         "deactivate_scene" => scenes::handle_deactivate_scene_with_state(params, state).await,
         "inspect_zone" => zones::handle_inspect_zone_with_state(params, state).await,
         "set_zone_control" => zones::handle_set_zone_control_with_state(params, state).await,

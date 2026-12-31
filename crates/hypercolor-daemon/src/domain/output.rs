@@ -63,6 +63,22 @@ pub struct OutputContext {
 }
 
 impl OutputContext {
+    pub(super) fn resolved_zones(&self) -> Arc<[hypercolor_types::scene::Zone]> {
+        Arc::clone(&self.scene_plan.load().zones)
+    }
+
+    /// Drop the manager lock before waiting for any device frames.
+    pub(crate) async fn subscribe_led_output(
+        &self,
+        device: &hypercolor_types::device::DeviceInfo,
+    ) -> Result<hypercolor_core::device::manager::LedOutputReader, DomainError> {
+        self.backend_manager
+            .lock()
+            .await
+            .subscribe_led_output(device.output_backend_id(), device.id)
+            .ok_or_else(|| DomainError::service_unavailable("No LED output queue for this device"))
+    }
+
     pub(crate) async fn set_selected_brightness(
         &self,
         scenes: &super::scene::SceneService,

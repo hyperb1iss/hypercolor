@@ -459,13 +459,19 @@ impl ControlDefinition {
 
     /// Decode, validate, and normalize a raw effect-control JSON value.
     ///
-    /// Bare four-number arrays are admitted only for a schema-confirmed
-    /// color picker. Generic effect JSON remains intentionally ambiguous.
+    /// A numeric literal uses the control's float default even if the JSON
+    /// encoder omitted its decimal point. Bare four-number arrays are
+    /// admitted only for a schema-confirmed color picker.
     pub fn admit_effect_json(
         &self,
         value: &serde_json::Value,
     ) -> Result<ControlValue, EffectControlAdmissionError> {
-        let parsed = if matches!(self.control_type, ControlType::ColorPicker) {
+        let parsed = if let Some(number) = value.as_f64()
+            && matches!(self.default_value, ControlValue::Float(_))
+        {
+            crate::control::narrow_effect_f32(number)?;
+            ControlValue::Float(number)
+        } else if matches!(self.control_type, ControlType::ColorPicker) {
             ControlValue::try_from_effect_color_json(value)
                 .or_else(|_| ControlValue::try_from_effect_json(value))?
         } else {

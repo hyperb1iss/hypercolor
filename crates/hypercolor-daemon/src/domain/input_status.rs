@@ -11,6 +11,7 @@ use hypercolor_types::api::system::{
 
 use crate::domain::context::PlatformContext;
 use crate::macos_owner::{MacosDaemonOwner, MacosHandoverPhase, MacosOwnerSnapshot};
+use crate::render_thread::InputPublicationDemandHandle;
 
 #[derive(Debug)]
 pub(crate) struct InputDiagnostic {
@@ -21,12 +22,16 @@ pub(crate) struct InputDiagnostic {
 
 /// Build the redacted input health snapshot used without protected control.
 #[must_use]
-pub(crate) fn input_status_snapshot(platform: &PlatformContext) -> InputStatus {
-    input_status_snapshot_with_privacy(platform, false)
+pub(crate) fn input_status_snapshot(
+    platform: &PlatformContext,
+    demands: &InputPublicationDemandHandle,
+) -> InputStatus {
+    input_status_snapshot_with_privacy(platform, demands, false)
 }
 
 pub(crate) fn input_status_snapshot_with_privacy(
     platform: &PlatformContext,
+    demands: &InputPublicationDemandHandle,
     include_private_selection_ids: bool,
 ) -> InputStatus {
     let now = Instant::now();
@@ -41,7 +46,7 @@ pub(crate) fn input_status_snapshot_with_privacy(
         .filter(|source| is_host_interaction_source(source));
     let sources = statuses
         .iter()
-        .map(|source| input_source_status(source, now, include_private_selection_ids))
+        .map(|source| input_source_status(source, now, demands, include_private_selection_ids))
         .collect();
 
     InputStatus {
@@ -121,12 +126,20 @@ pub(crate) fn actionable_input_diagnostics(input: &InputStatus) -> Vec<InputDiag
 pub(crate) fn input_source_status(
     source: &SourceStatus,
     now: Instant,
+    demands: &InputPublicationDemandHandle,
     _include_private_selection_ids: bool,
 ) -> InputSourceStatus {
+    // Data sources stay started between consumers. Unlike capture sources,
+    // their lifecycle policy alone doesn't say whether the pump samples them.
+    let idle = matches!(
+        source.kind,
+        SourceKind::Media | SourceKind::Network | SourceKind::Sensors
+    ) && demands.requested_hz(source.kind) == 0;
     let lifecycle_issue = source.issue.as_ref().map(input_source_issue_status);
     let freshness_issue = source
         .freshness_issue
         .as_ref()
+        .filter(|_| !idle)
         .map(input_source_issue_status);
     let issue = freshness_issue.clone().or_else(|| lifecycle_issue.clone());
 
@@ -136,10 +149,15 @@ pub(crate) fn input_source_status(
         backend: source.backend.to_string(),
         configured: source.configured,
         consented: source.consented,
-        demanded: source.demanded,
+        demanded: source.demanded && !idle,
         active_consumer_count: source.active_consumer_count,
         state: source_state_name(source.state).to_owned(),
-        freshness: source_freshness_name(source.freshness).to_owned(),
+        freshness: source_freshness_name(if idle {
+            SourceFreshness::NotApplicable
+        } else {
+            source.freshness
+        })
+        .to_owned(),
         source_graph_generation: source.source_graph_generation,
         session_generation: source.session_generation,
         last_sample_age_ms: source
@@ -147,6 +165,7 @@ pub(crate) fn input_source_status(
             .map(|sampled_at| duration_ms(now.saturating_duration_since(sampled_at))),
         freshness_remaining_ms: source
             .freshness_deadline
+            .filter(|_| !idle)
             .map(|deadline| duration_ms(deadline.saturating_duration_since(now))),
         resource_count: source.resource_count,
         denied_resource_count: source.denied_resource_count,

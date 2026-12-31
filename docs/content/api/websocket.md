@@ -480,6 +480,9 @@ daemon takes a new reading every half second. `data` is
 | `fps_target`, `delivered_fps`, `accepted_fps` | The rate asked for, the rate that reached the device, and the rate its queue accepted |
 | `avg_latency_ms`, `avg_queue_wait_ms`, `avg_write_ms` | Where the time goes |
 | `frames_sent`, `frames_suppressed`, `frames_dropped` | Running totals |
+| `backend_suppressed` | Portion of `frames_suppressed` skipped after queue admission |
+| `cached_payload_reassertions` | Cached frames queued to keep the device active |
+| `lagging` | Worker fell behind in the last sample interval, accounting for cadence and intentional skips |
 | `errors_total`, `last_error` | Write failures |
 
 ### sensors

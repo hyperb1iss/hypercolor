@@ -41,7 +41,12 @@ pub(crate) async fn run_diagnostics(
         state
             .domains
             .diagnostics
-            .collect(&requested, include_system)
+            .collect(
+                &requested,
+                include_system,
+                &state.server_identity.version,
+                &state.input_publication_demands,
+            )
             .await,
     )
 }

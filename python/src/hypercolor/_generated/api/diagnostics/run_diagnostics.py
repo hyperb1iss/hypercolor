@@ -110,8 +110,9 @@ def sync_detailed(
     Args:
         body (DiagnoseRequest): Optional body for `POST /api/v1/diagnose`.
 
-            Omitting `checks` runs the full check set; `system` adds the host
-            environment section to the report.
+            Omitting `checks` runs the lightweight checks. Request `memory` explicitly
+            to profile Servo. Profiling can briefly interrupt HTML rendering.
+            `system` adds the daemon uptime.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -142,8 +143,9 @@ def sync(
     Args:
         body (DiagnoseRequest): Optional body for `POST /api/v1/diagnose`.
 
-            Omitting `checks` runs the full check set; `system` adds the host
-            environment section to the report.
+            Omitting `checks` runs the lightweight checks. Request `memory` explicitly
+            to profile Servo. Profiling can briefly interrupt HTML rendering.
+            `system` adds the daemon uptime.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -169,8 +171,9 @@ async def asyncio_detailed(
     Args:
         body (DiagnoseRequest): Optional body for `POST /api/v1/diagnose`.
 
-            Omitting `checks` runs the full check set; `system` adds the host
-            environment section to the report.
+            Omitting `checks` runs the lightweight checks. Request `memory` explicitly
+            to profile Servo. Profiling can briefly interrupt HTML rendering.
+            `system` adds the daemon uptime.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -199,8 +202,9 @@ async def asyncio(
     Args:
         body (DiagnoseRequest): Optional body for `POST /api/v1/diagnose`.
 
-            Omitting `checks` runs the full check set; `system` adds the host
-            environment section to the report.
+            Omitting `checks` runs the lightweight checks. Request `memory` explicitly
+            to profile Servo. Profiling can briefly interrupt HTML rendering.
+            `system` adds the daemon uptime.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

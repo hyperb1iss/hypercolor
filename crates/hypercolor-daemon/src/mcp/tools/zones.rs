@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{ToolDefinition, ToolError, effects, output_schema, serialize_result};
 use crate::app_state::AppState;
 use crate::domain::zone_selector::{ZoneCandidate, ZoneSelectorError, select_zone, select_zones};
-use crate::mcp::results::{InspectZoneResult, ZoneControlResult, ZoneDelivery, ZoneRef};
+use crate::mcp::results::{
+    EditedZone, InspectZoneResult, ZoneControlResult, ZoneDelivery, ZoneRef,
+};
 use crate::mcp::selector::{SelectorCandidateDetail, SelectorError};
 
 /// [`ZoneMatch::Partial`] is kept for the tools that accepted a unique part
@@ -64,6 +66,38 @@ pub(super) fn zones_schema(description: &str) -> Value {
         "minItems": 1,
         "items": { "type": "string" }
     })
+}
+
+pub(super) fn zone_include_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Zone details to return alongside the layer stack. Omit for a compact reply.",
+        "items": { "type": "string", "enum": ["members", "layout"] },
+        "default": []
+    })
+}
+
+pub(super) fn edited_zone(zone: ZoneResource, params: &Value) -> EditedZone {
+    let includes = |key: &str| {
+        params["include"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == key))
+    };
+    EditedZone {
+        id: zone.id.to_string(),
+        name: zone.name,
+        description: zone.description,
+        audio: zone.audio,
+        color: zone.color,
+        display_target: zone.display_target,
+        role: zone.role,
+        enabled: zone.enabled,
+        brightness: zone.brightness,
+        scene: zone.scene,
+        layers: zone.layers,
+        members: includes("members").then_some(zone.members),
+        layout: zone.layout.filter(|_| includes("layout")),
+    }
 }
 
 fn zone_error(param: &'static str, error: ZoneSelectorError) -> ToolError {

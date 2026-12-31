@@ -9,9 +9,10 @@ use axum::response::{IntoResponse, Response};
 use crate::api::extract::{ApiPath, ApiQuery};
 use crate::app_state::AppState;
 use crate::canvas_capture::{
-    CanvasCaptureRequest, CanvasImageFormat, CapturedCanvasFrame, capture_canvas, capture_zone,
+    CanvasCaptureRequest, CanvasImageFormat, CapturedCanvasFrame, ZoneCaptureMode, capture_canvas,
+    capture_zone,
 };
-use crate::domain::{DomainError, ResourceKind};
+use crate::domain::DomainError;
 
 /// Encoding and output size of a canvas or zone still.
 #[derive(Debug, Clone, Default, serde::Deserialize, utoipa::IntoParams)]
@@ -67,40 +68,20 @@ pub async fn get_zone_frame(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let zone = super::scene::resolve_zone_id(&state, &raw_zone).await?;
-    let (scene, native_extent) = state
-        .scene_manager
-        .read_with(|manager| {
-            let scene = manager.active_scene()?;
-            let extent = |zone: &hypercolor_types::scene::Zone| {
-                (zone.layout.canvas_width, zone.layout.canvas_height)
-            };
-            let dimensions = scene
-                .zones
-                .iter()
-                .find(|candidate| candidate.id == zone)
-                .map(extent)
-                .or_else(|| {
-                    let device = manager.screen_of_view(&scene.id, zone)?;
-                    manager
-                        .screen_view(&scene.id, device)
-                        .map(|view| extent(&view.zone))
-                })?;
-            Some((scene.id, dimensions))
-        })
-        .await
-        .ok_or_else(|| DomainError::not_found(ResourceKind::Zone, zone))?;
     let frame = capture_zone(
         &state.preview_runtime,
-        scene,
+        &state.scene_manager,
         zone,
-        native_extent,
+        ZoneCaptureMode::Camera,
         CanvasCaptureRequest {
             width: query.width,
             height: query.height,
             ..CanvasCaptureRequest::single(query.format)
         },
     )
-    .await?;
+    .await?
+    .pop()
+    .ok_or_else(|| DomainError::service_unavailable("Zone capture returned no frame"))?;
     tokio::task::spawn_blocking(move || {
         let etag = format!("\"{}\"", crate::effect_covers::sha256_hex(&frame.bytes));
         let mut response = if super::if_none_match_names(&headers, &etag) {

@@ -56,6 +56,12 @@ pub struct DeviceMetrics {
     #[serde(default)]
     pub completed_payload_bytes: u64,
     pub frames_suppressed: u64,
+    #[serde(default)]
+    pub backend_suppressed: u64,
+    #[serde(default)]
+    pub cached_payload_reassertions: u64,
+    #[serde(default)]
+    pub lagging: bool,
     pub frames_dropped: u64,
     #[serde(default)]
     pub coalesced: u64,
@@ -212,6 +218,8 @@ fn build_device_metrics(
     previous_rate: Option<SmoothedDeviceRates>,
     elapsed_secs: f64,
 ) -> DeviceMetrics {
+    let previous = previous.filter(|baseline| baseline.queue_generation == stats.queue_generation);
+    let previous_rate = previous.and(previous_rate);
     let delta_frames_received = previous.map_or(0, |baseline| {
         stats
             .frames_received
@@ -231,6 +239,22 @@ fn build_device_metrics(
             .saturating_sub(baseline.completed_payload_bytes)
     });
     let has_rate_baseline = previous.is_some() && elapsed_secs > f64::EPSILON;
+    // Compare the work due in this interval with what the worker handled.
+    // Intentional pacing and backend deduplication both reduce wire FPS.
+    // Allow one in-flight frame at the sample boundary.
+    let lagging = previous.is_some_and(|baseline| {
+        let paced = stats
+            .coalesced_target_cadence
+            .saturating_sub(baseline.coalesced_target_cadence);
+        let skipped = stats
+            .backend_suppressed
+            .saturating_sub(baseline.backend_suppressed);
+        let mut due = delta_frames_received.saturating_sub(paced) as f64;
+        if stats.target_fps > 0 {
+            due = due.min(f64::from(stats.target_fps) * elapsed_secs);
+        }
+        has_rate_baseline && (delta_frames_sent.saturating_add(skipped) as f64 + 1.0) < due * 0.75
+    });
     let delivered_fps = smooth_rate(
         previous_rate.map(|rate| rate.delivered_fps),
         rate_as_f32(delta_frames_sent, elapsed_secs),
@@ -275,6 +299,9 @@ fn build_device_metrics(
         transport_declined: stats.transport_declined,
         completed_payload_bytes: stats.completed_payload_bytes,
         frames_suppressed: stats.frames_suppressed,
+        backend_suppressed: stats.backend_suppressed,
+        cached_payload_reassertions: stats.cached_payload_reassertions,
+        lagging,
         frames_dropped: stats.frames_dropped,
         coalesced: stats.coalesced,
         coalesced_target_cadence: stats.coalesced_target_cadence,

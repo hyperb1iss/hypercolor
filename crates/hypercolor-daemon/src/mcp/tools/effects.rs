@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
-use super::scenes::retry_resolved_scene_target;
-use super::zones::{ZoneMatch, requested_zone, resolve_zone};
+use super::scenes::{refresh_zone_revision, retry_resolved_scene_target};
+use super::zones::{ZoneMatch, edited_zone, requested_zone, resolve_zone, zone_include_schema};
 use super::{
     ToolDefinition, ToolError, describe_rejections, find_effect_metadata, output_schema,
     resolve_effect_selector, serialize_result,
@@ -17,15 +17,19 @@ use crate::domain::MutationContext;
 use crate::domain::effect::{
     ApplyEffect, EffectCatalogQuery, RequestedTransition, apply_effect, list_catalog,
 };
-use hypercolor_types::api::scene::{ApplyEffectResponse, SceneFence, TransitionType, ZoneResource};
+use hypercolor_types::api::scene::{SceneFence, TransitionType, ZoneResource};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::{EffectCategory, EffectMetadata};
-use hypercolor_types::layer::{BlendMode, LayerScope, SceneLayer, SceneLayerId};
+use hypercolor_types::layer::{
+    BlendMode, LayerAdjust, LayerScope, LayerTransform, SceneLayer, SceneLayerId,
+};
 use hypercolor_types::scene::ZoneRole;
 use strum::VariantNames;
 
 use crate::mcp::control_payload::admit_raw_controls;
-use crate::mcp::results::{ApplyEffectResult, EffectCatalogItem, EffectCatalogResult};
+use crate::mcp::results::{
+    AddLayerResult, ApplyEffectResult, EffectCatalogItem, EffectCatalogResult,
+};
 use crate::mcp::selector::{SelectorCandidate, SelectorError};
 use crate::resource_summary::{EffectListIncludes, effect_summary};
 
@@ -74,6 +78,7 @@ pub(super) fn build_set_effect() -> ToolDefinition {
                 },
                 "brightness": zone_brightness_schema(),
                 "enabled": zone_power_schema(),
+                "include": zone_include_schema(),
                 "controls": {
                     "type": "object",
                     "description": "Optional effect parameter overrides as key-value pairs",
@@ -102,10 +107,27 @@ pub(super) fn build_set_effect() -> ToolDefinition {
     }
 }
 
+/// A layer starts with its type's defaults. Only the properties being
+/// changed need to be supplied. Keep nested references at the tool root.
+fn optional_layer_fields<T: utoipa::ToSchema>(
+    definitions: &mut serde_json::Map<String, Value>,
+) -> Value {
+    let mut schema = output_schema::<T>();
+    let fields = schema.as_object_mut().expect("layer schema is an object");
+    fields.remove("required");
+    if let Some(Value::Object(nested)) = fields.remove("$defs") {
+        definitions.extend(nested);
+    }
+    schema
+}
+
 pub(super) fn build_add_layer() -> ToolDefinition {
     // Read from the type so the advertised vocabulary cannot drift from
     // the one the daemon decodes.
     let blend_modes = output_schema::<BlendMode>()["enum"].clone();
+    let mut definitions = serde_json::Map::new();
+    let adjust = optional_layer_fields::<LayerAdjust>(&mut definitions);
+    let transform = optional_layer_fields::<LayerTransform>(&mut definitions);
     ToolDefinition {
         name: "add_layer".into(),
         title: "Add Effect Layer".into(),
@@ -122,6 +144,10 @@ pub(super) fn build_add_layer() -> ToolDefinition {
                     "description": "Zone ID, exact name, or unique name substring. Defaults to the primary zone."
                 },
                 "outputs": outputs_schema(),
+                "include": zone_include_schema(),
+                "name": { "type": "string", "pattern": "\\S", "description": "Layer name for display and later selection" },
+                "adjust": adjust,
+                "transform": transform,
                 "blend": {
                     "type": "string",
                     "enum": blend_modes,
@@ -142,9 +168,10 @@ pub(super) fn build_add_layer() -> ToolDefinition {
                 }
             },
             "required": ["effect"],
+            "$defs": definitions,
             "additionalProperties": false
         }),
-        output_schema: output_schema::<ZoneResource>(),
+        output_schema: output_schema::<AddLayerResult>(),
         read_only: false,
         destructive: false,
         idempotent: false,
@@ -222,6 +249,7 @@ pub(super) fn build_set_color() -> ToolDefinition {
                 },
                 "zone_brightness": zone_brightness_schema(),
                 "enabled": zone_power_schema(),
+                "include": zone_include_schema(),
                 "brightness": {
                     "type": "integer",
                     "description": "Solid Color effect intensity (0-100), independent of zone_brightness",
@@ -283,7 +311,7 @@ pub(super) async fn handle_set_effect_with_state(
     )
     .await?;
 
-    serialize_apply_response(applied, state, target_zone.is_some())
+    serialize_apply_response(applied, state, params)
 }
 
 pub(super) async fn handle_add_layer_with_state(
@@ -357,6 +385,9 @@ pub(super) async fn handle_add_layer_with_state(
     layer.blend = blend;
     layer.opacity = opacity;
     layer.scope = scope;
+    layer.name = params["name"].as_str().map(str::to_owned);
+    layer.adjust = layer_fields(params, "adjust")?;
+    layer.transform = layer_fields(params, "transform")?;
     let zone_id = zone.id;
 
     // The zone and outputs were resolved against one read of the scene, so
@@ -364,11 +395,7 @@ pub(super) async fn handle_add_layer_with_state(
     // the write began is refreshed and the same ids tried again.
     let written = retry_resolved_scene_target(
         document.revision,
-        || async {
-            crate::domain::scene_tree::read_document(&state.domains.scene_tree)
-                .await
-                .map(|document| document.revision)
-        },
+        || refresh_zone_revision(state, &zone),
         |expected_revision| {
             let layer = layer.clone();
             async move {
@@ -386,7 +413,11 @@ pub(super) async fn handle_add_layer_with_state(
     .await?
     .map_err(|refusal| crate::domain::scene_tree::layer_error(refusal, zone_id, None))?;
 
-    serialize_result(written.resource())
+    serialize_result(AddLayerResult {
+        zone: edited_zone(written.resource(), params),
+        run_epoch: document.run_epoch,
+        revision: written.commit.revision(),
+    })
 }
 
 pub(super) async fn handle_list_effects_with_state(
@@ -497,7 +528,7 @@ pub(super) async fn handle_set_color_with_state(
     )
     .await?;
 
-    serialize_apply_response(applied, state, target_zone.is_some())
+    serialize_apply_response(applied, state, params)
 }
 
 /// Decode the `controls` argument through the effect's control schema.
@@ -528,6 +559,20 @@ fn decode_argument<T: serde::de::DeserializeOwned>(
         param: param.to_owned(),
         reason: error.to_string(),
     })
+}
+
+fn layer_fields<T: Default + serde::Serialize + serde::de::DeserializeOwned>(
+    params: &Value,
+    key: &str,
+) -> Result<T, ToolError> {
+    let Some(fields) = params[key].as_object() else {
+        return Ok(T::default());
+    };
+    let mut value = serialize_result(T::default())?;
+    for (field, supplied) in fields {
+        value[field] = supplied.clone();
+    }
+    decode_argument(key, &value)
 }
 
 /// One thing an `outputs` entry can name: an output of the zone, or a
@@ -702,15 +747,20 @@ fn parse_transition(value: Option<&Value>) -> Result<(), ToolError> {
 fn serialize_apply_response(
     applied: crate::domain::effect::EffectApplied,
     state: &AppState,
-    scoped: bool,
+    params: &Value,
 ) -> Result<Value, ToolError> {
     serialize_result(ApplyEffectResult {
-        applied: ApplyEffectResponse {
-            zone: crate::domain::scene_tree::zone_resource(&applied.zone, applied.scene),
-            transition: TransitionType::Cut,
-            output: applied.output,
-        },
-        global_state: scoped
+        zone: edited_zone(
+            crate::domain::scene_tree::zone_resource(&applied.zone, applied.scene),
+            params,
+        ),
+        run_epoch: state.scene_manager.run_epoch().to_owned(),
+        revision: applied.commit.revision(),
+        transition: TransitionType::Cut,
+        output: applied.output,
+        global_state: params
+            .get("zone")
+            .is_some()
             .then(|| crate::domain::output::get_output(&state.domains.output).power),
     })
 }

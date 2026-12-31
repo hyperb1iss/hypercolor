@@ -9,7 +9,7 @@ struct Fixture {
     staging: PathBuf,
     blobs: SetupBlobStore,
     registry: Arc<RwLock<EffectRegistry>>,
-    gate: Arc<RwLock<()>>,
+    gate: Arc<RwLock<InstalledPages>>,
     operation: Uuid,
 }
 
@@ -23,7 +23,7 @@ impl Fixture {
             SetupBlobStore::open(temp.path().join("blobs")).expect("valid isolated effect fixture");
         Self {
             registry: Arc::new(RwLock::new(EffectRegistry::new(vec![managed.clone()]))),
-            gate: Arc::new(RwLock::new(())),
+            gate: Arc::default(),
             temp,
             managed,
             staging,

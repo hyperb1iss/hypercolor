@@ -6,8 +6,9 @@ use crate::api::system::{InputStatus, RenderSupervisionStatus};
 
 /// Optional body for `POST /api/v1/diagnose`.
 ///
-/// Omitting `checks` runs the full check set; `system` adds the host
-/// environment section to the report.
+/// Omitting `checks` runs the lightweight checks. Request `memory` explicitly
+/// to profile Servo. Profiling can briefly interrupt HTML rendering.
+/// `system` adds the daemon uptime.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 pub struct DiagnoseRequest {
@@ -59,6 +60,16 @@ pub struct DiagnoseSnapshot {
 pub struct DiagnoseRenderSnapshot {
     pub latest_frame: Option<DiagnoseLatestFrameSnapshot>,
     pub recent_window: DiagnoseRenderWindowSnapshot,
+    /// Process-wide Servo counters. Compare deltas across snapshots to
+    /// distinguish HTML producer stalls from compositor or sampling delays.
+    #[serde(default)]
+    pub servo_soft_stalls_total: u64,
+    #[serde(default)]
+    pub servo_render_cached_frames_total: u64,
+    #[serde(default)]
+    pub servo_render_scene_requests_total: u64,
+    #[serde(default)]
+    pub servo_render_superseded_total: u64,
     /// What consumes rendered frames, and whether the loop parked because
     /// nothing does. Absent from older daemons.
     #[serde(default)]
@@ -139,6 +150,14 @@ pub struct DiagnoseLatestFrameSnapshot {
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 pub struct DiagnoseRenderWindowSnapshot {
     pub frames: u32,
+    /// Compositor frames retaining an effect surface, including intentional
+    /// reuse when a producer runs below the compositor cadence.
+    #[serde(default)]
+    pub retained_effect: u32,
+    #[serde(default)]
+    pub reused_canvas: u32,
+    #[serde(default)]
+    pub zone_composition_skips: u32,
     pub gpu_sample_deferred: u32,
     pub gpu_sample_stale: u32,
     pub gpu_sample_retry_hit: u32,
@@ -206,6 +225,12 @@ pub struct DiagnoseDeviceOutputSnapshot {
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 pub struct DiagnoseDeviceOutputItem {
     pub id: String,
+    /// Registry name when the device is still present.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Rig zone names in layout order. A device can span multiple zones.
+    #[serde(default)]
+    pub zones: Vec<String>,
     pub backend_id: String,
     pub mapped_layout_ids: Vec<String>,
     pub uses_frame_sink: bool,
@@ -217,6 +242,19 @@ pub struct DiagnoseDeviceOutputItem {
     pub fps_target: u32,
     pub frames_received: u64,
     pub accepted: u64,
+    /// Exact duplicates skipped before queue admission plus backend skips.
+    #[serde(default)]
+    pub frames_suppressed: u64,
+    /// Subset skipped after queue admission, such as near-identical WLED frames.
+    #[serde(default)]
+    pub backend_suppressed: u64,
+    /// Cached payloads queued for liveness outside the render frame count.
+    #[serde(default)]
+    pub cached_payload_reassertions: u64,
+    /// Worker fell behind in the latest metrics interval after accounting
+    /// for target cadence and intentional frame suppression.
+    #[serde(default)]
+    pub lagging: bool,
     pub frames_sent: u64,
     pub transport_started: u64,
     pub transport_completed: u64,

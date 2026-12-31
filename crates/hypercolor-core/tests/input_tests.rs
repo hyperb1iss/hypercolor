@@ -3997,10 +3997,13 @@ fn source_resource_scan_health_maps_access_failure_and_recovery() {
     assert_eq!(resource_count, 2);
     assert_eq!(denied_resource_count, 1);
     assert_eq!(denied_partial.code.as_ref(), "access_denied");
-    assert_eq!(
-        denied_partial.remediation.as_deref(),
-        Some("run `just udev-install` and replug or re-login")
-    );
+    let hint = denied_partial
+        .remediation
+        .as_deref()
+        .expect("access guidance");
+    assert!(hint.contains("supported keyboard or mouse"));
+    assert!(hint.contains("just udev-install"));
+    assert!(hint.contains("Other event nodes may stay unreadable"));
 
     let SourceResourceScanHealth::Degraded {
         resource_count,
@@ -4030,10 +4033,7 @@ fn source_resource_scan_health_maps_access_failure_and_recovery() {
     assert_eq!(*denied_resource_count, 1);
     assert_eq!(mixed_partial.code.as_ref(), "access_denied");
     assert!(mixed_partial.message.contains("1 failed to open"));
-    assert_eq!(
-        mixed_partial.remediation.as_deref(),
-        Some("run `just udev-install` and replug or re-login")
-    );
+    assert_eq!(mixed_partial.remediation.as_deref(), Some(hint));
 
     let denied_only = classify_source_resource_scan(0, 3, 0);
     let SourceResourceScanHealth::Unavailable {
@@ -4047,10 +4047,7 @@ fn source_resource_scan_health_maps_access_failure_and_recovery() {
     assert_eq!(*resource_count, 0);
     assert_eq!(*denied_resource_count, 3);
     assert_eq!(denied.code.as_ref(), "access_denied");
-    assert_eq!(
-        denied.remediation.as_deref(),
-        Some("run `just udev-install` and replug or re-login")
-    );
+    assert_eq!(denied.remediation.as_deref(), Some(hint));
 
     let failed_only = classify_source_resource_scan(0, 0, 2);
     let SourceResourceScanHealth::Unavailable {

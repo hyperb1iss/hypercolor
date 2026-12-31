@@ -99,7 +99,13 @@ pub(super) fn build_diagnose() -> ToolDefinition {
         description: "Run the daemon's safe default diagnostics and return canonical checks, summary counts, and the captured status snapshot.".into(),
         input_schema: json!({
             "type": "object",
-            "properties": {},
+            "properties": {
+                "memory": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Also profile Servo memory. This can briefly stall HTML effects."
+                }
+            },
             "additionalProperties": false
         }),
         output_schema: output_schema::<hypercolor_types::api::diagnose::DiagnoseResponse>(),
@@ -264,10 +270,30 @@ pub(super) async fn handle_get_layout_with_state(state: &AppState) -> Result<Val
 }
 
 pub(super) async fn handle_diagnose_with_state(
-    _params: &Value,
+    params: &Value,
     state: &AppState,
 ) -> Result<Value, ToolError> {
-    serialize_result(state.domains.diagnostics.collect_default().await)
+    let memory = match params.get("memory") {
+        None => false,
+        Some(Value::Bool(enabled)) => *enabled,
+        Some(_) => {
+            return Err(ToolError::InvalidParam {
+                param: "memory".to_owned(),
+                reason: "expected a boolean".to_owned(),
+            });
+        }
+    };
+    serialize_result(
+        state
+            .domains
+            .diagnostics
+            .collect_standard(
+                &state.server_identity.version,
+                &state.input_publication_demands,
+                memory,
+            )
+            .await,
+    )
 }
 
 pub(super) fn build_openrgb_status() -> ToolDefinition {

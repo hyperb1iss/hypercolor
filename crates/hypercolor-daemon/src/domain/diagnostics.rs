@@ -1,5 +1,6 @@
 //! Transport-independent daemon diagnostics.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,10 +15,11 @@ use hypercolor_types::api::diagnose::{
     DiagnoseUsbActorSnapshot,
 };
 use hypercolor_types::api::system::{InputStatus, SoftwareConflictsStatus};
-use hypercolor_types::device::USB_OUTPUT_BACKEND_ID;
+use hypercolor_types::device::{DeviceId, USB_OUTPUT_BACKEND_ID};
 use hypercolor_types::host_software::HardwareBrokerReport;
+use hypercolor_types::scene::Zone;
 
-use crate::device_metrics::{DeviceMetrics, DeviceMetricsSnapshot, DeviceMetricsSnapshotStore};
+use crate::device_metrics::{DeviceMetricsSnapshot, DeviceMetricsSnapshotStore};
 use crate::display_frames::DisplayOutputMetricsSnapshot;
 use crate::domain::context::{DeviceContext, PlatformContext};
 use crate::domain::display::DisplayContext;
@@ -25,9 +27,11 @@ use crate::domain::input_status::{actionable_input_diagnostics, input_status_sna
 use crate::domain::output::{OutputContext, RenderLoopStatus};
 use crate::domain::spatial::SpatialService;
 use crate::output_power::{OutputOverride, OutputPowerState};
-use crate::performance::{LatestFrameMetrics, PerformanceSnapshot};
+use crate::performance::{LatestFrameMetrics, PerformanceSnapshot, ServoEffectHealthCounts};
 use crate::render_thread::gpu_errors::GpuErrorTotals;
-use crate::render_thread::{RenderSupervisionSnapshot, RenderThreadPhase};
+use crate::render_thread::{
+    InputPublicationDemandHandle, RenderSupervisionSnapshot, RenderThreadPhase,
+};
 use hypercolor_core::engine::RenderLoopState;
 
 const RENDER_FRAME_STALE_WARNING_MS: f64 = 2_000.0;
@@ -37,14 +41,14 @@ const RENDER_FRAME_STALE_FAIL_MS: f64 = 10_000.0;
 /// healthy loop completes a throttled idle frame at least every quarter
 /// second, so a few seconds of silence means it is wedged or gone.
 pub const RENDER_THREAD_STALL_FAIL: Duration = Duration::from_secs(3);
-const DEFAULT_SAFE_CHECKS: [&str; 8] = [
+// Servo processes memory reports on the same worker as HTML frames.
+const DEFAULT_SAFE_CHECKS: [&str; 7] = [
     "daemon",
     "render",
     "devices",
     "conflicts",
     "config",
     "input",
-    "memory",
     "openrgb",
 ];
 
@@ -151,12 +155,14 @@ impl MacosScreenParityCapability {
 struct DiagnosticsInputs {
     uptime: Duration,
     performance: PerformanceSnapshot,
+    servo: ServoEffectHealthCounts,
     render_loop: RenderLoopStatus,
     usb_actor: UsbActorMetricsSnapshot,
     display_output: DisplayOutputMetricsSnapshot,
     device_metrics: Arc<DeviceMetricsSnapshot>,
     input: InputStatus,
-    tracked_devices: usize,
+    device_names: HashMap<DeviceId, String>,
+    zones: Arc<[Zone]>,
     config_available: bool,
     config_persistence: Option<(PathBuf, ConfigPersistence)>,
     render_supervision: RenderSupervisionSnapshot,
@@ -224,20 +230,35 @@ impl DiagnosticsContext {
         self.authorities.parity.install(handle);
     }
 
-    /// Run the safe default check set.
-    pub async fn collect_default(&self) -> DiagnoseResponse {
-        self.collect(&default_safe_checks(), false).await
+    /// Run the standard checks, optionally requesting a Servo memory profile.
+    pub async fn collect_standard(
+        &self,
+        version: &str,
+        demands: &InputPublicationDemandHandle,
+        memory: bool,
+    ) -> DiagnoseResponse {
+        let mut requested = default_safe_checks();
+        if memory {
+            requested.push("memory".to_owned());
+        }
+        self.collect(&requested, false, version, demands).await
     }
 
     /// Run the requested checks against one consistent set of readings.
-    pub async fn collect(&self, requested: &[String], include_system: bool) -> DiagnoseResponse {
-        let inputs = self.read_inputs().await;
+    pub async fn collect(
+        &self,
+        requested: &[String],
+        include_system: bool,
+        version: &str,
+        demands: &InputPublicationDemandHandle,
+    ) -> DiagnoseResponse {
+        let inputs = self.read_inputs(demands).await;
         let mut snapshot = build_diagnose_snapshot(&inputs);
         let mut checks = Vec::new();
 
         for check in requested {
             match check.as_str() {
-                "daemon" => checks.push(daemon_check()),
+                "daemon" => checks.push(daemon_check(version)),
                 "render" => checks.extend(render_checks(&inputs)),
                 "devices" => {
                     checks.extend(device_checks(&inputs, &snapshot));
@@ -343,10 +364,11 @@ impl DiagnosticsContext {
         })
     }
 
-    async fn read_inputs(&self) -> DiagnosticsInputs {
+    async fn read_inputs(&self, demands: &InputPublicationDemandHandle) -> DiagnosticsInputs {
         DiagnosticsInputs {
             uptime: self.authorities.output.uptime(),
             performance: self.authorities.output.performance_snapshot().await,
+            servo: crate::performance::render_health_counts().servo,
             render_loop: self.authorities.output.render_loop_status().await,
             usb_actor: usb_actor_metrics_snapshot(),
             display_output: self
@@ -357,8 +379,17 @@ impl DiagnosticsContext {
                 .await
                 .metrics_snapshot(),
             device_metrics: self.authorities.device_metrics.load_full(),
-            input: input_status_snapshot(&self.authorities.platform),
-            tracked_devices: self.authorities.devices.device_registry().len().await,
+            input: input_status_snapshot(&self.authorities.platform, demands),
+            device_names: self
+                .authorities
+                .devices
+                .device_registry()
+                .list()
+                .await
+                .into_iter()
+                .map(|device| (device.info.id, device.info.name))
+                .collect(),
+            zones: self.authorities.output.resolved_zones(),
             config_available: self.authorities.platform.config_available(),
             config_persistence: self.authorities.platform.config_persistence(),
             render_supervision: self.authorities.output.render_supervision().snapshot(),
@@ -371,12 +402,12 @@ pub(crate) fn default_safe_checks() -> Vec<String> {
     DEFAULT_SAFE_CHECKS.into_iter().map(str::to_owned).collect()
 }
 
-fn daemon_check() -> DiagnoseCheck {
+fn daemon_check(version: &str) -> DiagnoseCheck {
     DiagnoseCheck {
         category: "system".to_owned(),
         name: "daemon_running".to_owned(),
         status: "pass".to_owned(),
-        detail: env!("CARGO_PKG_VERSION").to_owned(),
+        detail: version.to_owned(),
     }
 }
 
@@ -463,13 +494,15 @@ fn render_checks(inputs: &DiagnosticsInputs) -> Vec<DiagnoseCheck> {
         name: "recent_output_sources".to_owned(),
         status: "pass".to_owned(),
         detail: format!(
-            "frames={}, current_frame={}, published_frame={}, routed_reuse={}, reused_published_frame={}, gpu_sample_stale={}",
+            "frames={}, current_frame={}, published_frame={}, routed_reuse={}, reused_published_frame={}, gpu_sample_stale={}, retained_effect={}, servo_soft_stalls_total={}",
             performance.frame_count,
             performance.pacing.output_current_frame,
             performance.pacing.output_published_frame,
             performance.pacing.output_routed_reuse,
             performance.pacing.output_reused_published_frame,
-            performance.pacing.gpu_sample_stale
+            performance.pacing.gpu_sample_stale,
+            performance.pacing.retained_effect,
+            inputs.servo.soft_stalls_total
         ),
     });
     checks
@@ -693,14 +726,12 @@ fn gpu_errors_check_at(totals: &GpuErrorTotals, now_unix_ms: u64) -> DiagnoseChe
 }
 
 fn device_checks(inputs: &DiagnosticsInputs, snapshot: &DiagnoseSnapshot) -> Vec<DiagnoseCheck> {
-    let count = inputs.tracked_devices;
+    let count = inputs.device_names.len();
     let output_status = if snapshot.device_output.worker_finished_queues > 0
         || snapshot.device_output.errors_total > 0
     {
         "fail"
-    } else if snapshot.device_output.lagging_queues > 0
-        || snapshot.device_output.dropped_frames_total > 0
-    {
+    } else if snapshot.device_output.lagging_queues > 0 {
         "warning"
     } else {
         "pass"
@@ -1003,23 +1034,33 @@ fn build_diagnose_snapshot(inputs: &DiagnosticsInputs) -> DiagnoseSnapshot {
         input: inputs.input.clone(),
         render: build_render_snapshot(
             &inputs.performance,
+            &inputs.servo,
             inputs.render_elapsed_ms(),
             &inputs.render_supervision,
         ),
         usb: build_usb_actor_snapshot(inputs.usb_actor),
         display_output: build_display_output_snapshot(inputs.display_output.clone()),
-        device_output: build_device_output_snapshot(inputs.device_metrics.as_ref()),
+        device_output: build_device_output_snapshot(
+            &inputs.device_metrics,
+            &inputs.device_names,
+            &inputs.zones,
+        ),
         macos_screen_parity: None,
     }
 }
 
 fn build_render_snapshot(
     performance: &PerformanceSnapshot,
+    servo: &ServoEffectHealthCounts,
     render_elapsed_ms: f64,
     supervision: &RenderSupervisionSnapshot,
 ) -> DiagnoseRenderSnapshot {
     let pacing = performance.pacing;
     DiagnoseRenderSnapshot {
+        servo_soft_stalls_total: servo.soft_stalls_total,
+        servo_render_cached_frames_total: servo.render_cached_frames_total,
+        servo_render_scene_requests_total: servo.render_scene_requests_total,
+        servo_render_superseded_total: servo.render_superseded_total,
         output_demand: performance.output_demand.status(),
         latest_frame: performance
             .latest_frame
@@ -1064,6 +1105,9 @@ fn build_render_snapshot(
             }),
         recent_window: DiagnoseRenderWindowSnapshot {
             frames: performance.frame_count,
+            retained_effect: pacing.retained_effect,
+            reused_canvas: pacing.reused_canvas,
+            zone_composition_skips: pacing.zone_composition_skips,
             gpu_sample_deferred: pacing.gpu_sample_deferred,
             gpu_sample_stale: pacing.gpu_sample_stale,
             gpu_sample_retry_hit: pacing.gpu_sample_retry_hit,
@@ -1123,12 +1167,12 @@ fn build_display_output_snapshot(
     }
 }
 
-fn build_device_output_snapshot(metrics: &DeviceMetricsSnapshot) -> DiagnoseDeviceOutputSnapshot {
-    let lagging_queues = metrics
-        .items
-        .iter()
-        .filter(|item| device_output_lagging(item))
-        .count();
+fn build_device_output_snapshot(
+    metrics: &DeviceMetricsSnapshot,
+    names: &HashMap<DeviceId, String>,
+    zones: &[Zone],
+) -> DiagnoseDeviceOutputSnapshot {
+    let lagging_queues = metrics.items.iter().filter(|item| item.lagging).count();
     let worker_finished_queues = metrics
         .items
         .iter()
@@ -1152,6 +1196,17 @@ fn build_device_output_snapshot(metrics: &DeviceMetricsSnapshot) -> DiagnoseDevi
         .iter()
         .map(|item| DiagnoseDeviceOutputItem {
             id: item.id.to_string(),
+            name: names.get(&item.id).cloned(),
+            zones: zones
+                .iter()
+                .filter(|zone| {
+                    zone.layout
+                        .zones
+                        .iter()
+                        .any(|output| item.mapped_layout_ids.contains(&output.device_id))
+                })
+                .map(|zone| zone.name.clone())
+                .collect(),
             backend_id: item.backend_id.clone(),
             mapped_layout_ids: item.mapped_layout_ids.clone(),
             uses_frame_sink: item.uses_frame_sink,
@@ -1163,6 +1218,10 @@ fn build_device_output_snapshot(metrics: &DeviceMetricsSnapshot) -> DiagnoseDevi
             fps_target: item.fps_target,
             frames_received: item.frames_received,
             accepted: item.accepted,
+            frames_suppressed: item.frames_suppressed,
+            backend_suppressed: item.backend_suppressed,
+            cached_payload_reassertions: item.cached_payload_reassertions,
+            lagging: item.lagging,
             frames_sent: item.frames_sent,
             transport_started: item.transport_started,
             transport_completed: item.transport_completed,
@@ -1203,10 +1262,6 @@ fn build_device_output_snapshot(metrics: &DeviceMetricsSnapshot) -> DiagnoseDevi
     }
 }
 
-fn device_output_lagging(item: &DeviceMetrics) -> bool {
-    item.fps_queued > 1.0 && item.fps_sent + 1.0 < item.fps_queued * 0.75
-}
-
 fn frame_age_ms(frame: &LatestFrameMetrics, render_elapsed_ms: f64) -> f64 {
     if frame.timestamp_ms > 0 {
         (render_elapsed_ms - f64::from(frame.timestamp_ms)).max(0.0)
@@ -1231,17 +1286,37 @@ async fn servo_memory_check() -> DiagnoseCheck {
             category: "memory".to_owned(),
             name: "servo_memory".to_owned(),
             status: "pass".to_owned(),
-            detail: format!(
-                "processes={}, reports={}, explicit_bytes={}, non_explicit_bytes={}",
-                snapshot.processes.len(),
-                snapshot.totals.report_count,
-                snapshot.totals.explicit_bytes,
-                snapshot.totals.non_explicit_bytes
-            ),
+            detail: servo_memory_detail(&snapshot),
         },
         Ok(Err(error)) => servo_memory_failure(error.to_string()),
         Err(error) => servo_memory_failure(format!("worker task failed: {error}")),
     }
+}
+
+#[cfg(all(feature = "servo", not(target_os = "windows")))]
+fn servo_memory_detail(snapshot: &hypercolor_core::effect::ServoMemoryReportSnapshot) -> String {
+    use std::fmt::Write;
+
+    let mut detail = format!(
+        "processes={}, reports={}, explicit_bytes={}",
+        snapshot.processes.len(),
+        snapshot.totals.report_count,
+        snapshot.totals.explicit_bytes,
+    );
+    // Servo's non-explicit measurements overlap. In particular, resident
+    // memory also appears as per-segment smaps readings and inside vsize.
+    if let Some(main) = snapshot
+        .processes
+        .iter()
+        .find(|process| process.is_main_process)
+    {
+        for path in ["resident", "pss", "vsize"] {
+            if let Some(report) = main.reports.iter().find(|report| report.path == path) {
+                let _ = write!(detail, ", main_{path}_bytes={}", report.bytes);
+            }
+        }
+    }
+    detail
 }
 
 #[cfg(not(all(feature = "servo", not(target_os = "windows"))))]
@@ -1293,6 +1368,43 @@ mod tests {
 
     #[cfg(all(feature = "servo", not(target_os = "windows")))]
     #[test]
+    fn memory_detail_separates_overlapping_process_measurements() {
+        use hypercolor_core::effect::{
+            ServoMemoryReport, ServoMemoryReportKind, ServoMemoryReportSnapshot,
+            ServoMemoryReportTotals, ServoProcessMemoryReport,
+        };
+        let reports = [
+            ("resident", 100),
+            ("vsize", 900),
+            ("pss", 70),
+            ("resident-according-to-smaps/heap", 50),
+        ]
+        .into_iter()
+        .map(|(path, bytes)| ServoMemoryReport {
+            path: path.to_owned(),
+            path_components: vec![path.to_owned()],
+            kind: ServoMemoryReportKind::NonExplicitSize,
+            bytes,
+        })
+        .collect();
+        let detail = super::servo_memory_detail(&ServoMemoryReportSnapshot {
+            processes: vec![ServoProcessMemoryReport {
+                pid: 1,
+                is_main_process: true,
+                reports,
+                totals: ServoMemoryReportTotals::default(),
+            }],
+            totals: ServoMemoryReportTotals::default(),
+        });
+        assert!(detail.contains("main_resident_bytes=100"));
+        assert!(detail.contains("main_pss_bytes=70"));
+        assert!(detail.contains("main_vsize_bytes=900"));
+        assert!(!detail.contains("non_explicit"));
+        assert!(!detail.contains("smaps"));
+    }
+
+    #[cfg(all(feature = "servo", not(target_os = "windows")))]
+    #[test]
     fn servo_memory_failure_is_a_named_diagnostic_finding() {
         let finding = servo_memory_failure("memory callback failed".to_owned());
 
@@ -1332,6 +1444,9 @@ mod tests {
             transport_declined: 2,
             completed_payload_bytes: 0,
             frames_suppressed: 0,
+            backend_suppressed: 0,
+            cached_payload_reassertions: 0,
+            lagging: false,
             frames_dropped: 0,
             coalesced: 0,
             coalesced_target_cadence: 0,
@@ -1351,10 +1466,14 @@ mod tests {
             display_transport_failed: 0,
         };
 
-        let snapshot = build_device_output_snapshot(&DeviceMetricsSnapshot {
-            taken_at_ms: 0,
-            items: vec![item],
-        });
+        let snapshot = build_device_output_snapshot(
+            &DeviceMetricsSnapshot {
+                taken_at_ms: 0,
+                items: vec![item],
+            },
+            &std::collections::HashMap::new(),
+            &[],
+        );
 
         let item = &snapshot.items[0];
         assert_eq!(item.transport_declined, 2);
@@ -1377,12 +1496,28 @@ mod tests {
                     zone_composition_skips: 2,
                     ..LatestFrameMetrics::default()
                 }),
+                pacing: crate::performance::PacingSummary {
+                    retained_effect: 6,
+                    reused_canvas: 4,
+                    zone_composition_skips: 8,
+                    ..crate::performance::PacingSummary::default()
+                },
                 ..PerformanceSnapshot::default()
+            },
+            &crate::performance::ServoEffectHealthCounts {
+                soft_stalls_total: 9,
+                render_cached_frames_total: 10,
+                ..crate::performance::ServoEffectHealthCounts::default()
             },
             0.0,
             &crate::render_thread::RenderSupervision::detached().snapshot(),
         );
 
+        assert_eq!(snapshot.servo_soft_stalls_total, 9);
+        assert_eq!(snapshot.servo_render_cached_frames_total, 10);
+        assert_eq!(snapshot.recent_window.retained_effect, 6);
+        assert_eq!(snapshot.recent_window.reused_canvas, 4);
+        assert_eq!(snapshot.recent_window.zone_composition_skips, 8);
         let frame = snapshot
             .latest_frame
             .expect("a recorded frame should be reported");

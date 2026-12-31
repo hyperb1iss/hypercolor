@@ -177,6 +177,7 @@ pub fn classify_source_resource_scan(
     access_denied: usize,
     transient_failures: usize,
 ) -> SourceResourceScanHealth {
+    const ACCESS_HINT: &str = "If a supported keyboard or mouse is missing, install Hypercolor's input rules (from source, `just udev-install`), then replug it or sign in again. Other event nodes may stay unreadable.";
     if opened > 0 && access_denied > 0 {
         let failure_suffix = if transient_failures == 0 {
             String::new()
@@ -193,7 +194,7 @@ pub fn classify_source_resource_scan(
                 ),
                 true,
             )
-            .with_remediation("run `just udev-install` and replug or re-login"),
+            .with_remediation(ACCESS_HINT),
         };
     }
     if opened > 0 && transient_failures > 0 {
@@ -229,7 +230,7 @@ pub fn classify_source_resource_scan(
                 format!("{access_denied} input resource(s) are unreadable{failure_suffix}"),
                 true,
             )
-            .with_remediation("run `just udev-install` and replug or re-login"),
+            .with_remediation(ACCESS_HINT),
         };
     }
     if transient_failures > 0 {
