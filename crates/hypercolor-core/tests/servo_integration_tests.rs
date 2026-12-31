@@ -1440,7 +1440,7 @@ fn survives_closing_a_page_while_it_loads() -> Outcome {
     // Nobody waits for this one any more.
     let (viewport, request) = site.visit();
     drop(viewport);
-    let (_, longest_gap) = watch_for(&mut bystander, WATCHED_FOR);
+    let (_, longest_gap) = watch_for(&mut bystander, LONGEST_GAP * 2);
     assert_hangs_up("a page of a removed viewport", request);
     assert!(
         longest_gap < LONGEST_GAP,

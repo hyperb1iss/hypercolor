@@ -723,15 +723,23 @@ fn open_viewport(
     (viewport, frames)
 }
 
-/// Remove a viewport while its page loads.
-fn open_and_remove_viewport(folder: &Path, url: String) {
+/// Remove a viewport once it asked `site` for its page, and return the request.
+fn open_and_remove_viewport(folder: &Path, url: String, site: &TcpListener) -> TcpStream {
     let (mut viewport, mut frames) = open_viewport(folder, url, 0.0);
     let opened = Instant::now();
-    while opened.elapsed() < Duration::from_millis(500) {
+    let request = loop {
+        assert!(
+            opened.elapsed() < PAGE_DEADLINE,
+            "the page to remove was never asked for"
+        );
         let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+        if let Ok((request, _)) = site.accept() {
+            break request;
+        }
         thread::sleep(Duration::from_millis(16));
-    }
+    };
     viewport.destroy();
+    request
 }
 
 fn render_until(
@@ -1148,9 +1156,8 @@ fn a_site_that_never_answers_stops_no_effect() {
             && let Ok((connection, _)) = silent.accept()
         {
             held_open = Some(connection);
-            open_and_remove_viewport(dir.path(), url.clone());
+            let mut removed = open_and_remove_viewport(dir.path(), url.clone(), &silent);
             assert_draws(&bystander);
-            let (mut removed, _) = silent.accept().expect("the removed page was asked for");
             removed.set_nonblocking(false).expect("a blocking request");
             let _ = removed.read(&mut [0; 1024]);
             let page = page_response("<title>removed</title><img src='/picture'>");
