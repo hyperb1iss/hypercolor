@@ -358,7 +358,7 @@ fn launch_services_opens_the_bundle_at_the_path_not_its_identifier() {
         std::fs::write(
             &executable,
             format!(
-                "#!/bin/sh\nprintf %s \"{name}\" > \"{}\"\n",
+                "#!/bin/sh\nprintf %s \"{name} $*\" > \"{}\"\n",
                 marker.display()
             ),
         )
@@ -373,7 +373,9 @@ fn launch_services_opens_the_bundle_at_the_path_not_its_identifier() {
     let _shadow = bundle("first");
     let exact = bundle("second");
 
-    NativeMacosAppHost.open_bundle(&exact).expect("open");
+    NativeMacosAppHost
+        .open_bundle(&exact, &["--one", "--two"])
+        .expect("open");
     let deadline = Instant::now() + Duration::from_secs(30);
     // The shell creates the marker before it writes the name into it.
     let opened = loop {
@@ -383,5 +385,5 @@ fn launch_services_opens_the_bundle_at_the_path_not_its_identifier() {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert_eq!(opened, "second");
+    assert_eq!(opened, "second --one --two");
 }

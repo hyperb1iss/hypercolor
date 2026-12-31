@@ -10,6 +10,11 @@
 //! - `pending`, present while a transaction is open; an app that starts then
 //!   neither starts nor adopts a daemon.
 //!
+//! The app need not stay away for the whole transaction. Once the new daemon
+//! answers, the updater may open the app with
+//! [`MACOS_APP_BESIDE_UPDATE_ARGUMENT`], and that app connects at once while
+//! the updater goes on watching the daemon. Every other start still waits.
+//!
 //! Everything but opening a bundle is plain unix, so the protocol runs
 //! anywhere; the macOS calls sit behind [`MacosAppHost`].
 
@@ -24,7 +29,7 @@ use hypercolor_platform_fs::is_macos_translocated_path;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::model::MacosAppStartupHold;
+use crate::model::{MACOS_APP_BESIDE_UPDATE_ARGUMENT, MacosAppStartupHold};
 use crate::store_io::write_json_atomic;
 use crate::{MAX_MACOS_EXECUTABLE_PATH_BYTES, MacosOwnerExecutionError};
 
@@ -238,12 +243,17 @@ pub trait MacosAppHost {
     ) -> Result<bool, MacosOwnerExecutionError>;
 
     /// Open exactly the bundle at `bundle` through LaunchServices, never
-    /// whichever bundle answers to its identifier.
+    /// whichever bundle answers to its identifier. An app that already runs
+    /// comes forward and never sees `arguments`.
     ///
     /// # Errors
     ///
     /// Returns an error when LaunchServices refuses.
-    fn open_bundle(&mut self, bundle: &Path) -> Result<(), MacosOwnerExecutionError>;
+    fn open_bundle(
+        &mut self,
+        bundle: &Path,
+        arguments: &[&str],
+    ) -> Result<(), MacosOwnerExecutionError>;
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -323,6 +333,31 @@ impl MacosAppControl {
         &self,
         host: &mut impl MacosAppHost,
     ) -> Result<Option<PathBuf>, MacosOwnerExecutionError> {
+        self.relaunch(host, &[])
+    }
+
+    /// [`Self::relaunch_recorded`] for a transaction that is still open and
+    /// whose new daemon already answers: the app connects instead of waiting
+    /// for the update to end.
+    ///
+    /// An updater that then has to stop that daemon asks the app to leave
+    /// again with [`Self::quit_for_update`], which records it anew.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::relaunch_recorded`].
+    pub fn relaunch_beside_update(
+        &self,
+        host: &mut impl MacosAppHost,
+    ) -> Result<Option<PathBuf>, MacosOwnerExecutionError> {
+        self.relaunch(host, &[MACOS_APP_BESIDE_UPDATE_ARGUMENT])
+    }
+
+    fn relaunch(
+        &self,
+        host: &mut impl MacosAppHost,
+        arguments: &[&str],
+    ) -> Result<Option<PathBuf>, MacosOwnerExecutionError> {
         let path = self.root.join(MACOS_APP_RELAUNCH_FILE_NAME);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -332,7 +367,7 @@ impl MacosAppControl {
         let record: RelaunchRecord = serde_json::from_slice(&bytes)
             .map_err(|error| MacosOwnerExecutionError::new(error.to_string()))?;
         validate_relaunch_bundle(&record.bundle)?;
-        host.open_bundle(&record.bundle)?;
+        host.open_bundle(&record.bundle, arguments)?;
         fs::remove_file(&path).map_err(|error| MacosOwnerExecutionError::new(error.to_string()))?;
         Ok(Some(record.bundle))
     }
@@ -444,7 +479,11 @@ impl MacosAppHost for NativeMacosAppHost {
         crate::wait_for_process_exit_within(pid, timeout)
     }
 
-    fn open_bundle(&mut self, bundle: &Path) -> Result<(), MacosOwnerExecutionError> {
-        crate::direct_launchd::open_macos_bundle(bundle)
+    fn open_bundle(
+        &mut self,
+        bundle: &Path,
+        arguments: &[&str],
+    ) -> Result<(), MacosOwnerExecutionError> {
+        crate::direct_launchd::open_macos_bundle(bundle, arguments)
     }
 }

@@ -49,6 +49,12 @@ pub const MACOS_STANDALONE_HANDOVER_TIMEOUT: Duration = Duration::from_mins(1);
 pub(crate) const MACOS_SERVER_SESSION_ID_PREFIX: &str = "hc_session_";
 pub(crate) const MACOS_SERVER_SESSION_ID_BYTES: usize = 16;
 
+/// Tells an app that the open update already runs the daemon to connect to.
+///
+/// An argument rather than state on disk, so nothing is left to mislead
+/// an app that starts after a power cut in the middle of the update.
+pub const MACOS_APP_BESIDE_UPDATE_ARGUMENT: &str = "--beside-update";
+
 /// Why a desktop app that just started leaves every daemon alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
