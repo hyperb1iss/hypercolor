@@ -1399,6 +1399,41 @@ fn make_multi_zone_device_info(
     }
 }
 
+#[test]
+fn placement_checks_use_the_live_logical_ranges_and_physical_device_identity() {
+    let mut manager = BackendManager::new();
+    let device = DeviceId::new();
+    for (id, start) in [("first", 0), ("adjacent", 4), ("overlap", 3)] {
+        manager.map_device_with_segment(id, "usb", device, Some(SegmentRange::new(start, 4)));
+    }
+    manager.map_device("other", "usb", DeviceId::new());
+    let mut routes = manager.output_routes();
+    routes.include_device(
+        "adjacent".into(),
+        &make_multi_zone_device_info(device, 4, 4),
+        None,
+    );
+    let first = make_zone("a", "first", 4);
+    assert!(!routes.overlap(&first, &make_zone("b", "adjacent", 4)));
+    assert!(routes.overlap(&first, &make_zone("c", "overlap", 4)));
+    assert!(!routes.overlap(&first, &make_zone("d", "other", 4)));
+}
+
+#[test]
+fn a_controller_awaiting_topology_still_owns_its_stored_segment() {
+    let mut routes = BackendManager::new().output_routes();
+    let mut info = make_multi_zone_device_info(DeviceId::new(), 0, 0);
+    info.segments.clear();
+    routes.include_device("hub".into(), &info, None);
+    let mut first = make_zone("a", "hub", 4);
+    first.zone_name = Some("Left Keys".into());
+    let mut other = make_zone("b", "hub", 4);
+    other.zone_name.clone_from(&first.zone_name);
+    assert!(routes.overlap(&first, &other));
+    other.zone_name = Some("Right Keys".into());
+    assert!(!routes.overlap(&first, &other));
+}
+
 const LED_PERCEPTUAL_COMPENSATION_STRENGTH: f32 = 0.22;
 const LED_NEUTRAL_COMPENSATION_WEIGHT: f32 = 0.25;
 const LED_HEADROOM_WEIGHT_FLOOR: f32 = 0.1;

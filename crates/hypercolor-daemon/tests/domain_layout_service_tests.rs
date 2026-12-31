@@ -30,6 +30,7 @@ async fn catalog_create_and_update_share_one_durable_transaction() {
         .domains
         .layout
         .update(
+            &state.domains.devices,
             "studio".to_owned(),
             UpdateLayoutRequest {
                 name: Some("Editing Suite".to_owned()),
@@ -83,6 +84,7 @@ async fn catalog_identity_resolution_rejects_ambiguous_names() {
         .domains
         .layout
         .update(
+            &state.domains.devices,
             second.id,
             UpdateLayoutRequest {
                 name: Some("desk".to_owned()),
@@ -185,6 +187,7 @@ async fn catalog_update_publishes_layout_changed_with_the_updated_id() {
         .domains
         .layout
         .update(
+            &state.domains.devices,
             "studio".to_owned(),
             UpdateLayoutRequest {
                 name: Some("Editing Suite".to_owned()),
@@ -210,6 +213,7 @@ async fn catalog_rejected_update_publishes_nothing() {
         .domains
         .layout
         .update(
+            &state.domains.devices,
             "missing".to_owned(),
             UpdateLayoutRequest {
                 name: Some("Nowhere".to_owned()),

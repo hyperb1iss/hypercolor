@@ -2910,6 +2910,9 @@ pub(crate) async fn activate_scene_fenced(
         None => None,
     };
     if let Some(layout) = &named_layout {
+        ctx.layout
+            .validate_layout_change(ctx.scene.layout_runtime(), layout)
+            .await?;
         mutation.realign_primary_layout(layout);
     }
 

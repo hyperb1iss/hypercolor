@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
 use hypercolor_core::bus::HypercolorBus;
+use hypercolor_core::device::manager::OutputRoutes;
 use hypercolor_types::api::layouts::LayoutSummary;
 use hypercolor_types::canvas::SurfaceDescriptor;
 use hypercolor_types::device::DeviceId;
@@ -101,6 +102,44 @@ pub(crate) struct MirroredZoneSave {
     pub(crate) published: bool,
     /// What that publication committed to the scene, when it committed.
     pub(crate) scene_commit: Option<crate::domain::scene::LayoutSceneReceipt>,
+}
+
+/// Check the final partition across all zones. Existing conflicts can be
+/// repaired independently, even when several predate the device's topology.
+pub(super) fn validate_placement_changes<'a>(
+    routes: &OutputRoutes,
+    previous: impl IntoIterator<Item = &'a Output>,
+    candidate: impl IntoIterator<Item = &'a Output>,
+) -> Result<(), DomainError> {
+    let previous: HashMap<_, _> = previous
+        .into_iter()
+        .map(|output| (&output.id, output))
+        .collect();
+    let outputs: Vec<_> = candidate.into_iter().collect();
+    let mut ids = HashSet::with_capacity(outputs.len());
+    for output in &outputs {
+        if !ids.insert(&output.id) {
+            return Err(DomainError::validation(format!(
+                "Output {} is placed more than once.",
+                output.id
+            )));
+        }
+        if previous.get(&output.id).is_some_and(|prior| {
+            prior.shares_segment(output) && prior.led_run() == output.led_run()
+        }) {
+            continue;
+        }
+        if let Some(other) = outputs
+            .iter()
+            .find(|other| other.id != output.id && routes.overlap(output, other))
+        {
+            return Err(DomainError::validation(format!(
+                "{} ({}) and {} ({}) drive the same LEDs. Remove one placement or choose a different segment.",
+                output.name, output.id, other.name, other.id
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -780,6 +819,28 @@ impl LayoutContext {
         self.convergence
             .resolved_layout_device_id(runtime.discovery(), device_info)
             .await
+    }
+
+    /// Placement can precede connection. Complete the live routes with the
+    /// hardware topology discovery used to offer the available segments.
+    pub(crate) async fn output_routes(&self, runtime: &LayoutRuntime) -> OutputRoutes {
+        use hypercolor_core::device::manager::SegmentRange;
+
+        let discovery = runtime.discovery();
+        let mut routes = discovery.backend_manager.lock().await.output_routes();
+        let logical = discovery.logical_devices.read().await.clone();
+        for device in discovery.device_registry.list().await {
+            for entry in logical
+                .values()
+                .filter(|entry| entry.physical_device_id == device.info.id)
+            {
+                let segment = SegmentRange::new(entry.led_start as usize, entry.led_count as usize);
+                routes.include_device(entry.id.clone(), &device.info, Some(segment));
+            }
+            let id = self.resolved_layout_device_id(runtime, &device.info).await;
+            routes.include_device(id, &device.info, None);
+        }
+        routes
     }
 
     pub(crate) async fn layout_outputs_for(

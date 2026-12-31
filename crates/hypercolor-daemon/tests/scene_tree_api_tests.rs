@@ -2460,6 +2460,7 @@ async fn membership_edit_rejects_duplicate_identities_geometry_and_display_targe
         index: 0,
     };
     for targets in [
+        vec![duplicate.clone()],
         vec![duplicate.clone(), duplicate],
         vec![invalid_geometry],
         vec![display_target],
@@ -2487,6 +2488,116 @@ async fn membership_edit_rejects_duplicate_identities_geometry_and_display_targe
         assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(read_document(&app).await["data"], document["data"]);
     }
+}
+
+#[tokio::test]
+async fn membership_checks_the_physical_leds_across_segment_names_and_zones() {
+    use hypercolor_types::device::{
+        ConnectionType, DeviceCapabilities, DeviceColorFormat, DeviceFamily, DeviceId, DeviceInfo,
+        DeviceOrigin, DeviceTopologyHint, SegmentInfo,
+    };
+    use hypercolor_types::spatial::OutputComponent;
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    let info = DeviceInfo {
+        id: DeviceId::new(),
+        name: "Split controller".into(),
+        vendor: "TestVendor".into(),
+        family: DeviceFamily::named("test"),
+        model: None,
+        connection_type: ConnectionType::Network,
+        origin: DeviceOrigin::native("test", "test", ConnectionType::Network),
+        segments: [("Output 1", 8), ("Output 2", 4)]
+            .into_iter()
+            .map(|(name, led_count)| SegmentInfo {
+                name: name.into(),
+                led_count,
+                topology: DeviceTopologyHint::Strip,
+                color_format: DeviceColorFormat::Rgb,
+                layout_hint: None,
+            })
+            .collect(),
+        firmware_version: None,
+        capabilities: DeviceCapabilities {
+            led_count: 12,
+            ..Default::default()
+        },
+    };
+    let device =
+        hypercolor_core::device::DeviceLifecycleManager::canonical_layout_device_id(&info, None);
+    let _ = state.device_registry.add(info).await;
+    // The saved component is as long as Output 2, but sits inside Output 1.
+    let mut old = sample_output("legacy", Some("main"));
+    old.device_id.clone_from(&device);
+    old.attachment = Some(OutputComponent {
+        template_id: "strip".into(),
+        slot_id: "main".into(),
+        instance: 0,
+        led_start: Some(0),
+        led_count: Some(4),
+        led_mapping: None,
+    });
+    seed_tree_with_layout(&state, sample_layout(vec![old.clone()])).await;
+    let created = send(
+        &app,
+        json_request("POST", "/api/v1/scene/zones".into(), json!({"name":"Desk"})),
+    )
+    .await;
+    let desk = body_json(created).await["data"]["id"]
+        .as_str()
+        .expect("desk id")
+        .to_owned();
+    let document = read_document(&app).await;
+    let source = &primary_zone(&document)["id"];
+    let scene = &document["data"]["id"];
+    let revision = document["data"]["revision"].as_u64().expect("revision");
+    let members = format!("/api/v1/scene/zones/{desk}/members");
+    let edit = "/api/v1/scene/members/edit";
+    let mut first = sample_output("first", Some("Output 1"));
+    first.device_id.clone_from(&device);
+    let addition = json!({"after":{"zone_id":desk,"output":first,"index":0}});
+    for request in [
+        json_request(
+            "POST",
+            members.clone(),
+            json!({"device_id":device,"segments":["Output 1"]}),
+        ),
+        json_request(
+            "POST",
+            edit.into(),
+            json!({"scene_id":scene,"assignment":{"device_id":device,"zone_id":source}}),
+        ),
+        json_request(
+            "POST",
+            edit.into(),
+            json!({"scene_id":scene,"changes":[addition]}),
+        ),
+    ] {
+        let denied = send(&app, if_match(request, revision)).await;
+        assert_eq!(denied.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body_json(denied).await.to_string().contains("legacy"));
+        assert_eq!(read_document(&app).await["data"], document["data"]);
+    }
+    let second = send(
+        &app,
+        json_request(
+            "POST",
+            members,
+            json!({"device_id":device,"segments":["Output 2"]}),
+        ),
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::OK);
+    // A single transaction may hand the same LEDs from one member to another.
+    let replace = json!({"scene_id":scene,"changes":[
+        addition, {"before":{"zone_id":source,"output":old,"index":0}}
+    ]});
+    let replaced = send(
+        &app,
+        if_match(json_request("POST", edit.into(), replace), revision + 1),
+    )
+    .await;
+    assert_eq!(replaced.status(), StatusCode::OK);
 }
 
 #[tokio::test]

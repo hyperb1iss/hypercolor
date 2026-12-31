@@ -63,6 +63,7 @@ async fn first_backup_preserves_native_offline_outputs_without_claiming_hardware
         .domains
         .layout
         .update(
+            &source.state.domains.devices,
             layout.id.clone(),
             UpdateLayoutRequest {
                 zones: Some(outputs.clone()),

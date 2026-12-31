@@ -867,14 +867,8 @@ async fn a_save_keeps_stored_layout_edits_that_were_never_applied() {
     assert_eq!(strip_a_in_layout(&published), SAVED_POSITION);
 }
 
-#[tokio::test]
-async fn a_scene_that_names_its_own_layout_takes_it_on_activation() {
-    let rig = rig_with_running_effect().await;
-    let gaming = create_named_scene(&rig, "Gaming").await;
-    let mut own = active_layout();
-    own.id = "layout-gaming".to_owned();
-    own.name = "Gaming".to_owned();
-    own.zones[0].position = NormalizedPosition::new(0.4, 0.6);
+async fn scene_with_stored_layout(rig: &Rig, own: &SpatialLayout) -> String {
+    let gaming = create_named_scene(rig, "Gaming").await;
     rig.state
         .domains
         .layout
@@ -898,6 +892,51 @@ async fn a_scene_that_names_its_own_layout_takes_it_on_activation() {
     )
     .await;
     assert_eq!(replaced.status(), StatusCode::OK);
+    gaming
+}
+
+#[tokio::test]
+async fn switching_to_a_saved_overlap_leaves_the_scene_and_layout_alone() {
+    let rig = rig_with_running_effect().await;
+    let mut own = active_layout();
+    own.id = "layout-gaming".to_owned();
+    // Deleting the active layout selects the first remaining name, ahead
+    // of the default layout in this fixture.
+    own.name = "A conflicting layout".to_owned();
+    own.zones.push(strip("legacy", "ch1"));
+    let gaming = scene_with_stored_layout(&rig, &own).await;
+    let revision = scene_revision(&rig.app).await;
+    let current = rig.state.domains.layout.current();
+    for request in [
+        empty_request("POST", format!("/api/v1/layouts/{}/apply", own.id)),
+        json_request(
+            "POST",
+            format!("/api/v1/scenes/{gaming}/activate"),
+            json!({}),
+        ),
+        empty_request("DELETE", format!("/api/v1/layouts/{ACTIVE_LAYOUT_ID}")),
+    ] {
+        let target = request.uri().clone();
+        let (rejected, published) = send(&rig.state, &rig.app, request).await;
+        assert_eq!(
+            rejected.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{target}"
+        );
+        assert_eq!(published, 0);
+        assert_eq!(scene_revision(&rig.app).await, revision);
+        assert_eq!(rig.state.domains.layout.current(), current);
+    }
+}
+
+#[tokio::test]
+async fn a_scene_that_names_its_own_layout_takes_it_on_activation() {
+    let rig = rig_with_running_effect().await;
+    let mut own = active_layout();
+    own.id = "layout-gaming".to_owned();
+    own.name = "Gaming".to_owned();
+    own.zones[0].position = NormalizedPosition::new(0.4, 0.6);
+    let gaming = scene_with_stored_layout(&rig, &own).await;
     studio_moves_strip_a(&rig).await;
 
     activate(&rig, &gaming).await;
@@ -1049,7 +1088,10 @@ fn as_stored(outputs: &[Output]) -> Vec<Output> {
 /// Send membership changes through the member edit route, fenced by the
 /// revision the editor last saw. Returns the receipt and how many layouts
 /// the edit published through the renderer.
-async fn edit_members(rig: &Rig, changes: serde_json::Value) -> (serde_json::Value, usize) {
+async fn submit_members(
+    rig: &Rig,
+    changes: serde_json::Value,
+) -> (axum::response::Response, usize) {
     let response = rig
         .app
         .clone()
@@ -1067,7 +1109,11 @@ async fn edit_members(rig: &Rig, changes: serde_json::Value) -> (serde_json::Val
         header::IF_MATCH,
         format!("\"{revision}\"").parse().expect("valid If-Match"),
     );
-    let (edited, published) = send(&rig.state, &rig.app, request).await;
+    send(&rig.state, &rig.app, request).await
+}
+
+async fn edit_members(rig: &Rig, changes: serde_json::Value) -> (serde_json::Value, usize) {
+    let (edited, published) = submit_members(rig, changes).await;
     let status = edited.status();
     let body = body_json(edited).await;
     assert_eq!(status, StatusCode::OK, "the member edit answered {body}");
@@ -1216,6 +1262,53 @@ async fn a_light_unassigned_from_a_followed_zone_stays_in_the_rig_and_returns_at
 }
 
 #[tokio::test]
+async fn a_layout_cannot_save_or_preview_an_output_twice() {
+    let rig = rig_with_running_effect().await;
+    let original = stored_active_layout(&rig);
+    let published = rig.state.domains.layout.current();
+    for id in ["strip-a", "other-id"] {
+        let mut layout = published.clone();
+        layout.zones.push(strip(id, "ch1"));
+        for request in [
+            json_request(
+                "PUT",
+                format!("/api/v1/layouts/{ACTIVE_LAYOUT_ID}"),
+                json!({"zones":layout.zones}),
+            ),
+            json_request(
+                "PUT",
+                "/api/v1/layouts/active/preview".into(),
+                json!(layout),
+            ),
+        ] {
+            let (response, publications) = send(&rig.state, &rig.app, request).await;
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(publications, 0);
+            assert_eq!(stored_active_layout(&rig), original);
+            assert_eq!(rig.state.domains.layout.current(), published);
+        }
+    }
+}
+
+#[tokio::test]
+async fn replacing_an_unassigned_light_does_not_bring_it_back_on_realign() {
+    let rig = rig_with_running_effect().await;
+    unassign(&rig, "strip-b").await;
+    assign(&rig, &strip("replacement", "ch2"), 1).await;
+
+    assert_eq!(
+        output_ids(&stored_active_layout(&rig)),
+        ["strip-a", "replacement"]
+    );
+    assert_eq!(
+        output_ids(&rig.state.domains.layout.current()),
+        ["strip-a", "replacement"]
+    );
+    reapply_active_layout(&rig).await;
+    assert_eq!(ids(&live_members(&rig).await), ["strip-a", "replacement"]);
+}
+
+#[tokio::test]
 async fn a_member_edit_lands_in_the_active_layout_and_its_store_in_one_commit() {
     let rig = rig_with_running_effect().await;
     let revision = scene_revision(&rig.app).await;
@@ -1304,6 +1397,28 @@ async fn undoing_a_light_unassignment_restores_the_zone_and_never_moves_the_layo
     assert_eq!(rig.state.domains.layout.current(), layout_before);
     assert_eq!(stored_active_layout(&rig).zones, as_stored(&before));
     assert_members_survive_every_realign(&rig, &gaming, &["strip-a", "strip-b"]).await;
+}
+
+#[tokio::test]
+async fn a_member_edit_cannot_overlap_an_unapplied_layout_edit() {
+    let rig = rig_with_running_effect().await;
+    let mut zones = active_layout().zones;
+    zones.push(strip("held-back", "ch7"));
+    store_layout_edit(&rig, json!({"zones":zones})).await;
+    let stored = stored_active_layout(&rig);
+    let published = rig.state.domains.layout.current();
+    let revision = scene_revision(&rig.app).await;
+    let zone = primary_zone(&rig.app).await;
+    let (response, publications) = submit_members(
+        &rig,
+        json!([{"after": {"zone_id":zone["id"],"index":2,"output":strip("other", "ch7")}}]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(publications, 0);
+    assert_eq!(scene_revision(&rig.app).await, revision);
+    assert_eq!(stored_active_layout(&rig), stored);
+    assert_eq!(rig.state.domains.layout.current(), published);
 }
 
 #[tokio::test]

@@ -1014,13 +1014,14 @@ async fn commit_membership(
 ) -> Result<ZoneWritten, DomainError> {
     let follows_active_layout = followed_primary_zone(&mutation) == Some(zone.id);
     let zone = mutation.settled_resource(zone);
-    let commit = if follows_active_layout {
-        ctx.layout
-            .commit_member_edit_under_guard(&layout_guard, mutation, &left, &placed)
-            .await?
-    } else {
-        ctx.scene.commit(mutation).await?
-    };
+    let commit = commit_member_changes(
+        ctx,
+        &layout_guard,
+        mutation,
+        previous,
+        follows_active_layout.then_some((left, placed)),
+    )
+    .await?;
     // Connectivity convergence takes the guard itself.
     drop(layout_guard);
     ctx.scene.save_runtime_session().await;
@@ -1473,6 +1474,37 @@ pub(super) fn scene_commit_was_superseded(error: &DomainError) -> bool {
 }
 
 // ── Member resolution ────────────────────────────────────────────────────
+
+type MemberLayoutEdit = (Vec<String>, Vec<(usize, Output)>);
+
+/// Both assignment and receipt replay preserve hardware bindings for ids
+/// already in the rig. Check additions against the final partition, so an
+/// atomic replacement works and an old conflict never prevents its repair.
+async fn commit_member_changes(
+    ctx: &SceneTreeContext,
+    guard: &LayoutUpdateGuard,
+    mutation: SceneMutation,
+    previous: &[ZoneRecord],
+    layout_edit: Option<MemberLayoutEdit>,
+) -> Result<SceneCommit, DomainError> {
+    let routes = ctx.layout.output_routes(ctx.scene.layout_runtime()).await;
+    super::layout::validate_placement_changes(
+        &routes,
+        previous.iter().flat_map(|zone| &zone.layout.zones),
+        mutation
+            .scenes()
+            .zone_records()
+            .iter()
+            .flat_map(|zone| &zone.layout.zones),
+    )?;
+    if let Some((left, placed)) = layout_edit {
+        ctx.layout
+            .commit_member_edit_under_guard(guard, mutation, &left, &placed, &routes)
+            .await
+    } else {
+        ctx.scene.commit(mutation).await
+    }
+}
 
 /// Resolve the requested segments against the scene, falling back to
 /// the outputs minted from the connected device.

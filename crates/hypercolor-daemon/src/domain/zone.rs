@@ -235,7 +235,7 @@ async fn delete_zone_workflow(
 
     let commit = ctx
         .layout()
-        .commit_followed_zone_under_guard(&layout_guard, mutation, &zone)
+        .commit_followed_zone_under_guard(&layout_guard, mutation, &zone, ctx.layout_runtime())
         .await?;
     // Connectivity convergence takes the guard itself.
     drop(layout_guard);

@@ -10271,6 +10271,7 @@ async fn layout_update_store_failure_publishes_nothing() {
         .domains
         .layout
         .update(
+            &state.domains.devices,
             kept.id.clone(),
             hypercolor_types::api::layouts::UpdateLayoutRequest {
                 name: Some("Renamed".to_owned()),

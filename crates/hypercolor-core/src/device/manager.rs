@@ -39,6 +39,7 @@ pub use display_output::{
 };
 use output_coordinator::DeviceOutputCoordinator;
 pub use output_coordinator::DirectControlGuard;
+pub use routing::OutputRoutes;
 use routing::{DeviceMapping, RoutingPlan};
 pub use scene_fade::SceneFade;
 use scene_fade::SceneLeds;

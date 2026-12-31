@@ -65,6 +65,7 @@ async fn forgetting_absent_controller_prunes_default_and_saved_scenes_and_layout
             .domains
             .layout
             .update(
+                &state.domains.devices,
                 layout.id.clone(),
                 UpdateLayoutRequest {
                     zones: Some(outputs.clone()),
@@ -341,6 +342,7 @@ async fn forgetting_controller_preserves_unsaved_live_layout_outputs() {
         .domains
         .layout
         .update(
+            &state.domains.devices,
             saved.id.clone(),
             UpdateLayoutRequest {
                 zones: Some(vec![

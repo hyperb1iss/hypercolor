@@ -66,7 +66,12 @@ pub async fn update_layout(
     ApiPath(id): ApiPath<String>,
     ApiJson(body): ApiJson<UpdateLayoutRequest>,
 ) -> Response {
-    match state.domains.layout.update(id, body).await {
+    match state
+        .domains
+        .layout
+        .update(&state.domains.devices, id, body)
+        .await
+    {
         Ok(summary) => envelope::ok(summary),
         Err(error) => error.into_response(),
     }

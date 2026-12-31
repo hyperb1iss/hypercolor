@@ -27,6 +27,55 @@ pub(super) struct DeviceMapping {
     pub(super) physical_led_count: Option<usize>,
 }
 
+/// A snapshot of the LED destinations used to check placement edits without
+/// holding up frame delivery. A device can be placed before its first connect.
+pub struct OutputRoutes(HashMap<String, DeviceMapping>);
+
+impl OutputRoutes {
+    /// Fill in a discovered device if it has no live route yet.
+    pub fn include_device(
+        &mut self,
+        layout_id: String,
+        info: &DeviceInfo,
+        segment: Option<SegmentRange>,
+    ) {
+        self.0.entry(layout_id).or_insert_with(|| {
+            let physical_led_count = device_output_len(info);
+            DeviceMapping {
+                backend_id: info.origin.backend_id.clone(),
+                device_id: info.id,
+                segment: segment.or_else(|| physical_led_count.map(|n| SegmentRange::new(0, n))),
+                zone_segments: device_segments_from_device_info(info),
+                physical_led_count,
+            }
+        });
+    }
+
+    /// Whether two placements drive any of the same physical LEDs. For an
+    /// unknown device only the stored segment and component runs are known.
+    #[must_use]
+    pub fn overlap(&self, left: &Output, right: &Output) -> bool {
+        if !is_led_sampled_zone(left) || !is_led_sampled_zone(right) {
+            return false;
+        }
+        let (Some(a), Some(b)) = (self.0.get(&left.device_id), self.0.get(&right.device_id)) else {
+            return left.shares_leds(right);
+        };
+        if a.device_id != b.device_id || a.backend_id != b.backend_id {
+            return false;
+        }
+        // Some controllers report no LEDs until the first connection.
+        if a.physical_led_count == Some(0) || b.physical_led_count == Some(0) {
+            return left.shares_leds(right);
+        }
+        match (routed_range(left, a), routed_range(right, b)) {
+            (Some(first), Some(second)) => ranges_overlap(first, second),
+            // An unsegmented route takes the entire output buffer.
+            _ => true,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct RoutingPlan {
     pub(super) layout_signature: u64,
@@ -68,6 +117,12 @@ pub(super) struct OrderedZoneRoute {
 }
 
 impl BackendManager {
+    /// Capture the mappings behind the current frame routes.
+    #[must_use]
+    pub fn output_routes(&self) -> OutputRoutes {
+        OutputRoutes(self.device_map.clone())
+    }
+
     pub(super) fn invalidate_routing_plan(&mut self) {
         self.routing_mapping_generation = self.routing_mapping_generation.saturating_add(1);
         self.routing_plan = None;
