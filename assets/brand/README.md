@@ -25,7 +25,7 @@ uv run assets/brand/build.py installer   # Windows installer art, from master/
 uv run assets/brand/build.py tray        # tray icons, from master/
 ```
 
-The three named stages work from a plain checkout. Each also copies its results into
+The named stages work from a plain checkout. Each also copies its results into
 `crates/hypercolor-app/icons/`, where Tauri reads them, so commit the changes
 there. Of the tray icons, only the plain one for the macOS menu bar is copied. `just mac-icons` runs the first one.
 
