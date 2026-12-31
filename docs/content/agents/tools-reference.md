@@ -417,6 +417,7 @@ Deletes one experiment. Pass the private `cleanup_token` returned by `create_sce
 daemon restart. Deactivate the scene first. Remove scenes before their effects.
 The call refuses a scene you have renamed or edited since the agent last changed it. It also
 refuses an effect whose file changed or that a scene, playlist, favorite or preset still uses.
+Hypercolor can't tell two local agents apart, so one's edits count as the other's.
 A successful call returns `removed_id` and consumes the token.
 
 ---

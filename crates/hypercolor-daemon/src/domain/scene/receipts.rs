@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hypercolor_core::scene::SceneManager;
-use hypercolor_types::scene::{Scene, SceneId, ZoneId, ZoneLook};
+use hypercolor_types::scene::{Scene, SceneId, ZoneId, ZoneLook, ZoneRole};
 use uuid::Uuid;
 
 use super::{SceneRevision, SceneService};
@@ -32,29 +32,35 @@ pub(crate) async fn written_by<F: Future>(author: EffectAuthor, work: F) -> F::O
     WRITER.scope(author, work).await
 }
 
-/// What somebody authored in a scene. Its zones also carry the rig's names,
-/// members and layout, and those change in every scene at once whenever the
-/// rig does.
+/// What somebody authored in a scene.
+///
+/// Its LED zones also carry the rig's names, members and layout, and those
+/// change in every scene at once whenever the rig does, so only their looks
+/// count. A screen's stored zone has no rig record: all of it is the scene's.
 #[derive(PartialEq)]
 struct Authored {
+    /// The scene, with no zones but its screens'.
     scene: Scene,
     looks: HashMap<ZoneId, ZoneLook>,
 }
 
 impl Authored {
     fn of(scene: &Scene) -> Self {
-        Self {
+        let mut authored = Self {
             scene: Scene {
-                zones: Vec::new(),
                 zones_revision: 0,
                 ..scene.clone()
             },
-            looks: scene
-                .zones
-                .iter()
-                .map(|zone| (zone.id, zone.look()))
-                .collect(),
-        }
+            looks: HashMap::new(),
+        };
+        authored.scene.zones.retain(|zone| {
+            let screen = zone.role == ZoneRole::Display;
+            if !screen {
+                authored.looks.insert(zone.id, zone.look());
+            }
+            screen
+        });
+        authored
     }
 }
 

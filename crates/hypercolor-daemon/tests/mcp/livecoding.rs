@@ -337,6 +337,72 @@ async fn cleanup_leaves_a_scene_the_owner_has_changed() {
     }
 }
 
+/// A screen no zone places keeps its face in a stored zone of the scene, and
+/// how that face blends is written there and nowhere else.
+#[tokio::test]
+async fn cleanup_leaves_a_scene_whose_screen_the_owner_has_changed() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    seed_zone_rig(&state).await;
+    let device = super::insert_test_display_device(&state, "LCD").await;
+    let face = super::insert_test_display_face_effect(&state, "Clock").await;
+    let (client, base) = spawn_router(api::build_router(Arc::clone(&state), None)).await;
+    for (name, change) in [
+        ("Untouched", None),
+        ("Faded", Some(json!({"opacity":0.5}))),
+        ("Blended", Some(json!({"blend_mode":"tint"}))),
+    ] {
+        // A scene speaks for a screen only when it covers every zone.
+        let created = execute_tool_with_state("create_scene", &json!({"name":name}), &state)
+            .await
+            .expect("create");
+        let id = json!({"name":created["scene_id"]});
+        execute_tool_with_state("activate_scene", &id, &state)
+            .await
+            .expect("activate");
+        execute_tool_with_state(
+            "set_display_face",
+            &json!({"device":device.to_string(),"effect_id":face.id,"scope":"scene"}),
+            &state,
+        )
+        .await
+        .expect("the agent's own face");
+        assert!(
+            scene_named(&state, name)
+                .await
+                .display_zone_for(device)
+                .is_some()
+        );
+        if let Some(change) = &change {
+            let saved = client
+                .patch(format!("{base}/api/v1/displays/{device}/face/composition"))
+                .json(change)
+                .send()
+                .await
+                .expect("change the screen");
+            assert_eq!(saved.status().as_u16(), 200, "{:?}", saved.text().await);
+        }
+        execute_tool_with_state("deactivate_scene", &id, &state)
+            .await
+            .expect("deactivate");
+        let cleanup = execute_tool_with_state(
+            "cleanup",
+            &json!({"cleanup_token":created["cleanup_token"]}),
+            &state,
+        )
+        .await;
+        if change.is_none() {
+            cleanup.expect("the agent's own scene");
+            continue;
+        }
+        let refusal = cleanup.expect_err("the owner's version stays");
+        assert!(
+            refusal.to_string().contains("Someone else"),
+            "{name}: {refusal}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn renaming_a_zone_leaves_a_scene_with_its_creator() {
     let (state, _tmp) = isolated_state_with_tempdir();
