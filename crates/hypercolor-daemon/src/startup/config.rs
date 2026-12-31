@@ -70,13 +70,15 @@ pub(crate) fn normalize_daemon_driver_configs(config: &mut HypercolorConfig) {
     network::normalize_builtin_driver_config_entries(config);
 }
 
-pub(super) fn resolve_server_identity(config: &HypercolorConfig) -> Result<ServerIdentity> {
+pub(super) fn resolve_server_identity(
+    config: &HypercolorConfig,
+    reported_hostname: fn() -> Option<String>,
+) -> Result<ServerIdentity> {
     let instance_id = load_or_create_instance_id()?;
-    let instance_name = config
-        .network
-        .instance_name
-        .clone()
-        .unwrap_or_else(default_instance_name);
+    let instance_name = config.network.instance_name.clone().unwrap_or_else(|| {
+        first_usable_name([env_hostname, configured_hostname, reported_hostname])
+            .unwrap_or_else(|| DEFAULT_INSTANCE_NAME.to_owned())
+    });
 
     Ok(ServerIdentity {
         instance_id,
@@ -112,18 +114,37 @@ fn load_or_create_instance_id() -> Result<String> {
     Ok(instance_id)
 }
 
-fn default_instance_name() -> String {
-    env_hostname()
-        .or_else(os_hostname)
-        .unwrap_or_else(|| DEFAULT_INSTANCE_NAME.to_owned())
+/// The first of `sources` that names the host. A source that only says
+/// `localhost` does not hide the ones after it.
+fn first_usable_name<const N: usize>(sources: [fn() -> Option<String>; N]) -> Option<String> {
+    sources
+        .into_iter()
+        .find_map(|source| source().and_then(|host| instance_name_from_host(&host)))
 }
 
-/// Every host name this machine reports, for the names a keyless request
-/// may call the daemon by.
+/// The name people know a host by: macOS reports `studio.local`, and a host
+/// nobody named reports `localhost`.
+fn instance_name_from_host(host: &str) -> Option<String> {
+    let host = host.trim().trim_end_matches('.');
+    let name = match host.len().checked_sub(".local".len()) {
+        Some(end) if host.is_char_boundary(end) && host[end..].eq_ignore_ascii_case(".local") => {
+            &host[..end]
+        }
+        _ => host,
+    };
+    let unnamed = name.is_empty()
+        || name.eq_ignore_ascii_case("localhost")
+        || name.to_ascii_lowercase().starts_with("localhost.");
+    (!unnamed).then(|| name.to_owned())
+}
+
+/// Every host name this machine was given, for the names a keyless request
+/// may call the daemon by. Never the name it merely answers to: a network can
+/// assign that one.
 pub(crate) fn system_host_names() -> Vec<String> {
     let mut names = env_hostname()
         .into_iter()
-        .chain(os_hostname())
+        .chain(configured_hostname())
         .collect::<Vec<_>>();
     names.dedup();
     names
@@ -142,8 +163,9 @@ fn env_hostname() -> Option<String> {
     })
 }
 
+/// The name an administrator gave this host.
 #[cfg(unix)]
-fn os_hostname() -> Option<String> {
+fn configured_hostname() -> Option<String> {
     std::fs::read_to_string("/etc/hostname")
         .ok()
         .and_then(|value| {
@@ -157,6 +179,45 @@ fn os_hostname() -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn os_hostname() -> Option<String> {
+fn configured_hostname() -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_usable_name, instance_name_from_host};
+
+    #[test]
+    fn a_host_is_named_the_way_people_know_it() {
+        for (host, name) in [
+            ("studio.local", Some("studio")),
+            ("Studio.LOCAL.", Some("Studio")),
+            ("studio", Some("studio")),
+            ("studio.example.com", Some("studio.example.com")),
+            ("localhost", None),
+            ("localhost.localdomain", None),
+            (".local", None),
+            (" ", None),
+        ] {
+            assert_eq!(instance_name_from_host(host).as_deref(), name, "{host:?}");
+        }
+    }
+
+    #[test]
+    fn a_source_without_a_usable_name_gives_way_to_the_next() {
+        let given = || Some("studio".to_owned());
+        let reported = || Some("desk.local".to_owned());
+        let localhost = || Some("localhost".to_owned());
+        let missing = || None;
+
+        assert_eq!(
+            first_usable_name([given, reported]).as_deref(),
+            Some("studio")
+        );
+        assert_eq!(
+            first_usable_name([localhost, missing, reported]).as_deref(),
+            Some("desk")
+        );
+        assert_eq!(first_usable_name([localhost, missing]), None);
+    }
 }
