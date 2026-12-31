@@ -136,6 +136,8 @@ every rule below; copy it rather than starting blank.
   callback are swallowed without reaching the console, so keep them trivial.
 - **Animate on elapsed time.** The render loop shifts between 10 and 60 fps
   under load; use the `requestAnimationFrame` timestamp and clamp the step.
+- **WebGL keeps the last picture.** The engine turns `preserveDrawingBuffer` on for every
+  page, so call `gl.clear` yourself unless each frame covers the whole canvas.
 - **Audio needs an explicit opt-in:** `<meta audio-reactive="true">`, then
   `window.engine.audio` (`levelLinear`, `bass`, `beat`, `beatPulse`,
   `frequency`). The daemon does not infer it from your script.

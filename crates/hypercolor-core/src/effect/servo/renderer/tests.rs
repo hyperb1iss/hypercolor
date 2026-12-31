@@ -618,6 +618,55 @@ fn fixed_animation_cadence_stays_precise_after_long_uptime() {
     assert!(cadence.render_due(Some(last_submit), last_submit + 1.0 / 30.0));
 }
 
+/// Submit times of a capped page on a render loop whose ticks land at
+/// `tick_secs`.
+fn submit_times(cadence: AnimationCadence, tick_secs: impl Iterator<Item = f64>) -> Vec<f64> {
+    let mut anchor = None;
+    let mut submits = Vec::new();
+    for now in tick_secs {
+        if cadence.render_due(anchor, now) {
+            anchor = Some(cadence.submit_anchor(anchor, now));
+            submits.push(now);
+        }
+    }
+    submits
+}
+
+#[test]
+fn fixed_animation_cadence_holds_its_rate_on_a_jittery_loop() {
+    // Ticks wake up to 0.6 ms either side of the 60 fps grid.
+    let jitter_ms = [0.0, 0.4, -0.5, 0.2, 0.6, -0.3, -0.6, 0.1];
+    let ticks = (0..600_u32)
+        .zip(jitter_ms.into_iter().cycle())
+        .map(|(tick, jitter)| f64::from(tick) / 60.0 + jitter / 1000.0);
+
+    let submits = submit_times(AnimationCadence::Fixed(30), ticks);
+
+    assert_eq!(submits.len(), 300, "ten seconds at 30 fps");
+    assert!(
+        submits.windows(2).all(|pair| pair[1] - pair[0] < 0.035),
+        "a frame slipped a whole render tick"
+    );
+}
+
+#[test]
+fn fixed_animation_cadence_averages_its_rate_between_loop_ticks() {
+    let ticks = (0..450_u32).map(|tick| f64::from(tick) / 45.0);
+
+    let submits = submit_times(AnimationCadence::Fixed(30), ticks);
+
+    assert!((299..=301).contains(&submits.len()), "{}", submits.len());
+}
+
+#[test]
+fn fixed_animation_cadence_does_not_burst_after_a_stall() {
+    let ticks = [0.0, 1.0, 1.0 + 1.0 / 60.0, 1.0 + 2.0 / 60.0];
+
+    let submits = submit_times(AnimationCadence::Fixed(30), ticks.into_iter());
+
+    assert_eq!(submits, [0.0, 1.0, 1.0 + 2.0 / 60.0]);
+}
+
 #[test]
 fn take_pending_scripts_preserves_capacity() {
     let mut renderer = ServoRenderer::new();

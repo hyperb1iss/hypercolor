@@ -109,6 +109,22 @@ pub(in crate::effect::servo) fn cleanup_runtime_html_path(path: &Path) {
     }
 }
 
+/// Makes every WebGL canvas on the page keep its drawing buffer.
+///
+/// Servo clears a plain drawing buffer right after it swaps one, and nothing
+/// makes that clear wait for a paint that still reads the surface. On a busy
+/// GPU the paint then captures solid black. A kept buffer holds the last
+/// picture instead, so the same race repeats a frame nobody can see. Asking
+/// the page to opt in covers only pages that know to, and libraries pass an
+/// explicit `false`, so the context itself is created with the buffer kept.
+const KEEP_DRAWING_BUFFER_SCRIPT: &str = r"  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, attributes) {
+    if (!/^(experimental-)?webgl2?$/.test(type)) return getContext.apply(this, arguments);
+    const kept = Object.create(Object(attributes), { preserveDrawingBuffer: { value: true } });
+    return getContext.call(this, type, kept);
+  };
+";
+
 fn build_control_preamble_script(
     controls: &HashMap<String, ControlValue>,
     host_driven_animation: bool,
@@ -119,10 +135,7 @@ fn build_control_preamble_script(
 
     let mut script = String::from("(function(){\n");
     script.push_str("  window.__hypercolorCaptureMode = true;\n");
-    // The worker paints and reads back even when the page's animation frame
-    // has not landed yet, and that capture must repeat the last WebGL frame
-    // rather than show the page background behind a cleared buffer.
-    script.push_str("  window.__hypercolorPreserveDrawingBuffer = true;\n");
+    script.push_str(KEEP_DRAWING_BUFFER_SCRIPT);
     if host_driven_animation {
         script.push_str("  window.__hypercolorHostDrivenAnimation = true;\n");
     }
@@ -133,7 +146,6 @@ fn build_control_preamble_script(
     }
     script.push_str("  if (typeof globalThis === 'object' && globalThis !== null) {\n");
     script.push_str("    globalThis.__hypercolorCaptureMode = true;\n");
-    script.push_str("    globalThis.__hypercolorPreserveDrawingBuffer = true;\n");
     if host_driven_animation {
         script.push_str("    globalThis.__hypercolorHostDrivenAnimation = true;\n");
     }
@@ -235,9 +247,8 @@ mod tests {
         assert!(script.contains("globalThis[\"color\"] = \"#00ffaa\""));
         assert!(script.contains("globalThis[\"overlay\"] = \"#4080bf\""));
         assert!(script.contains("window.__hypercolorCaptureMode = true"));
-        assert!(script.contains("window.__hypercolorPreserveDrawingBuffer = true"));
+        assert!(script.contains("preserveDrawingBuffer: { value: true }"));
         assert!(script.contains("globalThis.__hypercolorCaptureMode = true"));
-        assert!(script.contains("globalThis.__hypercolorPreserveDrawingBuffer = true"));
         assert!(!script.contains("__hypercolorHostDrivenAnimation"));
     }
 
@@ -311,7 +322,7 @@ mod tests {
         let runtime_html =
             std::fs::read_to_string(&runtime_path).expect("runtime html should be readable");
         assert!(runtime_html.contains("window.__hypercolorCaptureMode = true"));
-        assert!(runtime_html.contains("window.__hypercolorPreserveDrawingBuffer = true"));
+        assert!(runtime_html.contains("preserveDrawingBuffer: { value: true }"));
         assert!(runtime_html.contains("window.__hypercolorHostDrivenAnimation = true"));
         assert!(
             runtime_html.find("window.__hypercolorHostDrivenAnimation = true")

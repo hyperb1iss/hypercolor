@@ -210,7 +210,7 @@ Read it in every frame. The fields have the same names and meanings as on the [a
 
 ## WebGL
 
-Call `canvas.getContext("webgl2")` and write shaders as in any web page. Create the context with `preserveDrawingBuffer: true` if your page does not redraw everything in each frame. The [GLSL page](@/effects/glsl-effects.md) has advice for shaders on LEDs, but its uniforms come from the SDK. In your own page you set them yourself.
+Call `canvas.getContext("webgl2")` and write shaders as in any web page. Hypercolor keeps the picture from one frame to the next, whatever you pass for `preserveDrawingBuffer`, so call `gl.clear` yourself if your page does not redraw everything in each frame. The [GLSL page](@/effects/glsl-effects.md) has advice for shaders on LEDs, but its uniforms come from the SDK. In your own page you set them yourself.
 
 ## Bringing a LightScript effect
 
