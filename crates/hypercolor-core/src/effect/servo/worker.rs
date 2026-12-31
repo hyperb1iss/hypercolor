@@ -14,8 +14,8 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -99,11 +99,12 @@ pub use shared::{
 pub(super) use wake::ServoWakeSignal;
 use wake::{ServoEventLoopWaker, WakingSender};
 
+/// How long a page may take to load by itself. Pages that load together share
+/// the clock, see [`ServoWorkerRuntime::charge_loads`].
 const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
-/// A web page's share of the one worker. Every other page waits meanwhile.
 const URL_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
-/// Every other page waits meanwhile, so a page that is busy for longer has to
-/// be asked again later.
+/// How long a page gets to run a script of ours. Every other page waits
+/// meanwhile, except for the script that asks whether a page is busy.
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(250);
 /// Longest a tick waits for an animating page to publish its pending frame.
 /// The cap bounds the cost of a tick where the page draws nothing.
@@ -339,6 +340,50 @@ fn log_servo_render_stage_timings(
     );
 }
 
+/// Where the result of a script lands while Servo's event loop spins.
+type ScriptResult = Rc<RefCell<Option<Result<JSValue, JavaScriptEvaluationError>>>>;
+
+/// A load that somebody waits for. The worker serves the other sessions
+/// meanwhile and holds back the work for this one.
+struct PendingLoad {
+    step: LoadStep,
+    time_left: Duration,
+    response_tx: SyncSender<Result<()>>,
+}
+
+/// What a session waits for, with what it takes to go on afterwards.
+enum LoadStep {
+    /// The blank document of a new session.
+    Open,
+    Effect {
+        url: Url,
+    },
+    /// A web page, for as long as `wanted` is there.
+    Web {
+        url: Url,
+        page: Arc<ChosenPage>,
+        wanted: Weak<()>,
+    },
+    /// Whether a script keeps the page busy, and why the page did not load if
+    /// that is what raised the question. A page answers between two scripts,
+    /// even if the answer is an error.
+    AskIfBusy {
+        answer: ScriptResult,
+        load_error: Option<anyhow::Error>,
+    },
+}
+
+impl LoadStep {
+    const fn time_limit(&self) -> Duration {
+        match self {
+            Self::Open => WORKER_READY_TIMEOUT,
+            Self::Effect { .. } => LOAD_TIMEOUT,
+            Self::Web { .. } => URL_LOAD_TIMEOUT,
+            Self::AskIfBusy { .. } => SCRIPT_TIMEOUT,
+        }
+    }
+}
+
 struct ServoSession {
     webview: Option<WebView>,
     rendering_context: Rc<dyn RenderingContext>,
@@ -347,6 +392,7 @@ struct ServoSession {
     /// Consecutive ticks whose animation-frame wait timed out.
     animation_frame_misses: u32,
     delegate: Rc<HypercolorWebViewDelegate>,
+    pending_load: Option<PendingLoad>,
     loaded_html_path: Option<PathBuf>,
     /// The web page in the webview. `None` for an effect.
     chosen_page: Option<Arc<ChosenPage>>,
@@ -368,6 +414,68 @@ struct ServoSession {
     /// Mirror of the webview's throttle state so render ticks only pay the
     /// embedder show or hide call when the state actually changes.
     throttled: bool,
+}
+
+impl ServoSession {
+    /// How the pending load ended, or `None` while it goes on.
+    fn load_outcome(&self, session_id: ServoSessionId) -> Option<Result<()>> {
+        let load = self.pending_load.as_ref()?;
+        let is_late = load.time_left.is_zero();
+        let expected_url = match &load.step {
+            LoadStep::Open => None,
+            LoadStep::Effect { url } => Some(url.as_str()),
+            LoadStep::Web { wanted, .. } if wanted.strong_count() == 0 => {
+                return Some(Err(anyhow!("nobody waits for this page any more")));
+            }
+            LoadStep::Web { url, .. } => Some(url.as_str()),
+            LoadStep::AskIfBusy { answer, .. } if answer.borrow().is_some() => {
+                return Some(Ok(()));
+            }
+            LoadStep::AskIfBusy { .. } => return is_late.then(|| Err(PageBusy.into())),
+        };
+
+        let current_url = self.delegate.last_url();
+        if self.delegate.is_page_loaded()
+            && load_completion_url_matches(expected_url, current_url.as_deref())
+        {
+            self.delegate.take_page_loaded();
+            debug!(
+                ?session_id,
+                current_url = current_url.as_deref().unwrap_or("<unknown>"),
+                "Servo page load completed"
+            );
+            return Some(Ok(()));
+        }
+        if let Some(refusal) = self.delegate.refused_document() {
+            return Some(Err(anyhow!(
+                "the page leads to an address it may not open: {refusal}"
+            )));
+        }
+        is_late.then(|| {
+            let current_url = current_url.unwrap_or_else(|| "<unknown>".to_owned());
+            let mut message = format!(
+                "timed out waiting for Servo page load completion (expected_url={expected_url:?}, current_url={current_url})"
+            );
+            let recent_console = summarize_console_messages(
+                &self
+                    .delegate
+                    .recent_console_messages(RECENT_CONSOLE_SAMPLE_SIZE),
+                self.loaded_html_path.as_deref(),
+            );
+            if !recent_console.is_empty() {
+                let _ = write!(message, "; recent console: {}", recent_console.join(" | "));
+            }
+            Err(anyhow!(message))
+        })
+    }
+
+    /// Answer whoever waits for this page. A reply that is dropped instead
+    /// reads as a dead worker, which ends every HTML effect.
+    fn abandon_load(&mut self, reason: &'static str) {
+        if let Some(load) = self.pending_load.take() {
+            let _ = load.response_tx.send(Err(anyhow!(reason)));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -409,6 +517,8 @@ struct ServoWorkerRuntime {
     servo: Servo,
     platform: ServoPlatformHost,
     wake_signal: Arc<ServoWakeSignal>,
+    /// When the pages that load last paid for their time.
+    loads_charged_at: Instant,
 }
 
 impl ServoWorkerRuntime {
@@ -433,6 +543,7 @@ impl ServoWorkerRuntime {
             servo,
             platform: ServoPlatformHost::select(),
             wake_signal,
+            loads_charged_at: Instant::now(),
         })
     }
 
@@ -445,14 +556,7 @@ impl ServoWorkerRuntime {
         client_state.set_wake_signal(Arc::clone(&self.wake_signal));
 
         loop {
-            if scheduler.is_empty() {
-                let Ok(command) = command_rx.recv() else {
-                    break;
-                };
-                client_state.note_command_dequeued(&command);
-                scheduler.push(command);
-            }
-
+            client_state.note_progress();
             let mut drained_to_empty = false;
             for _ in 0..SCHEDULER_DRAIN_LIMIT {
                 match command_rx.try_recv() {
@@ -479,12 +583,22 @@ impl ServoWorkerRuntime {
                 }
             }
 
-            self.close_withdrawn_pages();
+            self.advance_loads();
 
-            let Some(work) = scheduler.next() else {
+            let Some(work) = scheduler.next(|session_id| self.is_loading(session_id)) else {
+                if !drained_to_empty {
+                    continue;
+                }
+                if let Some(deadline) = self.next_load_deadline() {
+                    self.wake_signal.wait_for_work(deadline);
+                } else if let Ok(command) = command_rx.recv() {
+                    client_state.note_command_dequeued(&command);
+                    scheduler.push(command);
+                } else {
+                    break;
+                }
                 continue;
             };
-            client_state.note_command_started();
 
             match work {
                 ScheduledServoWork::Command(WorkerCommand::CreateSession {
@@ -494,8 +608,8 @@ impl ServoWorkerRuntime {
                     height,
                     response_tx,
                 }) => {
-                    let result = self.create_session(session_id, producer_role, width, height);
-                    let _ = response_tx.send(result);
+                    let opening = self.create_session(session_id, producer_role, width, height);
+                    self.await_load(session_id, opening, response_tx);
                 }
                 ScheduledServoWork::Command(WorkerCommand::Load {
                     session_id,
@@ -506,9 +620,9 @@ impl ServoWorkerRuntime {
                     height,
                     response_tx,
                 }) => {
-                    let result =
+                    let loading =
                         self.load_effect(session_id, &html_path, access, console, width, height);
-                    let _ = response_tx.send(result);
+                    self.await_load(session_id, loading, response_tx);
                 }
                 ScheduledServoWork::Command(WorkerCommand::LoadUrl {
                     session_id,
@@ -519,18 +633,19 @@ impl ServoWorkerRuntime {
                     height,
                     response_tx,
                 }) => {
-                    let result = if wanted.strong_count() == 0 {
+                    let loading = if wanted.strong_count() == 0 {
                         Err(anyhow!("nobody waits for this page any more"))
                     } else {
-                        self.load_url(session_id, &url, answers, width, height)
+                        self.load_url(session_id, &url, answers, wanted, width, height)
                     };
-                    let _ = response_tx.send(result);
+                    self.await_load(session_id, loading, response_tx);
                 }
                 ScheduledServoWork::Command(WorkerCommand::CheckPageBusy {
                     session_id,
                     response_tx,
                 }) => {
-                    let _ = response_tx.send(self.check_page_busy(session_id));
+                    let asking = self.ask_if_busy(session_id, None);
+                    self.await_load(session_id, asking, response_tx);
                 }
                 ScheduledServoWork::Render(PendingRenderCommand {
                     session_id,
@@ -600,8 +715,13 @@ impl ServoWorkerRuntime {
         }
 
         let Self {
-            sessions, servo, ..
+            mut sessions,
+            servo,
+            ..
         } = self;
+        for session in sessions.values_mut() {
+            session.abandon_load("the Servo worker stopped while the page was loading");
+        }
         drop(sessions);
         drop(servo);
     }
@@ -612,7 +732,7 @@ impl ServoWorkerRuntime {
         producer_role: ServoProducerRole,
         width: u32,
         height: u32,
-    ) -> Result<()> {
+    ) -> Result<LoadStep> {
         debug!(
             ?session_id,
             producer_role = producer_role.as_str(),
@@ -655,6 +775,7 @@ impl ServoWorkerRuntime {
                 frame_clock,
                 animation_frame_misses: 0,
                 delegate,
+                pending_load: None,
                 loaded_html_path: None,
                 chosen_page: None,
                 script_buffer: String::new(),
@@ -671,18 +792,7 @@ impl ServoWorkerRuntime {
             },
         );
 
-        if let Err(error) = self.wait_for_load_completion(session_id, WORKER_READY_TIMEOUT, None) {
-            self.sessions.remove(&session_id);
-            return Err(error);
-        }
-        debug!(?session_id, width, height, "Servo session ready");
-
-        #[cfg(feature = "servo-gpu-import")]
-        if let Ok(session) = self.session(session_id) {
-            session.gpu_import.trace_native_surface(session_id);
-        }
-
-        Ok(())
+        Ok(LoadStep::Open)
     }
 
     fn create_rendering_context(
@@ -776,12 +886,131 @@ impl ServoWorkerRuntime {
         }
     }
 
-    fn navigate_webview(
+    fn is_loading(&self, session_id: ServoSessionId) -> bool {
+        self.sessions
+            .get(&session_id)
+            .is_some_and(|session| session.pending_load.is_some())
+    }
+
+    /// The time limits of the pages that load.
+    fn load_limits(&mut self) -> impl Iterator<Item = &mut Duration> {
+        self.sessions
+            .values_mut()
+            .filter_map(|session| Some(&mut session.pending_load.as_mut()?.time_left))
+    }
+
+    /// When the next page runs out of time if nothing else happens.
+    fn next_load_deadline(&mut self) -> Option<Instant> {
+        let loads = u32::try_from(self.load_limits().count()).unwrap_or(u32::MAX);
+        let shortest = self.load_limits().min()?;
+        Some(Instant::now() + shortest.saturating_mul(loads))
+    }
+
+    /// Take the time since the last call off the limits of the pages that load,
+    /// in equal shares. They compete for the same processor, so a page that
+    /// would load in time by itself must not fail because of the others. No
+    /// page waits longer than if they had taken turns.
+    fn charge_loads(&mut self) {
+        let now = Instant::now();
+        let passed = now.duration_since(self.loads_charged_at);
+        self.loads_charged_at = now;
+        let loads = u32::try_from(self.load_limits().count()).unwrap_or(u32::MAX);
+        for time_left in self.load_limits() {
+            *time_left = time_left.saturating_sub(passed / loads);
+        }
+    }
+
+    /// Reply once the load that started is over, or now if none did.
+    fn await_load(
         &mut self,
         session_id: ServoSessionId,
-        url: Url,
-        timeout: Duration,
-    ) -> Result<()> {
+        started: Result<LoadStep>,
+        response_tx: SyncSender<Result<()>>,
+    ) {
+        self.charge_loads();
+        match started.and_then(|step| Ok((step, self.session_mut(session_id)?))) {
+            Ok((step, session)) => {
+                session.pending_load = Some(PendingLoad {
+                    time_left: step.time_limit(),
+                    step,
+                    response_tx,
+                });
+            }
+            Err(error) => {
+                let _ = response_tx.send(Err(error));
+            }
+        }
+    }
+
+    /// Let the pages that load get further, and finish those that are done.
+    fn advance_loads(&mut self) {
+        if self.load_limits().next().is_some() {
+            self.servo.spin_event_loop();
+        }
+        // Before any load ends, so that it still pays its share of this spin.
+        self.charge_loads();
+        self.close_withdrawn_pages();
+        let ended: Vec<_> = self
+            .sessions
+            .iter_mut()
+            .filter_map(|(session_id, session)| {
+                let outcome = session.load_outcome(*session_id)?;
+                Some((*session_id, session.pending_load.take()?, outcome))
+            })
+            .collect();
+        for (session_id, load, outcome) in ended {
+            self.finish_load(session_id, load, outcome);
+        }
+    }
+
+    fn finish_load(&mut self, session_id: ServoSessionId, load: PendingLoad, outcome: Result<()>) {
+        let result = match load.step {
+            LoadStep::Open => {
+                if outcome.is_ok() {
+                    debug!(?session_id, "Servo session ready");
+                    #[cfg(feature = "servo-gpu-import")]
+                    if let Ok(session) = self.session(session_id) {
+                        session.gpu_import.trace_native_surface(session_id);
+                    }
+                } else {
+                    let _ = self.destroy_session(session_id);
+                }
+                outcome
+            }
+            LoadStep::Effect { url } => outcome
+                .context("failed to load Servo effect page")
+                .and_then(|()| self.finish_effect(session_id, &url)),
+            // Servo shows an error page of its own for an address it could not
+            // reach, and calls that loaded.
+            LoadStep::Web { url, page, .. } => match (page.refused_document(), outcome) {
+                (Some(RefusedDocument::ByPage(refusal)), _) => Err(refusal.into()),
+                (Some(RefusedDocument::ByOthers(address)), _) => Err(anyhow!(
+                    "the page leads to an address it may not open: {address}"
+                )),
+                (None, Ok(())) => self.finish_url(session_id, &url),
+                (None, Err(error)) => {
+                    let asking = self.ask_if_busy(session_id, Some(error));
+                    return self.await_load(session_id, asking, load.response_tx);
+                }
+            },
+            LoadStep::AskIfBusy {
+                load_error: None, ..
+            } => outcome,
+            LoadStep::AskIfBusy {
+                load_error: Some(error),
+                ..
+            } => {
+                let error = match outcome {
+                    Ok(()) => error,
+                    Err(_) => error.context(PageBusy),
+                };
+                Err(error.context("failed to load Servo URL"))
+            }
+        };
+        let _ = load.response_tx.send(result);
+    }
+
+    fn navigate_webview(&mut self, session_id: ServoSessionId, url: Url) -> Result<()> {
         {
             #[cfg(feature = "servo-gpu-import")]
             self.clear_gpu_importer(session_id);
@@ -800,11 +1029,7 @@ impl ServoWorkerRuntime {
             session.animation_frame_misses = 0;
             session.page_unpainted = true;
         }
-        self.active_webview(session_id)?.load(url.clone());
-        self.wait_for_load_completion(session_id, timeout, Some(url.as_str()))?;
-        let session = self.session_mut(session_id)?;
-        session.loaded_at = Some(Instant::now());
-        session.renders_since_load = 0;
+        self.active_webview(session_id)?.load(url);
         Ok(())
     }
 
@@ -816,7 +1041,7 @@ impl ServoWorkerRuntime {
         console: Option<EffectConsoleSource>,
         width: u32,
         height: u32,
-    ) -> Result<()> {
+    ) -> Result<LoadStep> {
         self.resize_if_needed(session_id, width, height)?;
         let url = file_url_for_path(html_path)?;
         let session = self.session_mut(session_id)?;
@@ -831,8 +1056,12 @@ impl ServoWorkerRuntime {
             path = %html_path.display(),
             "Loading Servo effect page"
         );
-        self.navigate_webview(session_id, url.clone(), LOAD_TIMEOUT)
-            .context("failed to load Servo effect page")?;
+        self.navigate_webview(session_id, url.clone())?;
+        Ok(LoadStep::Effect { url })
+    }
+
+    fn finish_effect(&mut self, session_id: ServoSessionId, url: &Url) -> Result<()> {
+        self.session_mut(session_id)?.loaded_at = Some(Instant::now());
         let recent_console_entries = self
             .session(session_id)?
             .delegate
@@ -856,7 +1085,7 @@ impl ServoWorkerRuntime {
             );
         }
         #[cfg(feature = "servo-gpu-import")]
-        self.warm_gpu_importer_if_available(session_id, width, height);
+        self.warm_gpu_importer_if_available(session_id);
         Ok(())
     }
 
@@ -865,9 +1094,10 @@ impl ServoWorkerRuntime {
         session_id: ServoSessionId,
         url: &str,
         answers: Answers,
+        wanted: Weak<()>,
         width: u32,
         height: u32,
-    ) -> Result<()> {
+    ) -> Result<LoadStep> {
         self.resize_if_needed(session_id, width, height)?;
         let parsed_url = Url::parse(url).with_context(|| format!("failed to parse URL '{url}'"))?;
         let page = ChosenPage::open(self.active_webview(session_id)?.id(), &parsed_url, answers);
@@ -881,23 +1111,16 @@ impl ServoWorkerRuntime {
             .delegate
             .set_access(PageAccess::Web(Arc::clone(&page)));
         debug!(url = %parsed_url, "Loading Servo URL");
-        let loaded = self.navigate_webview(session_id, parsed_url.clone(), URL_LOAD_TIMEOUT);
-        // Servo shows an error page of its own for an address it could not
-        // reach, and calls that loaded.
-        match page.refused_document() {
-            Some(RefusedDocument::ByPage(refusal)) => return Err(refusal.into()),
-            Some(RefusedDocument::ByOthers(address)) => {
-                bail!("the page leads to an address it may not open: {address}");
-            }
-            None => {}
-        }
-        if let Err(error) = loaded {
-            let error = match self.check_page_busy(session_id) {
-                Err(busy) if busy.is::<PageBusy>() => error.context(PageBusy),
-                _ => error,
-            };
-            return Err(error.context("failed to load Servo URL"));
-        }
+        self.navigate_webview(session_id, parsed_url.clone())?;
+        Ok(LoadStep::Web {
+            url: parsed_url,
+            page,
+            wanted,
+        })
+    }
+
+    fn finish_url(&mut self, session_id: ServoSessionId, url: &Url) -> Result<()> {
+        self.session_mut(session_id)?.loaded_at = Some(Instant::now());
         let recent_console = summarize_console_messages(
             &self
                 .session(session_id)?
@@ -907,7 +1130,7 @@ impl ServoWorkerRuntime {
         );
         if !recent_console.is_empty() {
             debug!(
-                url = %parsed_url,
+                url = %url,
                 recent_console = ?recent_console,
                 "Recent console output while loading Servo URL"
             );
@@ -923,6 +1146,7 @@ impl ServoWorkerRuntime {
         let Some(mut session) = self.sessions.remove(&session_id) else {
             return Ok(());
         };
+        session.abandon_load("the page was closed while it was loading");
         debug!(
             ?session_id,
             loaded_html_path = session
@@ -1347,12 +1571,27 @@ impl ServoWorkerRuntime {
         })
     }
 
-    /// A page answers between two scripts, even if the answer is an error.
-    fn check_page_busy(&mut self, session_id: ServoSessionId) -> Result<()> {
-        match self.run_script(session_id, "0", SCRIPT_TIMEOUT)? {
-            Some(_) => Ok(()),
-            None => Err(PageBusy.into()),
-        }
+    /// Find out whether a script keeps the page busy, which `load_error` may
+    /// come from.
+    fn ask_if_busy(
+        &self,
+        session_id: ServoSessionId,
+        load_error: Option<anyhow::Error>,
+    ) -> Result<LoadStep> {
+        Ok(LoadStep::AskIfBusy {
+            answer: self.start_script(session_id, "0")?,
+            load_error,
+        })
+    }
+
+    fn start_script(&self, session_id: ServoSessionId, script: &str) -> Result<ScriptResult> {
+        let result_slot = ScriptResult::default();
+        let callback_slot = Rc::clone(&result_slot);
+        self.active_webview(session_id)?
+            .evaluate_javascript(script, move |result| {
+                *callback_slot.borrow_mut() = Some(result);
+            });
+        Ok(result_slot)
     }
 
     /// Run a script and wait for its result, or for `None` at the timeout.
@@ -1362,15 +1601,7 @@ impl ServoWorkerRuntime {
         script: &str,
         timeout: Duration,
     ) -> Result<Option<Result<JSValue, JavaScriptEvaluationError>>> {
-        let result_slot: Rc<RefCell<Option<Result<JSValue, JavaScriptEvaluationError>>>> =
-            Rc::new(RefCell::new(None));
-        let callback_slot = Rc::clone(&result_slot);
-
-        self.active_webview(session_id)?
-            .evaluate_javascript(script, move |result| {
-                *callback_slot.borrow_mut() = Some(result);
-            });
-
+        let result_slot = self.start_script(session_id, script)?;
         let deadline = Instant::now() + timeout;
         loop {
             self.servo.spin_event_loop();
@@ -1381,69 +1612,16 @@ impl ServoWorkerRuntime {
             self.wake_signal.wait_until(deadline);
         }
     }
-
-    fn wait_for_load_completion(
-        &mut self,
-        session_id: ServoSessionId,
-        timeout: Duration,
-        expected_url: Option<&str>,
-    ) -> Result<()> {
-        let deadline = Instant::now() + timeout;
-
-        loop {
-            self.servo.spin_event_loop();
-            self.close_withdrawn_pages();
-            let delegate = self
-                .session(session_id)
-                .context("the page was closed while it was loading")?
-                .delegate
-                .clone();
-            let loaded = delegate.is_page_loaded();
-            let last_url = delegate.last_url();
-            let url_matches = load_completion_url_matches(expected_url, last_url.as_deref());
-            if loaded && url_matches {
-                delegate.take_page_loaded();
-                debug!(
-                    ?session_id,
-                    current_url = last_url.as_deref().unwrap_or("<unknown>"),
-                    "Servo page load completed"
-                );
-                return Ok(());
-            }
-            if let Some(refusal) = delegate.refused_document() {
-                bail!("the page leads to an address it may not open: {refusal}");
-            }
-
-            if Instant::now() >= deadline {
-                let loaded_html_path = self.session(session_id)?.loaded_html_path.clone();
-                let recent_console = summarize_console_messages(
-                    &delegate.recent_console_messages(RECENT_CONSOLE_SAMPLE_SIZE),
-                    loaded_html_path.as_deref(),
-                );
-                let current_url = last_url.unwrap_or_else(|| "<unknown>".to_owned());
-                let mut message = format!(
-                    "timed out waiting for Servo page load completion (expected_url={expected_url:?}, current_url={current_url})"
-                );
-                if !recent_console.is_empty() {
-                    let _ = write!(message, "; recent console: {}", recent_console.join(" | "));
-                }
-                bail!("{message}");
-            }
-            self.wake_signal.wait_until(deadline);
-        }
-    }
 }
 
 #[cfg(feature = "servo-gpu-import")]
 impl ServoWorkerRuntime {
-    fn warm_gpu_importer_if_available(
-        &mut self,
-        session_id: ServoSessionId,
-        width: u32,
-        height: u32,
-    ) {
+    fn warm_gpu_importer_if_available(&mut self, session_id: ServoSessionId) {
         if let Ok(session) = self.session_mut(session_id) {
-            session.gpu_import.warm_if_available(width, height);
+            let size = session.rendering_context.size();
+            session
+                .gpu_import
+                .warm_if_available(size.width, size.height);
         }
     }
 

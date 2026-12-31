@@ -93,10 +93,9 @@ impl ServoSessionHandle {
         })
     }
 
-    /// Load a web page, unless `wanted` is gone by the time its turn comes. It
-    /// may use the owner's `answers` about addresses at home. Servo keeps
-    /// running a page it navigates away from, so every page needs a session of
-    /// its own.
+    /// Load a web page, and give up on it once `wanted` is gone. It may use the
+    /// owner's `answers` about addresses at home. Servo keeps running a page it
+    /// navigates away from, so every page needs a session of its own.
     pub fn load_url(&mut self, url: &str, answers: Answers, wanted: Weak<()>) -> Result<()> {
         self.worker.load_url(
             self.session_id,

@@ -37,10 +37,12 @@
 //! The ignored sweep renders every generated effect; run it after a Servo
 //! bump with `-- --include-ignored`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::panic::{self, UnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -54,7 +56,9 @@ mod frame_state;
 #[path = "support/kick_track.rs"]
 mod kick_track;
 
+use hypercolor_core::effect::builtin::WebViewportRenderer;
 use hypercolor_core::effect::console::EffectConsoleJournal;
+use hypercolor_core::effect::home_access;
 use hypercolor_core::effect::{
     EffectRenderer, ServoRenderer, ServoTelemetrySnapshot, bootstrap_software_rendering_context,
     load_html_effect_file, parse_html_effect_metadata, servo_runtime_poison_reason,
@@ -62,7 +66,9 @@ use hypercolor_core::effect::{
 };
 use hypercolor_types::audio::AudioData;
 use hypercolor_types::canvas::Canvas;
+use hypercolor_types::control::{ControlDeltaBatch, ControlId, ControlValue, SetRevision};
 use hypercolor_types::effect::{EffectCategory, EffectId, EffectMetadata, EffectSource};
+use hypercolor_types::home_address::HomeAddress;
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
 
@@ -103,6 +109,16 @@ const SHOW_ROUNDS: usize = 10;
 const SCENE_BOXES: usize = 4_000;
 /// How long a page stays parked, so Servo finishes hiding it first.
 const PARKED_FOR: Duration = Duration::from_millis(50);
+/// How long a page is watched alone, and again while another one loads.
+const WATCHED_FOR: Duration = Duration::from_secs(1);
+/// How long a page runs a script that outlasts the worker's limit for a load.
+const TOO_LONG_TO_LOAD: Duration = Duration::from_secs(7);
+/// Longest a page may go without a new frame while another one fails to load.
+/// It is generous for a busy CI runner, and a fraction of what a load may take.
+const LONGEST_GAP: Duration = Duration::from_secs(1);
+/// How soon a page that closes while it loads has to let go of its site. A page
+/// left alone would hold on for ten seconds.
+const CLOSES_WITHIN: Duration = Duration::from_secs(3);
 
 const REQUIRE_CATALOG_ENV: &str = "HYPERCOLOR_REQUIRE_GENERATED_EFFECTS";
 const EFFECTS_DIR_ENV: &str = "HYPERCOLOR_EFFECTS_DIR";
@@ -192,6 +208,26 @@ const CASES: &[Case] = &[
     Case {
         name: "servo_presents_a_transparent_page",
         run: presents_a_transparent_page,
+        ignored: None,
+    },
+    Case {
+        name: "servo_keeps_drawing_while_another_page_loads",
+        run: keeps_drawing_while_another_page_loads,
+        ignored: None,
+    },
+    Case {
+        name: "servo_fails_only_the_page_that_takes_too_long_to_load",
+        run: fails_only_the_page_that_takes_too_long_to_load,
+        ignored: None,
+    },
+    Case {
+        name: "servo_gives_pages_that_load_together_more_time",
+        run: gives_pages_that_load_together_more_time,
+        ignored: None,
+    },
+    Case {
+        name: "servo_survives_closing_a_page_while_it_loads",
+        run: survives_closing_a_page_while_it_loads,
         ignored: None,
     },
     Case {
@@ -1137,6 +1173,313 @@ fn presents_a_transparent_page() -> Outcome {
         );
     }
     run.finish();
+    Outcome::Passed
+}
+
+// ── Pages that load while others draw ──────────────────────────
+
+/// A page that never stops drawing, already presenting.
+fn start_bystander(dir: &TempDir) -> ServoRun {
+    let mut run = ServoRun::start(&write_page(
+        dir,
+        "bystander",
+        "const ctx = canvas.getContext('2d');
+let frames = 0;
+(function draw() {
+  frames += 1;
+  ctx.fillStyle = `rgb(${(frames * 9) % 256},40,200)`;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  requestAnimationFrame(draw);
+})();",
+    ));
+    run.wait_until_ready();
+    run
+}
+
+/// Render `run` until `done`. Returns how many new frames it presented and the
+/// longest time without one. Another page may fail to load meanwhile, so this
+/// skips the check of the counters they share.
+fn watch(run: &mut ServoRun, mut done: impl FnMut() -> bool) -> (u64, Duration) {
+    let before = run.renderer.presented_frames();
+    let mut last_presented = Instant::now();
+    let mut longest_gap = Duration::ZERO;
+    while !done() {
+        run.check_deadline("the page it was watched against never finished");
+        let _ = run
+            .frame_state
+            .render(&mut run.renderer, FRAME_DT_SECONDS, &AudioData::silence());
+        longest_gap = longest_gap.max(last_presented.elapsed());
+        let presented = run.renderer.presented_frames();
+        if presented > run.presented_seen {
+            run.presented_seen = presented;
+            last_presented = Instant::now();
+        }
+        thread::sleep(FRAME_INTERVAL);
+    }
+    (run.renderer.presented_frames() - before, longest_gap)
+}
+
+fn watch_for(run: &mut ServoRun, time: Duration) -> (u64, Duration) {
+    let end = Instant::now() + time;
+    watch(run, || Instant::now() >= end)
+}
+
+/// A site on this computer that a web viewport may show. It answers a request
+/// when the test does.
+struct HeldSite {
+    listener: TcpListener,
+    address: HomeAddress,
+}
+
+impl HeldSite {
+    fn open() -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a local site");
+        listener.set_nonblocking(true).expect("a polled site");
+        let port = listener.local_addr().expect("the site's address").port();
+        let site = Self {
+            listener,
+            address: HomeAddress::new("127.0.0.1", port).expect("a home address"),
+        };
+        site.allow();
+        site
+    }
+
+    fn allow(&self) {
+        home_access::set_allowed(BTreeSet::from([self.address.clone()]));
+    }
+
+    /// Take the owner's answer back, which closes the pages opened with it.
+    fn forbid() {
+        home_access::set_allowed(BTreeSet::new());
+    }
+
+    /// Open this site in a web viewport and return the request for its page,
+    /// which holds the load open for as long as nobody answers it.
+    fn visit(&self) -> (Viewport, TcpStream) {
+        let mut viewport = Viewport::open(&format!("http://{}/", self.address));
+        let mut request = None;
+        viewport.render_until("asked for its page", |_| {
+            request = self.listener.accept().ok().map(|(request, _)| request);
+            request.is_some()
+        });
+        let request = request.expect("the request that ended the wait");
+        request.set_nonblocking(false).expect("a blocking request");
+        (viewport, request)
+    }
+}
+
+impl Drop for HeldSite {
+    fn drop(&mut self) {
+        Self::forbid();
+    }
+}
+
+fn answer_with_a_page(mut request: TcpStream) {
+    let page = "<!doctype html><title>held</title><body style='background:rgb(0,255,0)'>";
+    write!(
+        request,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+        page.len()
+    )
+    .expect("the page should still wait for its answer");
+}
+
+/// Wait until the page behind `request` lets go of it.
+fn assert_hangs_up(what: &str, mut request: TcpStream) {
+    let started = Instant::now();
+    request
+        .set_read_timeout(Some(CLOSES_WITHIN))
+        .expect("a read limit");
+    let mut rest = [0; 1024];
+    loop {
+        match request.read(&mut rest) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                panic!(
+                    "{what}: the page still loaded after {:.2?}",
+                    started.elapsed()
+                )
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+struct Viewport {
+    renderer: WebViewportRenderer,
+    frame_state: TestFrameState,
+}
+
+impl Viewport {
+    fn open(url: &str) -> Self {
+        let mut viewport = Self {
+            renderer: WebViewportRenderer::new(),
+            frame_state: TestFrameState::new(CANVAS_WIDTH, CANVAS_HEIGHT),
+        };
+        viewport
+            .frame_state
+            .initialize(
+                &mut viewport.renderer,
+                &page_metadata(PathBuf::from("viewport")),
+            )
+            .expect("the web viewport should start");
+        let changes = [(ControlId::from("url"), ControlValue::Text(url.to_owned()))];
+        viewport
+            .renderer
+            .apply_controls(&ControlDeltaBatch::new(SetRevision::default(), 0, &changes))
+            .expect("the web viewport should take a URL");
+        viewport
+    }
+
+    fn render_until(&mut self, what: &str, mut done: impl FnMut(&Canvas) -> bool) {
+        let deadline = Instant::now() + RENDER_DEADLINE;
+        loop {
+            let frame = self
+                .frame_state
+                .render(&mut self.renderer, FRAME_DT_SECONDS, &AudioData::silence())
+                .expect("the web viewport should render");
+            if done(&frame) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the web viewport never {what}; failure: {:?}",
+                self.renderer.failure()
+            );
+            thread::sleep(FRAME_INTERVAL);
+        }
+    }
+
+    fn expect_green(&mut self) {
+        self.render_until("showed its page", |frame| is_solid(frame, GREEN));
+    }
+}
+
+impl Drop for Viewport {
+    fn drop(&mut self) {
+        self.renderer.destroy();
+    }
+}
+
+/// One worker thread runs every page. A page that waits for its site must not
+/// keep that thread, or every light holds its last frame until the site
+/// answers.
+fn keeps_drawing_while_another_page_loads() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    let mut bystander = start_bystander(&dir);
+    let (alone, _) = watch_for(&mut bystander, WATCHED_FOR);
+
+    let site = HeldSite::open();
+    let (mut viewport, request) = site.visit();
+    let (meanwhile, longest_gap) = watch_for(&mut bystander, WATCHED_FOR);
+    assert!(
+        meanwhile * 2 >= alone,
+        "a page presented {alone} frames in {WATCHED_FOR:?} alone, and {meanwhile} while another \
+         one loaded, with none for {longest_gap:.2?}{}",
+        bystander.diagnostics()
+    );
+
+    answer_with_a_page(request);
+    viewport.expect_green();
+    bystander.finish();
+    Outcome::Passed
+}
+
+/// An effect whose script never lets its page finish loading fails by itself,
+/// and the worker takes the next one.
+fn fails_only_the_page_that_takes_too_long_to_load() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    let mut bystander = start_bystander(&dir);
+    let mut slow = ServoRun::start(&write_page(
+        &dir,
+        "too-slow",
+        &format!(
+            "for (const start = Date.now(); Date.now() - start < {}; ) {{}}",
+            TOO_LONG_TO_LOAD.as_millis()
+        ),
+    ));
+    let (_, longest_gap) = watch(&mut bystander, || {
+        let _ =
+            slow.frame_state
+                .render(&mut slow.renderer, FRAME_DT_SECONDS, &AudioData::silence());
+        slow.renderer.failure().is_some()
+    });
+    let failure = slow
+        .renderer
+        .failure()
+        .expect("the load failed")
+        .into_owned();
+    assert!(
+        failure.contains("timed out waiting for Servo page load completion"),
+        "the slow page failed for the wrong reason: {failure}"
+    );
+    assert!(
+        longest_gap < LONGEST_GAP,
+        "a page presented no frame for {longest_gap:.2?} while another one failed to load{}",
+        bystander.diagnostics()
+    );
+
+    let mut next = ServoRun::start(&fill_page(&dir, "after-too-slow", GREEN));
+    next.render_until("the next effect's green", |tick| {
+        is_solid(&tick.frame, GREEN)
+    });
+    next.finish();
+    Outcome::Passed
+}
+
+/// Pages that load together compete for the same processor. One that would load
+/// in time by itself must not fail because of the others, so they share the
+/// clock. This page takes longer than a page may take alone.
+fn gives_pages_that_load_together_more_time() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    let site = HeldSite::open();
+    let (_viewport, _request) = site.visit();
+    let mut slow = ServoRun::start(&write_page(
+        &dir,
+        "slow-beside-another",
+        &format!(
+            "for (const start = Date.now(); Date.now() - start < {}; ) {{}}
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = 'rgb(0,255,0)';
+ctx.fillRect(0, 0, canvas.width, canvas.height);",
+            TOO_LONG_TO_LOAD.as_millis()
+        ),
+    ));
+    slow.render_until("the slow page's green", |tick| is_solid(&tick.frame, GREEN));
+    slow.finish();
+    Outcome::Passed
+}
+
+/// Whoever waits for a load has to hear that its page closed. Silence means the
+/// worker died, which turns every HTML effect off until the daemon restarts.
+fn survives_closing_a_page_while_it_loads() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    let mut bystander = start_bystander(&dir);
+    let site = HeldSite::open();
+
+    // The worker closes this one, because its owner no longer allows the site.
+    let (viewport, request) = site.visit();
+    HeldSite::forbid();
+    assert_hangs_up("a page its owner stopped", request);
+    drop(viewport);
+    site.allow();
+
+    // Nobody waits for this one any more.
+    let (viewport, request) = site.visit();
+    drop(viewport);
+    let (_, longest_gap) = watch_for(&mut bystander, LONGEST_GAP * 2);
+    assert_hangs_up("a page of a removed viewport", request);
+    assert!(
+        longest_gap < LONGEST_GAP,
+        "a page presented no frame for {longest_gap:.2?} while another one closed{}",
+        bystander.diagnostics()
+    );
+
+    let (mut viewport, request) = site.visit();
+    answer_with_a_page(request);
+    viewport.expect_green();
+    bystander.finish();
     Outcome::Passed
 }
 

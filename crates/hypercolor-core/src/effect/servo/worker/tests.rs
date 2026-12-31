@@ -34,6 +34,10 @@ fn queued_render_command_with_role(
     )
 }
 
+fn no_page_loads(_: ServoSessionId) -> bool {
+    false
+}
+
 #[test]
 fn combined_script_appends_frame_payloads_through_stable_adapter() {
     let scripts = vec!["window.__hypercolorApplyFramePayload = function(payload) {};".to_owned()];
@@ -101,7 +105,7 @@ fn scheduler_coalesces_redundant_renders_by_session() {
     let after = servo_telemetry_snapshot();
     assert!(after.render_superseded_total > before.render_superseded_total);
 
-    let Some(ScheduledServoWork::Render(render)) = scheduler.next() else {
+    let Some(ScheduledServoWork::Render(render)) = scheduler.next(no_page_loads) else {
         panic!("expected latest render work");
     };
     assert_eq!(render.session_id, session_id);
@@ -109,7 +113,7 @@ fn scheduler_coalesces_redundant_renders_by_session() {
     assert_eq!(render.width, 320);
     assert_eq!(render.height, 200);
     assert!(matches!(second_rx.try_recv(), Err(TryRecvError::Empty)));
-    assert!(scheduler.next().is_none());
+    assert!(scheduler.next(no_page_loads).is_none());
     assert!(scheduler.is_empty());
 }
 
@@ -131,19 +135,19 @@ fn scheduler_keeps_one_fair_render_slot_per_session() {
         .expect("superseded render should receive a response");
     assert!(superseded.is_err());
 
-    let Some(ScheduledServoWork::Render(render)) = scheduler.next() else {
+    let Some(ScheduledServoWork::Render(render)) = scheduler.next(no_page_loads) else {
         panic!("expected first session render");
     };
     assert_eq!(render.session_id, first_session);
     assert_eq!(render.scripts, vec!["first-new()"]);
 
-    let Some(ScheduledServoWork::Render(render)) = scheduler.next() else {
+    let Some(ScheduledServoWork::Render(render)) = scheduler.next(no_page_loads) else {
         panic!("expected second session render");
     };
     assert_eq!(render.session_id, second_session);
     assert_eq!(render.scripts, vec!["second()"]);
 
-    assert!(scheduler.next().is_none());
+    assert!(scheduler.next(no_page_loads).is_none());
 }
 
 #[test]
@@ -175,19 +179,19 @@ fn scheduler_bounds_heavy_session_churn_to_one_slot() {
         assert!(superseded.is_err());
     }
 
-    let Some(ScheduledServoWork::Render(render)) = scheduler.next() else {
+    let Some(ScheduledServoWork::Render(render)) = scheduler.next(no_page_loads) else {
         panic!("expected latest display render");
     };
     assert_eq!(render.session_id, display_session);
     assert_eq!(render.scripts, vec!["display-face-64()"]);
 
-    let Some(ScheduledServoWork::Render(render)) = scheduler.next() else {
+    let Some(ScheduledServoWork::Render(render)) = scheduler.next(no_page_loads) else {
         panic!("expected led render after display slot");
     };
     assert_eq!(render.session_id, led_session);
     assert_eq!(render.scripts, vec!["led-html()"]);
     assert!(matches!(led_rx.try_recv(), Err(TryRecvError::Empty)));
-    assert!(scheduler.next().is_none());
+    assert!(scheduler.next(no_page_loads).is_none());
 }
 
 #[test]
@@ -210,20 +214,20 @@ fn scheduler_preserves_lifecycle_command_order() {
     });
 
     assert!(matches!(
-        scheduler.next(),
+        scheduler.next(no_page_loads),
         Some(ScheduledServoWork::Command(
             WorkerCommand::CreateSession { .. }
         ))
     ));
     assert!(matches!(
-        scheduler.next(),
+        scheduler.next(no_page_loads),
         Some(ScheduledServoWork::Render(PendingRenderCommand { .. }))
     ));
     assert!(matches!(
-        scheduler.next(),
+        scheduler.next(no_page_loads),
         Some(ScheduledServoWork::Command(WorkerCommand::Shutdown { .. }))
     ));
-    assert!(scheduler.next().is_none());
+    assert!(scheduler.next(no_page_loads).is_none());
 }
 
 #[test]
@@ -244,24 +248,24 @@ fn scheduler_alternates_scene_and_display_render_lanes_before_barrier() {
     scheduler.push(scene_second);
     scheduler.push(display_work);
 
-    let Some(ScheduledServoWork::Render(render)) = scheduler.next() else {
+    let Some(ScheduledServoWork::Render(render)) = scheduler.next(no_page_loads) else {
         panic!("expected first scene render");
     };
     assert_eq!(render.session_id, scene_a);
     assert_eq!(render.producer_role, ServoProducerRole::SceneHtml);
 
-    let Some(ScheduledServoWork::Render(render)) = scheduler.next() else {
+    let Some(ScheduledServoWork::Render(render)) = scheduler.next(no_page_loads) else {
         panic!("expected display render to alternate after scene lane");
     };
     assert_eq!(render.session_id, display);
     assert_eq!(render.producer_role, ServoProducerRole::DisplayFaceHtml);
 
-    let Some(ScheduledServoWork::Render(render)) = scheduler.next() else {
+    let Some(ScheduledServoWork::Render(render)) = scheduler.next(no_page_loads) else {
         panic!("expected remaining scene render");
     };
     assert_eq!(render.session_id, scene_b);
     assert_eq!(render.producer_role, ServoProducerRole::SceneHtml);
-    assert!(scheduler.next().is_none());
+    assert!(scheduler.next(no_page_loads).is_none());
 }
 
 #[cfg(feature = "servo-gpu-import")]
@@ -335,24 +339,76 @@ fn scheduler_treats_lifecycle_commands_as_render_barriers() {
     assert!(matches!(old_rx.try_recv(), Err(TryRecvError::Empty)));
     assert!(matches!(new_rx.try_recv(), Err(TryRecvError::Empty)));
 
-    let Some(ScheduledServoWork::Render(render)) = scheduler.next() else {
+    let Some(ScheduledServoWork::Render(render)) = scheduler.next(no_page_loads) else {
         panic!("expected old render before destroy");
     };
     assert_eq!(render.scripts, vec!["old()"]);
 
     assert!(matches!(
-        scheduler.next(),
+        scheduler.next(no_page_loads),
         Some(ScheduledServoWork::Command(
             WorkerCommand::DestroySession { .. }
         ))
     ));
 
-    let Some(ScheduledServoWork::Render(render)) = scheduler.next() else {
+    let Some(ScheduledServoWork::Render(render)) = scheduler.next(no_page_loads) else {
         panic!("expected new render after destroy");
     };
     assert_eq!(render.scripts, vec!["new()"]);
 
-    assert!(scheduler.next().is_none());
+    assert!(scheduler.next(no_page_loads).is_none());
+}
+
+#[test]
+fn work_for_a_loading_page_keeps_its_order_and_lets_the_rest_pass() {
+    let mut scheduler = ServoWorkerScheduler::default();
+    let loading = ServoSessionId(1);
+    let drawing = ServoSessionId(2);
+    let (busy_tx, _busy_rx) = mpsc::sync_channel(1);
+    let (destroy_tx, _destroy_rx) = mpsc::sync_channel(1);
+    let (held, _held_rx) = queued_render_command(loading, "held()");
+    let (first, _first_rx) = queued_render_command(drawing, "first()");
+    let (second, _second_rx) = queued_render_command(drawing, "second()");
+    let render_of = |work| match work {
+        Some(ScheduledServoWork::Render(render)) => render.scripts.concat(),
+        _ => panic!("expected a render"),
+    };
+
+    scheduler.push(first);
+    scheduler.push(WorkerCommand::CheckPageBusy {
+        session_id: loading,
+        response_tx: busy_tx,
+    });
+    scheduler.push(held);
+    scheduler.push(second);
+
+    let is_loading = |session_id| session_id == loading;
+    assert_eq!(render_of(scheduler.next(is_loading)), "first()");
+    assert_eq!(render_of(scheduler.next(is_loading)), "second()");
+    assert!(scheduler.next(is_loading).is_none());
+    assert!(!scheduler.is_empty(), "the page still has work to come");
+
+    assert!(matches!(
+        scheduler.next(no_page_loads),
+        Some(ScheduledServoWork::Command(
+            WorkerCommand::CheckPageBusy { .. }
+        ))
+    ));
+    scheduler.push(WorkerCommand::DestroySession {
+        session_id: loading,
+        response_tx: destroy_tx,
+    });
+    assert!(
+        matches!(
+            scheduler.next(is_loading),
+            Some(ScheduledServoWork::Command(
+                WorkerCommand::DestroySession { .. }
+            ))
+        ),
+        "closing a page does not wait for it to load"
+    );
+    assert_eq!(render_of(scheduler.next(no_page_loads)), "held()");
+    assert!(scheduler.is_empty());
 }
 
 #[test]
@@ -714,6 +770,45 @@ fn wake_signal_latches_a_wake_raised_before_the_wait() {
         started.elapsed() < Duration::from_secs(1),
         "a latched wake should return without waiting for the deadline"
     );
+}
+
+#[test]
+fn a_command_ends_only_the_wait_for_work() {
+    let signal = ServoWakeSignal::default();
+    let grace = Duration::from_millis(20);
+    signal.wake_for_command();
+
+    let started = Instant::now();
+    signal.wait_until(started + grace);
+    assert!(
+        started.elapsed() >= grace,
+        "a command cut short the wait for a page's answer"
+    );
+
+    let started = Instant::now();
+    signal.wait_for_work(started + Duration::from_secs(5));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the command that came before the wait was lost"
+    );
+
+    let started = Instant::now();
+    signal.wait_for_work(started + grace);
+    assert!(started.elapsed() >= grace, "one command ended two waits");
+}
+
+#[test]
+fn a_command_wakes_a_worker_that_waits_for_work() {
+    let signal = Arc::new(ServoWakeSignal::default());
+    let sender = Arc::clone(&signal);
+    let started = Instant::now();
+    let command = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        sender.wake_for_command();
+    });
+    signal.wait_for_work(started + Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    command.join().expect("the sender should finish");
 }
 
 #[test]

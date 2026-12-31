@@ -723,15 +723,36 @@ fn open_viewport(
     (viewport, frames)
 }
 
-/// Remove a viewport while its page waits behind another one.
-fn open_and_remove_viewport(folder: &Path, url: String) {
+/// Remove a viewport once it asked `site` for its page, and return the
+/// connection that waits for the answer.
+fn open_and_remove_viewport(folder: &Path, url: String, site: &TcpListener) -> TcpStream {
     let (mut viewport, mut frames) = open_viewport(folder, url, 0.0);
     let opened = Instant::now();
-    while opened.elapsed() < Duration::from_millis(500) {
+    let mut connection = loop {
+        assert!(
+            opened.elapsed() < PAGE_DEADLINE,
+            "the page to remove was never asked for"
+        );
         let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+        if let Ok((connection, _)) = site.accept() {
+            break connection;
+        }
         thread::sleep(Duration::from_millis(16));
-    }
+    };
+    connection.set_nonblocking(false).expect("a blocking read");
+    connection
+        .set_read_timeout(Some(PAGE_DEADLINE))
+        .expect("a read limit");
+    let mut request = [0; 1024];
+    let length = connection
+        .read(&mut request)
+        .expect("the page to remove should send its request");
+    assert!(
+        request[..length].starts_with(b"GET / "),
+        "the page to remove asked for something else"
+    );
     viewport.destroy();
+    connection
 }
 
 fn render_until(
@@ -1119,7 +1140,7 @@ addEventListener('load', () => console.log('loaded'));",
 }
 
 /// One worker serves every page and one thread drives every light. A page that
-/// takes too long fails alone: an effect that waited behind it runs, and no
+/// takes too long fails alone: an effect loads and draws meanwhile, and no
 /// frame waits for it.
 fn a_site_that_never_answers_stops_no_effect() {
     let silent = TcpListener::bind((INTERNET, 0)).expect("silent listener");
@@ -1148,17 +1169,25 @@ fn a_site_that_never_answers_stops_no_effect() {
             && let Ok((connection, _)) = silent.accept()
         {
             held_open = Some(connection);
-            open_and_remove_viewport(dir.path(), url.clone());
+            let mut removed = open_and_remove_viewport(dir.path(), url.clone(), &silent);
             assert_draws(&bystander);
+            let page = page_response("<title>removed</title><img src='/picture'>");
+            let _ = removed.write_all(page.as_bytes());
+            thread::sleep(Duration::from_millis(500));
+            assert!(
+                silent.accept().is_err(),
+                "a viewport that was removed should not have its page loaded"
+            );
+            let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
+            assert!(
+                !viewport.has_failed(),
+                "the effect only drew once the silent site was given up"
+            );
         }
         thread::sleep(Duration::from_millis(16));
     }
     viewport.destroy();
     assert!(held_open.is_some(), "the page should be asked for");
-    assert!(
-        silent.accept().is_err(),
-        "a viewport that was removed should not have its page loaded"
-    );
     assert!(
         longest_frame < Duration::from_secs(1),
         "a frame waited {longest_frame:?} for the page"
