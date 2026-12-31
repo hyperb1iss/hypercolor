@@ -723,23 +723,36 @@ fn open_viewport(
     (viewport, frames)
 }
 
-/// Remove a viewport once it asked `site` for its page, and return the request.
+/// Remove a viewport once it asked `site` for its page, and return the
+/// connection that waits for the answer.
 fn open_and_remove_viewport(folder: &Path, url: String, site: &TcpListener) -> TcpStream {
     let (mut viewport, mut frames) = open_viewport(folder, url, 0.0);
     let opened = Instant::now();
-    let request = loop {
+    let mut connection = loop {
         assert!(
             opened.elapsed() < PAGE_DEADLINE,
             "the page to remove was never asked for"
         );
         let _ = frames.render(&mut viewport, 1.0 / 60.0, &AudioData::silence());
-        if let Ok((request, _)) = site.accept() {
-            break request;
+        if let Ok((connection, _)) = site.accept() {
+            break connection;
         }
         thread::sleep(Duration::from_millis(16));
     };
+    connection.set_nonblocking(false).expect("a blocking read");
+    connection
+        .set_read_timeout(Some(PAGE_DEADLINE))
+        .expect("a read limit");
+    let mut request = [0; 1024];
+    let length = connection
+        .read(&mut request)
+        .expect("the page to remove should send its request");
+    assert!(
+        request[..length].starts_with(b"GET / "),
+        "the page to remove asked for something else"
+    );
     viewport.destroy();
-    request
+    connection
 }
 
 fn render_until(
@@ -1158,8 +1171,6 @@ fn a_site_that_never_answers_stops_no_effect() {
             held_open = Some(connection);
             let mut removed = open_and_remove_viewport(dir.path(), url.clone(), &silent);
             assert_draws(&bystander);
-            removed.set_nonblocking(false).expect("a blocking request");
-            let _ = removed.read(&mut [0; 1024]);
             let page = page_response("<title>removed</title><img src='/picture'>");
             let _ = removed.write_all(page.as_bytes());
             thread::sleep(Duration::from_millis(500));
