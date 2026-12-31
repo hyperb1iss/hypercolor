@@ -944,10 +944,11 @@ impl ServoWorkerRuntime {
 
     /// Let the pages that load get further, and finish those that are done.
     fn advance_loads(&mut self) {
-        self.charge_loads();
         if self.load_limits().next().is_some() {
             self.servo.spin_event_loop();
         }
+        // Before any load ends, so that it still pays its share of this spin.
+        self.charge_loads();
         self.close_withdrawn_pages();
         let ended: Vec<_> = self
             .sessions
