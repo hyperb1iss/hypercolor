@@ -172,6 +172,15 @@ fn main() -> anyhow::Result<()> {
         .build(tauri::generate_context!())
         .map_err(|e| anyhow::anyhow!("tauri build error: {e}"))?
         .run(|app_handle, event| {
+            // Closing the window only hides it, and macOS leaves bringing it
+            // back to the app: a click on the Dock icon, or opening the app
+            // again from Finder or Spotlight, arrives here.
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. })
+                && let Err(error) = hypercolor_app::window::show_main(app_handle)
+            {
+                tracing::warn!(%error, "failed to show main window when the app was reopened");
+            }
             // app.exit() terminates without unwinding, so the managed
             // daemon must be reaped here, while the process still lives.
             if matches!(event, tauri::RunEvent::Exit) {

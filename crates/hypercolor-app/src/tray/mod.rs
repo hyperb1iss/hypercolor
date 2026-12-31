@@ -84,14 +84,12 @@ pub fn register<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<TrayIcon<R>> {
     let state = AppState::disconnected();
     let failure = supervisor_failure(app);
     let tray_menu = menu::build_menu(app, &state, failure.is_some())?;
-    let icon = icons::build_icon(icons::icon_state_for_with_supervisor(
-        &state,
-        failure.is_some(),
-    ));
+    let icon = icons::icon_state_for_with_supervisor(&state, failure.is_some());
 
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(tooltip_text(&state, failure.as_ref()))
-        .icon(icon)
+        .icon(icons::build_icon(icon))
+        .icon_as_template(icons::is_template(icon))
         .menu(&tray_menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(handle_menu_event)
@@ -213,12 +211,9 @@ fn refresh_tray<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> tauri::Resu
 
     let failure = supervisor_failure(app);
     let tray_menu = menu::build_menu(app, state, failure.is_some())?;
-    let icon = icons::build_icon(icons::icon_state_for_with_supervisor(
-        state,
-        failure.is_some(),
-    ));
+    let icon = icons::icon_state_for_with_supervisor(state, failure.is_some());
     tray.set_menu(Some(tray_menu))?;
-    tray.set_icon(Some(icon))?;
+    tray.set_icon_with_as_template(Some(icons::build_icon(icon)), icons::is_template(icon))?;
     tray.set_tooltip(Some(tooltip_text(state, failure.as_ref())))?;
     Ok(())
 }

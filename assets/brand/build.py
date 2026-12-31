@@ -685,13 +685,16 @@ def build_tray() -> None:
     for s in [22, 32, 44, 88, 256]:
         base.resize((s, s), Image.LANCZOS).save(out / f"tray-color-{s}.png")
 
-    # Monochrome (macOS template image — alpha-only black silhouette)
+    # Monochrome (macOS template image: the system uses only its alpha). The
+    # mark's faint glow would read as a smudge in one color, so it goes.
     alpha = base.split()[-1]
+    solid = alpha.point(lambda v: max(0, min(255, (v - 64) * 255 // 128)))
     mono_full = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    black = Image.new("RGBA", base.size, (0, 0, 0, 255))
-    mono_full.paste(black, (0, 0), alpha)
+    mono_full.putalpha(solid)
+    mono_full = pad_to_square(mono_full.crop(solid.getbbox()))
     for s in [22, 32, 44, 88]:
         mono_full.resize((s, s), Image.LANCZOS).save(out / f"tray-mono-{s}.png")
+    shutil.copy2(out / "tray-mono-44.png", APP_ICON_DIR / "tray" / "tray-mono-44.png")
 
     # Status variants — paused is desaturated
     paused = base.convert("HSV")
@@ -942,6 +945,14 @@ def main() -> None:
             raise SystemExit(f"missing master/ — run a full build first ({MASTER})")
         print("rebuilding app icons from master/")
         build_app_icons()
+        print("\n✦ done.")
+        return
+
+    if stage == "tray":
+        if not MASTER.exists():
+            raise SystemExit(f"missing master/ — run a full build first ({MASTER})")
+        print("rebuilding tray icons from master/")
+        build_tray()
         print("\n✦ done.")
         return
 

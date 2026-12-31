@@ -231,8 +231,10 @@ impl From<MacosDaemonOwner> for MacosDaemonOwnerArg {
 
 #[cfg(target_os = "macos")]
 impl MacosDaemonOwnerArg {
-    const fn is_app_sidecar(self) -> bool {
-        matches!(self, Self::AppSidecar)
+    /// Whether this daemon runs from inside the app bundle, where macOS takes
+    /// it for a second copy of the app and gives it its own Dock icon.
+    const fn runs_from_app_bundle(self) -> bool {
+        matches!(self, Self::AppSidecar | Self::DirectLaunchd)
     }
 }
 
@@ -241,7 +243,7 @@ fn configure_macos_activation_policy(owner: MacosDaemonOwnerArg) -> Result<()> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 
-    if !owner.is_app_sidecar() {
+    if !owner.runs_from_app_bundle() {
         return Ok(());
     }
 
@@ -250,7 +252,7 @@ fn configure_macos_activation_policy(owner: MacosDaemonOwnerArg) -> Result<()> {
     let application = NSApplication::sharedApplication(main_thread);
     anyhow::ensure!(
         application.setActivationPolicy(NSApplicationActivationPolicy::Prohibited),
-        "failed to suppress the app-sidecar daemon Dock icon"
+        "failed to suppress the daemon's Dock icon"
     );
     Ok(())
 }
@@ -1449,11 +1451,11 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn only_the_app_sidecar_uses_background_activation_policy() {
-        assert!(MacosDaemonOwnerArg::AppSidecar.is_app_sidecar());
-        assert!(!MacosDaemonOwnerArg::DirectLaunchd.is_app_sidecar());
-        assert!(!MacosDaemonOwnerArg::Homebrew.is_app_sidecar());
-        assert!(!MacosDaemonOwnerArg::Standalone.is_app_sidecar());
+    fn daemons_from_the_app_bundle_stay_out_of_the_dock() {
+        assert!(MacosDaemonOwnerArg::AppSidecar.runs_from_app_bundle());
+        assert!(MacosDaemonOwnerArg::DirectLaunchd.runs_from_app_bundle());
+        assert!(!MacosDaemonOwnerArg::Homebrew.runs_from_app_bundle());
+        assert!(!MacosDaemonOwnerArg::Standalone.runs_from_app_bundle());
     }
 
     #[cfg(target_os = "macos")]

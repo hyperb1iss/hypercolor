@@ -22,11 +22,12 @@ assets/brand/
 uv run assets/brand/build.py             # everything; needs source/
 uv run assets/brand/build.py app-icon    # app icons, from master/
 uv run assets/brand/build.py installer   # Windows installer art, from master/
+uv run assets/brand/build.py tray        # tray icons, from master/
 ```
 
-The two named stages work from a plain checkout. Each also copies its results into
+The three named stages work from a plain checkout. Each also copies its results into
 `crates/hypercolor-app/icons/`, where Tauri reads them, so commit the changes
-there. `just mac-icons` runs the first one.
+there. Of the tray icons, only the plain one for the macOS menu bar is copied. `just mac-icons` runs the first one.
 
 No workflow runs this script. What ships is what is checked in.
 
@@ -41,7 +42,7 @@ No workflow runs this script. What ships is what is checked in.
   `derived/social/readme-banner.png` here.
 - **`derived/`** holds the app icon set, tray icons, favicons, Open Graph images,
   installer bitmaps, social avatars, and small web sizes. The full build does not
-  copy the tray icons or favicons anywhere. Move those by hand into
+  copy the colored tray icons or favicons anywhere. Move those by hand into
   `crates/hypercolor-app/icons/tray/` and `crates/hypercolor-ui/assets/brand/`.
 
 ## Color palette

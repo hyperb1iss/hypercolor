@@ -5,6 +5,11 @@
 //! committed under `crates/hypercolor-app/icons/tray/`. We decode them at
 //! runtime (cold path — only fires on state changes) and hand the RGBA
 //! buffer to Tauri.
+//!
+//! The macOS menu bar takes a template image instead: it keeps only the alpha
+//! and tints it to match the other icons, on a light or a dark bar. So macOS
+//! shows one plain mark, dimmed while nothing is running. An error keeps its
+//! red icon, which is there to be noticed.
 
 use std::io::Cursor;
 
@@ -20,6 +25,12 @@ const ICON_ACTIVE: &[u8] = include_bytes!("../../icons/tray/tray-active-32.png")
 const ICON_PAUSED: &[u8] = include_bytes!("../../icons/tray/tray-paused-32.png");
 const ICON_DISCONNECTED: &[u8] = include_bytes!("../../icons/tray/tray-disconnected-32.png");
 const ICON_ERROR: &[u8] = include_bytes!("../../icons/tray/tray-error-32.png");
+
+/// Template size in pixels: the menu bar's 22 points at Retina scale.
+#[cfg(any(target_os = "macos", test))]
+const TEMPLATE_SIZE: u32 = 44;
+#[cfg(any(target_os = "macos", test))]
+const ICON_TEMPLATE: &[u8] = include_bytes!("../../icons/tray/tray-mono-44.png");
 
 /// Visual states for the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +79,35 @@ pub fn icon_state_for_with_supervisor(state: &AppState, supervisor_failed: bool)
 /// Build a Tauri image for the given tray icon state.
 #[must_use]
 pub fn build_icon(state: IconState) -> Image<'static> {
+    #[cfg(target_os = "macos")]
+    if let Some(template) = render_template(state) {
+        return Image::new_owned(template, TEMPLATE_SIZE, TEMPLATE_SIZE);
+    }
     Image::new_owned(render_icon(state), ICON_SIZE, ICON_SIZE)
+}
+
+/// Whether [`build_icon`] returned a template for macOS to tint.
+#[must_use]
+pub const fn is_template(state: IconState) -> bool {
+    cfg!(target_os = "macos") && !matches!(state, IconState::Error)
+}
+
+/// The plain mark for the macOS menu bar, or `None` for a state that keeps
+/// its own color.
+#[cfg(any(target_os = "macos", test))]
+fn render_template(state: IconState) -> Option<Vec<u8>> {
+    let opacity_percent = match state {
+        IconState::Active => 100,
+        IconState::Paused => 55,
+        IconState::Disconnected => 35,
+        IconState::Error => return None,
+    };
+    let mut rgba = decode(ICON_TEMPLATE, TEMPLATE_SIZE);
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]) * opacity_percent / 100;
+        pixel[3] = u8::try_from(alpha).unwrap_or(u8::MAX);
+    }
+    Some(rgba)
 }
 
 /// Decode the pre-baked PNG for the given state into an RGBA pixel buffer.
@@ -80,12 +119,16 @@ fn render_icon(state: IconState) -> Vec<u8> {
         IconState::Error => ICON_ERROR,
     };
 
+    decode(png_bytes, ICON_SIZE)
+}
+
+fn decode(png_bytes: &[u8], size: u32) -> Vec<u8> {
     let img = ImageReader::with_format(Cursor::new(png_bytes), image::ImageFormat::Png)
         .decode()
         .expect("compiled-in PNG decodes")
         .to_rgba8();
-    debug_assert_eq!(img.width(), ICON_SIZE);
-    debug_assert_eq!(img.height(), ICON_SIZE);
+    debug_assert_eq!(img.width(), size);
+    debug_assert_eq!(img.height(), size);
     img.into_raw()
 }
 
@@ -119,5 +162,26 @@ mod tests {
         assert_ne!(active, disconnected);
         assert_ne!(active, error);
         assert_ne!(paused, error);
+    }
+
+    #[test]
+    fn the_menu_bar_template_has_no_color_and_dims_with_the_state() {
+        let strength = |state| {
+            let rgba = render_template(state).expect("a template");
+            assert_eq!(
+                rgba.len(),
+                (TEMPLATE_SIZE as usize) * (TEMPLATE_SIZE as usize) * 4
+            );
+            let mut total = 0_u64;
+            for pixel in rgba.as_chunks::<4>().0 {
+                assert_eq!(pixel[..3], [0, 0, 0], "macOS tints a template itself");
+                total += u64::from(pixel[3]);
+            }
+            total
+        };
+        assert!(strength(IconState::Active) > strength(IconState::Paused));
+        assert!(strength(IconState::Paused) > strength(IconState::Disconnected));
+        assert!(strength(IconState::Disconnected) > 0);
+        assert!(render_template(IconState::Error).is_none());
     }
 }
