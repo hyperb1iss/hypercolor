@@ -59,7 +59,7 @@ Hypercolor splits a controller only when its outputs cover the realtime stream e
 
 Hypercolor streams the whole strip starting at LED 0, so every output receives its pixels only when **Realtime LED offset** is 0 and **Use main segment only** is off in **Config > Sync Interfaces**.
 
-If you add outputs to a controller you already placed as `Main`, scenes that use `Main` keep it, and it keeps driving every LED. To place the strips separately, add the outputs and remove `Main`.
+If you add outputs to a controller you already placed as `Main`, the rig keeps that placement. To place the strips separately, remove `Main` first, then add the individual outputs. Each physical LED can have only one placement across all zones. If an older rig already has both, keep the individual outputs and remove the overlapping `Main` placement.
 
 ## RGBW strips
 

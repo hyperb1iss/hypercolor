@@ -263,15 +263,9 @@ async fn edit_members_workflow(
         }
     }
     let tree = LiveTree::of(mutation.scenes())?;
-    let commit = match followed_primary_zone(&mutation) {
-        Some(zone_id) => {
-            let (left, placed) = layout_edit(&changes, zone_id);
-            ctx.layout
-                .commit_member_edit_under_guard(&layout_guard, mutation, &left, &placed)
-                .await?
-        }
-        None => ctx.scene.commit(mutation).await?,
-    };
+    let edit = followed_primary_zone(&mutation).map(|zone_id| layout_edit(&changes, zone_id));
+    let commit =
+        super::commit_member_changes(ctx, &layout_guard, mutation, &previous_zones, edit).await?;
     // Connectivity convergence takes the guard itself.
     drop(layout_guard);
     ctx.scene.save_runtime_session().await;
@@ -290,7 +284,7 @@ async fn edit_members_workflow(
 /// outputs that left the zone, and each output that arrived in it or moved
 /// within it, with its index there. An output the edit names and leaves
 /// where it was is no change.
-fn layout_edit(changes: &[MemberEdit], zone_id: ZoneId) -> (Vec<String>, Vec<(usize, Output)>) {
+fn layout_edit(changes: &[MemberEdit], zone_id: ZoneId) -> super::MemberLayoutEdit {
     let held = |state: &Option<MemberState>| {
         state
             .as_ref()

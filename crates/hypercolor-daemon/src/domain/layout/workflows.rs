@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use hypercolor_core::device::manager::OutputRoutes;
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_types::api::PageInfo;
 use hypercolor_types::api::layouts::{
@@ -183,12 +184,14 @@ impl LayoutContext {
     /// restore the previous catalog entry before the method returns.
     pub async fn update(
         &self,
+        devices: &crate::domain::context::DeviceContext,
         selector: String,
         body: UpdateLayoutRequest,
     ) -> Result<LayoutSummary, DomainError> {
         let context = self.clone();
+        let runtime = devices.layout_runtime();
         await_layout_workflow(crate::audit_log::spawn_attributed(async move {
-            context.update_workflow(&selector, body).await
+            context.update_workflow(&selector, body, &runtime).await
         }))
         .await
     }
@@ -197,6 +200,7 @@ impl LayoutContext {
         &self,
         selector: &str,
         body: UpdateLayoutRequest,
+        runtime: &LayoutRuntime,
     ) -> Result<LayoutSummary, DomainError> {
         if let Some(zones) = &body.zones {
             for output in zones {
@@ -210,6 +214,11 @@ impl LayoutContext {
         )
         .await;
         let guard = self.acquire_update_guard().await;
+        let routes = if body.zones.is_some() {
+            Some(self.output_routes(runtime).await)
+        } else {
+            None
+        };
         let active_layout_id = self.current().id;
         let mut layouts = self.catalog.entries().write().await;
         let key = resolve_layout_key(&layouts, selector)?;
@@ -232,7 +241,8 @@ impl LayoutContext {
             updated.name = normalize_layout_name(&name)?;
         }
         updated.description = description;
-        if let Some(zones) = zones {
+        if let (Some(zones), Some(routes)) = (zones, routes) {
+            super::validate_placement_changes(&routes, &updated.zones, &zones)?;
             updated.zones = zones;
         }
         SpatialEngine::try_new(updated.clone())
@@ -281,6 +291,18 @@ impl LayoutContext {
         Ok(summary)
     }
 
+    pub(crate) async fn validate_layout_change(
+        &self,
+        runtime: &LayoutRuntime,
+        layout: &SpatialLayout,
+    ) -> Result<(), DomainError> {
+        super::validate_placement_changes(
+            &self.output_routes(runtime).await,
+            &self.current().zones,
+            &layout.zones,
+        )
+    }
+
     pub(crate) async fn apply(
         &self,
         selector: String,
@@ -307,6 +329,7 @@ impl LayoutContext {
         let guard = self.acquire_update_guard().await;
         let previous_active_id = self.current().id;
         let mut layout = self.resolve(selector).await?;
+        self.validate_layout_change(runtime, &layout).await?;
         self.render_canvas.stamp(&mut layout);
         self.admit_persisted_update_under_guard(&guard, layout.clone(), runtime)
             .await
@@ -388,6 +411,15 @@ impl LayoutContext {
             }
         }
 
+        if published.zones.len() != current.zones.len() {
+            validate_mirrors(
+                &self.output_routes(runtime).await,
+                &current,
+                &published,
+                stored.as_ref(),
+                stored_next.as_ref(),
+            )?;
+        }
         let stored_changed = stored_next != stored;
         let published_changed = published != current;
         if stored_changed && let Some(layout) = stored_next {
@@ -453,7 +485,7 @@ impl LayoutContext {
     ///   and nothing else, as a layout Save does. Where it does not, the
     ///   output is put at its index in the zone.
     /// - Each output in `left` leaves by id when it is a screen. A light
-    ///   stays: the layout is the rig, and taking a light out of a zone
+    ///   stays unless another placement now drives its LEDs. Taking a light out of a zone
     ///   does not take its device out of the rig, where an untargeted
     ///   device would be disconnected. Nothing yet records "in the rig,
     ///   not in this scene's zone", so the next rebuild brings such a
@@ -484,8 +516,37 @@ impl LayoutContext {
         mutation: SceneMutation,
         left: &[String],
         placed: &[(usize, Output)],
+        routes: &OutputRoutes,
     ) -> Result<SceneCommit, DomainError> {
-        self.commit_with_layout_under_guard(guard, mutation, "membership edit", |layout| {
+        // An unassigned light normally stays in the layout. Once its LEDs
+        // have a new owner, bringing it back on realignment would duplicate
+        // that owner. Only retire outputs from the published layout.
+        let current = self.current();
+        let held = mutation
+            .scenes()
+            .zone_records()
+            .iter()
+            .flat_map(|zone| &zone.layout.zones)
+            .collect::<Vec<_>>();
+        let retired: Vec<_> = current
+            .zones
+            .iter()
+            .filter(|old| {
+                !held.iter().any(|output| output.id == old.id)
+                    && held.iter().any(|output| {
+                        (left.contains(&old.id) || placed.iter().any(|(_, p)| p.id == output.id))
+                            && routes.overlap(old, output)
+                    })
+            })
+            .collect();
+        self.commit_with_layout_under_guard(guard, mutation, routes, "membership edit", |layout| {
+            layout.zones.retain(|output| {
+                !retired.iter().any(|old| {
+                    old.id == output.id
+                        && old.shares_segment(output)
+                        && old.led_run() == output.led_run()
+                })
+            });
             apply_member_edit(layout, left, placed);
         })
         .await
@@ -513,6 +574,7 @@ impl LayoutContext {
         guard: &LayoutUpdateGuard,
         mut mutation: SceneMutation,
         deleted: &Zone,
+        runtime: &LayoutRuntime,
     ) -> Result<SceneCommit, DomainError> {
         let Some(followed) = mutation
             .scenes()
@@ -527,7 +589,13 @@ impl LayoutContext {
         take_zone(&mut next);
         mutation.realign_primary_layout(&next);
         let commit = self
-            .commit_with_layout_under_guard(guard, mutation, "zone deletion", take_zone)
+            .commit_with_layout_under_guard(
+                guard,
+                mutation,
+                &self.output_routes(runtime).await,
+                "zone deletion",
+                take_zone,
+            )
             .await?;
         let held = [current.zones, deleted.layout.zones.clone()].concat();
         self.exclusions
@@ -543,6 +611,7 @@ impl LayoutContext {
         &self,
         guard: &LayoutUpdateGuard,
         mut mutation: SceneMutation,
+        routes: &OutputRoutes,
         operation: &'static str,
         edit: impl Fn(&mut SpatialLayout),
     ) -> Result<SceneCommit, DomainError> {
@@ -556,6 +625,13 @@ impl LayoutContext {
         if let Some(layout) = stored_next.as_mut() {
             edit(layout);
         }
+        validate_mirrors(
+            routes,
+            &current,
+            &published,
+            stored.as_ref(),
+            stored_next.as_ref(),
+        )?;
 
         let stored_changed = stored_next != stored;
         let published_changed = published != current;
@@ -646,6 +722,7 @@ impl LayoutContext {
         .await;
         let guard = self.acquire_update_guard().await;
         let reference = layout.id.clone();
+        self.validate_layout_change(runtime, &layout).await?;
         self.publication
             .apply_prepared_under_guard(&guard, layout)
             .await
@@ -693,25 +770,31 @@ impl LayoutContext {
         .await;
         let guard = self.acquire_update_guard().await;
         let active_layout = self.current();
-        let mut layouts = self.catalog.entries().write().await;
+        let layouts = self.catalog.entries().read().await;
         let key = resolve_layout_key(&layouts, selector)?;
-        let removed_layout = layouts
-            .remove(&key)
-            .expect("resolved layout key must exist");
         let next_active_layout = if key == active_layout.id {
-            let mut candidates: Vec<SpatialLayout> = layouts.values().cloned().collect();
-            candidates
-                .sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
             Some(
-                candidates
-                    .into_iter()
-                    .next()
+                layouts
+                    .values()
+                    .filter(|layout| layout.id != key)
+                    .min_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)))
+                    .cloned()
                     .unwrap_or_else(|| empty_default_layout(&active_layout)),
             )
         } else {
             None
         };
         drop(layouts);
+        if let Some(layout) = &next_active_layout {
+            self.validate_layout_change(runtime, layout).await?;
+        }
+        let removed_layout = self
+            .catalog
+            .entries()
+            .write()
+            .await
+            .remove(&key)
+            .expect("resolved layout key must exist under the update guard");
         self.wait_test_hook(
             LayoutMutationTestPoint::AfterMemoryMutation,
             LayoutMutationTestOperation::Delete,
@@ -936,6 +1019,22 @@ impl LayoutContext {
     }
 }
 
+/// The catalog can contain unapplied edits. Check each copy against its own
+/// starting point before either one is written.
+fn validate_mirrors(
+    routes: &OutputRoutes,
+    current: &SpatialLayout,
+    published: &SpatialLayout,
+    stored: Option<&SpatialLayout>,
+    stored_next: Option<&SpatialLayout>,
+) -> Result<(), DomainError> {
+    super::validate_placement_changes(routes, &current.zones, &published.zones)?;
+    if let (Some(before), Some(after)) = (stored, stored_next) {
+        super::validate_placement_changes(routes, &before.zones, &after.zones)?;
+    }
+    Ok(())
+}
+
 /// Give a copy of the active layout what the zone that follows it holds.
 ///
 /// The published copy takes the zone's outputs as they are. The stored copy
@@ -1109,7 +1208,13 @@ mod tests {
             .expect("a bystander commit lands first");
 
         let refused = context
-            .commit_member_edit_under_guard(&guard, stale, &[], &[(2, strip("c"))])
+            .commit_member_edit_under_guard(
+                &guard,
+                stale,
+                &[],
+                &[(2, strip("c"))],
+                &hypercolor_core::device::manager::BackendManager::default().output_routes(),
+            )
             .await;
 
         assert!(

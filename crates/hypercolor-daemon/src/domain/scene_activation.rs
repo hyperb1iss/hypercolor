@@ -134,6 +134,9 @@ pub async fn activate_selected_fields(
                 "The observed scene layout changed or is unavailable",
             ));
         }
+        ctx.layout
+            .validate_layout_change(ctx.scene.layout_runtime(), layout)
+            .await?;
     }
     let mut expected = command.expected;
     let mut context = None;

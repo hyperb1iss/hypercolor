@@ -45,11 +45,11 @@ async fn forgetting_absent_controller_prunes_default_and_saved_scenes_and_layout
     let dir = tempfile::tempdir().expect("temporary directory");
     let state = Arc::new(AppState::new_with_data_dir(dir.path().to_path_buf()));
     let target = "nollie:16d5:1f01:retired";
-    let outputs = vec![
-        output("old-raw", target),
-        output("old-attachment", target),
-        output("keep", "other"),
-    ];
+    let mut raw = output("old-raw", target);
+    raw.zone_name = Some("Channel 1".into());
+    let mut attachment = output("old-attachment", target);
+    attachment.zone_name = Some("Channel 2".into());
+    let outputs = vec![raw, attachment, output("keep", "other")];
     let mut layout_ids = Vec::new();
     for name in ["First", "Second"] {
         let layout = state
@@ -65,6 +65,7 @@ async fn forgetting_absent_controller_prunes_default_and_saved_scenes_and_layout
             .domains
             .layout
             .update(
+                &state.domains.devices,
                 layout.id.clone(),
                 UpdateLayoutRequest {
                     zones: Some(outputs.clone()),
@@ -341,6 +342,7 @@ async fn forgetting_controller_preserves_unsaved_live_layout_outputs() {
         .domains
         .layout
         .update(
+            &state.domains.devices,
             saved.id.clone(),
             UpdateLayoutRequest {
                 zones: Some(vec![
