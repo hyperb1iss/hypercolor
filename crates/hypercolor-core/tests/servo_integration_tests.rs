@@ -221,6 +221,11 @@ const CASES: &[Case] = &[
         ignored: None,
     },
     Case {
+        name: "servo_gives_pages_that_load_together_more_time",
+        run: gives_pages_that_load_together_more_time,
+        ignored: None,
+    },
+    Case {
         name: "servo_survives_closing_a_page_while_it_loads",
         run: survives_closing_a_page_while_it_loads,
         ignored: None,
@@ -1420,6 +1425,29 @@ fn fails_only_the_page_that_takes_too_long_to_load() -> Outcome {
         is_solid(&tick.frame, GREEN)
     });
     next.finish();
+    Outcome::Passed
+}
+
+/// Pages that load together compete for the same processor. One that would load
+/// in time by itself must not fail because of the others, so they share the
+/// clock. This page takes longer than a page may take alone.
+fn gives_pages_that_load_together_more_time() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    let site = HeldSite::open();
+    let (_viewport, _request) = site.visit();
+    let mut slow = ServoRun::start(&write_page(
+        &dir,
+        "slow-beside-another",
+        &format!(
+            "for (const start = Date.now(); Date.now() - start < {}; ) {{}}
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = 'rgb(0,255,0)';
+ctx.fillRect(0, 0, canvas.width, canvas.height);",
+            TOO_LONG_TO_LOAD.as_millis()
+        ),
+    ));
+    slow.render_until("the slow page's green", |tick| is_solid(&tick.frame, GREEN));
+    slow.finish();
     Outcome::Passed
 }
 

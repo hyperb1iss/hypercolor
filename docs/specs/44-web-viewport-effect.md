@@ -784,9 +784,11 @@ A full page load takes hundreds of milliseconds for HTTPS sites, and a
 site that does not answer takes its whole ten second limit. Neither the
 render thread nor the one Servo worker waits for it: the load stays pending
 on its session, and the worker draws every other page meanwhile. Pages load
-side by side, and one that nobody waits for any more closes. Debouncing URL
-changes by 250ms keeps typing responsive without triggering loads per
-keystroke.
+side by side, and one that nobody waits for any more closes. They share the
+clock: while three pages load, each limit runs at a third of its speed, so a
+page that would load in time by itself does not fail because of the others.
+Debouncing URL changes by 250ms keeps typing responsive without triggering
+loads per keystroke.
 
 ### 13.2 Page-Paint Pacing Is Unpredictable
 

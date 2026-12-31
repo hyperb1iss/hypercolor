@@ -99,6 +99,8 @@ pub use shared::{
 pub(super) use wake::ServoWakeSignal;
 use wake::{ServoEventLoopWaker, WakingSender};
 
+/// How long a page may take to load by itself. Pages that load together share
+/// the clock, see [`ServoWorkerRuntime::charge_loads`].
 const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
 const URL_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a page gets to run a script of ours. Every other page waits
@@ -345,7 +347,7 @@ type ScriptResult = Rc<RefCell<Option<Result<JSValue, JavaScriptEvaluationError>
 /// meanwhile and holds back the work for this one.
 struct PendingLoad {
     step: LoadStep,
-    deadline: Instant,
+    time_left: Duration,
     response_tx: SyncSender<Result<()>>,
 }
 
@@ -418,7 +420,7 @@ impl ServoSession {
     /// How the pending load ended, or `None` while it goes on.
     fn load_outcome(&self, session_id: ServoSessionId) -> Option<Result<()>> {
         let load = self.pending_load.as_ref()?;
-        let is_late = Instant::now() >= load.deadline;
+        let is_late = load.time_left.is_zero();
         let expected_url = match &load.step {
             LoadStep::Open => None,
             LoadStep::Effect { url } => Some(url.as_str()),
@@ -515,6 +517,8 @@ struct ServoWorkerRuntime {
     servo: Servo,
     platform: ServoPlatformHost,
     wake_signal: Arc<ServoWakeSignal>,
+    /// When the pages that load last paid for their time.
+    loads_charged_at: Instant,
 }
 
 impl ServoWorkerRuntime {
@@ -539,6 +543,7 @@ impl ServoWorkerRuntime {
             servo,
             platform: ServoPlatformHost::select(),
             wake_signal,
+            loads_charged_at: Instant::now(),
         })
     }
 
@@ -551,6 +556,7 @@ impl ServoWorkerRuntime {
         client_state.set_wake_signal(Arc::clone(&self.wake_signal));
 
         loop {
+            client_state.note_progress();
             let mut drained_to_empty = false;
             for _ in 0..SCHEDULER_DRAIN_LIMIT {
                 match command_rx.try_recv() {
@@ -593,7 +599,6 @@ impl ServoWorkerRuntime {
                 }
                 continue;
             };
-            client_state.note_command_started();
 
             match work {
                 ScheduledServoWork::Command(WorkerCommand::CreateSession {
@@ -887,11 +892,32 @@ impl ServoWorkerRuntime {
             .is_some_and(|session| session.pending_load.is_some())
     }
 
-    fn next_load_deadline(&self) -> Option<Instant> {
+    /// The time limits of the pages that load.
+    fn load_limits(&mut self) -> impl Iterator<Item = &mut Duration> {
         self.sessions
-            .values()
-            .filter_map(|session| Some(session.pending_load.as_ref()?.deadline))
-            .min()
+            .values_mut()
+            .filter_map(|session| Some(&mut session.pending_load.as_mut()?.time_left))
+    }
+
+    /// When the next page runs out of time if nothing else happens.
+    fn next_load_deadline(&mut self) -> Option<Instant> {
+        let loads = u32::try_from(self.load_limits().count()).unwrap_or(u32::MAX);
+        let shortest = self.load_limits().min()?;
+        Some(Instant::now() + shortest.saturating_mul(loads))
+    }
+
+    /// Take the time since the last call off the limits of the pages that load,
+    /// in equal shares. They compete for the same processor, so a page that
+    /// would load in time by itself must not fail because of the others. No
+    /// page waits longer than if they had taken turns.
+    fn charge_loads(&mut self) {
+        let now = Instant::now();
+        let passed = now.duration_since(self.loads_charged_at);
+        self.loads_charged_at = now;
+        let loads = u32::try_from(self.load_limits().count()).unwrap_or(u32::MAX);
+        for time_left in self.load_limits() {
+            *time_left = time_left.saturating_sub(passed / loads);
+        }
     }
 
     /// Reply once the load that started is over, or now if none did.
@@ -901,10 +927,11 @@ impl ServoWorkerRuntime {
         started: Result<LoadStep>,
         response_tx: SyncSender<Result<()>>,
     ) {
+        self.charge_loads();
         match started.and_then(|step| Ok((step, self.session_mut(session_id)?))) {
             Ok((step, session)) => {
                 session.pending_load = Some(PendingLoad {
-                    deadline: Instant::now() + step.time_limit(),
+                    time_left: step.time_limit(),
                     step,
                     response_tx,
                 });
@@ -917,7 +944,8 @@ impl ServoWorkerRuntime {
 
     /// Let the pages that load get further, and finish those that are done.
     fn advance_loads(&mut self) {
-        if self.next_load_deadline().is_some() {
+        self.charge_loads();
+        if self.load_limits().next().is_some() {
             self.servo.spin_event_loop();
         }
         self.close_withdrawn_pages();

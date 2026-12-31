@@ -61,7 +61,7 @@ impl ServoWakeSignal {
 
     /// Like [`Self::wait_until`], and a command ends the wait too. The caller
     /// must have drained the command channel before.
-    pub(super) fn wait_for_work(&self, deadline: Instant) {
+    pub(in crate::effect::servo) fn wait_for_work(&self, deadline: Instant) {
         self.wait(deadline, true);
     }
 
