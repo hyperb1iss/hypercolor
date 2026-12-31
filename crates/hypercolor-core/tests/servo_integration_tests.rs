@@ -1253,8 +1253,8 @@ impl HeldSite {
         home_access::set_allowed(BTreeSet::new());
     }
 
-    /// Open this site in a web viewport and return the request for its page,
-    /// which holds the load open for as long as nobody answers it.
+    /// Open this site in a web viewport and return the connection that asked for
+    /// its page, which holds the load open for as long as nobody answers.
     fn visit(&self) -> (Viewport, TcpStream) {
         let mut viewport = Viewport::open(&format!("http://{}/", self.address));
         let mut request = None;
@@ -1262,8 +1262,9 @@ impl HeldSite {
             request = self.listener.accept().ok().map(|(request, _)| request);
             request.is_some()
         });
-        let request = request.expect("the request that ended the wait");
+        let mut request = request.expect("the request that ended the wait");
         request.set_nonblocking(false).expect("a blocking request");
+        read_request(&mut request);
         (viewport, request)
     }
 }
@@ -1271,6 +1272,23 @@ impl HeldSite {
 impl Drop for HeldSite {
     fn drop(&mut self) {
         Self::forbid();
+    }
+}
+
+/// Read all of a request. Closing a connection that still holds unread data
+/// resets it, and the page can lose the end of its answer.
+fn read_request(connection: &mut TcpStream) {
+    connection
+        .set_read_timeout(Some(RENDER_DEADLINE))
+        .expect("a read limit");
+    let mut request = Vec::new();
+    let mut part = [0; 1024];
+    while !request.ends_with(b"\r\n\r\n") {
+        let length = connection
+            .read(&mut part)
+            .expect("the page should send its request");
+        assert!(length > 0, "the page hung up before it asked for anything");
+        request.extend_from_slice(&part[..length]);
     }
 }
 
