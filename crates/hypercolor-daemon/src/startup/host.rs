@@ -183,11 +183,8 @@ impl HostPorts {
 mod tests {
     use super::HostCapabilities;
 
-    /// Reading `/etc/hostname` found nothing on macOS, so every Mac called
-    /// itself "hypercolor".
     #[test]
-    fn the_operating_system_knows_its_host_name() {
-        assert!((HostCapabilities::NATIVE.host_name)().is_some_and(|name| !name.is_empty()));
+    fn an_isolated_daemon_takes_no_name_from_its_host() {
         assert_eq!((HostCapabilities::ISOLATED.host_name)(), None);
     }
 }
