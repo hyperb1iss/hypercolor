@@ -241,9 +241,6 @@ pub struct AppState {
     /// Shared API auth and rate-limiting state for HTTP and WS command dispatch.
     pub security_state: crate::api::security::SecurityState,
 
-    /// Private receipts for experiments created through this daemon's MCP tools.
-    pub(crate) experiments: crate::mcp::tools::Experiments,
-
     /// This run's record of `Idempotency-Key` writes, shared by every router
     /// built from this state. WebSocket commands carry no headers, so only
     /// REST requests ever use it.
@@ -767,7 +764,6 @@ impl AppState {
             library_store,
             playlist_runtime,
             start_time,
-            experiments: crate::mcp::tools::Experiments::default(),
             server_identity: ServerIdentity {
                 instance_id: ISOLATED_INSTANCE_ID.to_owned(),
                 instance_name: "hypercolor".to_owned(),
@@ -877,7 +873,6 @@ impl AppState {
             library_store,
             playlist_runtime: Arc::clone(&daemon.playlist_runtime),
             start_time: daemon.start_time,
-            experiments: crate::mcp::tools::Experiments::default(),
             server_identity: daemon.server_identity.clone(),
             server_session_id: None,
             security_state: crate::api::security::SecurityState::unserved(),

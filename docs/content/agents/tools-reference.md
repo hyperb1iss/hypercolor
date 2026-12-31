@@ -415,8 +415,10 @@ Use `compose_scene` to stage a look before activation.
 Deletes one experiment. Pass the private `cleanup_token` returned by `create_scene`,
 `snapshot_scene`, a saved `compose_scene` or a new `install_effect`. Tokens expire on
 daemon restart. Deactivate the scene first. Remove scenes before their effects.
-The call refuses an effect whose file changed or that a scene, playlist, favorite or preset
-still uses. A successful call returns `removed_id` and consumes the token.
+The call refuses a scene you have renamed or edited since the agent last changed it. It also
+refuses an effect whose file changed or that a scene, playlist, favorite or preset still uses.
+Hypercolor can't tell two local agents apart, so one's edits count as the other's.
+A successful call returns `removed_id` and consumes the token.
 
 ---
 
@@ -454,7 +456,7 @@ Replaces. Not safe to repeat. Install an HTML effect, or replace one with the sa
 |---|---|---|---|
 | `html` | string | required unless editing | The complete page, up to 1 MiB |
 | `cleanup_token` | string | | Your latest token, in place of a file name |
-| `edits` | list | | With a token, replace `html` with ordered pairs like `[{"old":"rate=3","new":"rate=2"}]` |
+| `edits` | list | | With a token, replace `html` with up to 64 ordered pairs like `[{"old":"rate=3","new":"rate=2"}]` |
 | `file_name` | string | from the title | Such as `ember.html`, up to 128 characters |
 
 The page needs a `<title>`, a `<script>`, and something to draw on: `<canvas id="exCanvas">`, or `<div id="faceContainer">` for a face. If anything is wrong, nothing is installed, and one error lists all the problems.

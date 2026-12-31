@@ -18,6 +18,10 @@ use crate::resource_summary::effect_network_access;
 use hypercolor_core::effect::console::EffectConsoleJournal;
 use hypercolor_types::api::effects::{EffectConsoleLevel, EffectConsoleResponse};
 
+/// Each edit searches the whole page, so a request cannot ask for an
+/// unlimited number of them.
+const MAX_EFFECT_EDITS: usize = 64;
+
 pub(super) fn build_install_effect() -> ToolDefinition {
     ToolDefinition {
         name: "install_effect".into(),
@@ -37,7 +41,7 @@ pub(super) fn build_install_effect() -> ToolDefinition {
                     "description": "Private token from your last install. Targets the same page and preserves cleanup rights. Keep the new token returned after each edit."
                 },
                 "edits": {
-                    "type":"array", "minItems":1,
+                    "type":"array", "minItems":1, "maxItems":MAX_EFFECT_EDITS,
                     "description": "Instead of html, supply cleanup_token and ordered replacements. Each old string must occur exactly once.",
                     "items": {
                         "type": "object", "additionalProperties": false,

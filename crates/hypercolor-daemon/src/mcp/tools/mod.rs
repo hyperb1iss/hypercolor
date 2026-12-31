@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 use crate::app_state::AppState;
 use crate::domain::DomainError;
 use crate::domain::effect::guest::EffectAuthor;
+use crate::domain::scene::written_by;
 use crate::mcp::selector::SelectorError;
 
 mod authoring;
@@ -29,8 +30,6 @@ mod leds;
 mod scenes;
 mod system;
 mod zones;
-
-pub(crate) use experiments::Experiments;
 
 /// Definition of a single MCP tool.
 #[derive(Debug, Clone)]
@@ -541,7 +540,7 @@ pub async fn execute_tool_response_as(
     state
         .domains
         .requests
-        .run(Box::pin(async {
+        .run(Box::pin(written_by(author, async {
             let params = validate_params(name, params)?;
             let response = match name {
                 "capture_canvas" => {
@@ -553,7 +552,7 @@ pub async fn execute_tool_response_as(
             };
             validate_result(name, &response.payload)?;
             Ok(response)
-        }))
+        })))
         .await
         .unwrap_or_else(|| Err(ToolError::Conflict("Hypercolor is shutting down".into())))
 }

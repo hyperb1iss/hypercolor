@@ -1,5 +1,6 @@
 //! Prepare a multi-zone scene without interrupting live output.
 use hypercolor_types::api::scenes::{ComposeSceneRequest, ComposedScene};
+use hypercolor_types::scene::SceneId;
 use serde_json::Value;
 
 use super::{ToolDefinition, ToolError, output_schema, serialize_result};
@@ -38,12 +39,14 @@ pub(super) async fn handle_compose_scene(
             reason: error.to_string(),
         })?;
     let scene = crate::domain::scene::compose_scene(&state.domains.scene_library, request).await?;
-    let cleanup_token = scene.scene_id.as_deref().map(|id| {
-        state.experiments.scene(
-            author,
-            hypercolor_types::scene::SceneId(id.parse().expect("composition returns a scene UUID")),
-        )
-    });
+    let cleanup_token = scene
+        .scene_id
+        .as_deref()
+        .map(|id| {
+            let id = SceneId(id.parse().expect("composition returns a scene UUID"));
+            super::experiments::scene_token(author, id, state)
+        })
+        .transpose()?;
     serialize_result(Composition {
         scene,
         cleanup_token,
