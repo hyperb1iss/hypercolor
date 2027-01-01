@@ -232,8 +232,14 @@ impl Proof {
         }
     }
 
-    fn prove(&mut self, window: Duration) -> Result<(), InstallPlatformError> {
-        self.service.prove(&self.daemon, VERSION, window)
+    fn prove(&mut self) -> Result<(), InstallPlatformError> {
+        self.service.prove(&self.daemon, VERSION)
+    }
+
+    /// What a candidate goes through: proven, then held.
+    fn prove_and_hold(&mut self) -> Result<(), InstallPlatformError> {
+        self.prove()?;
+        self.service.hold(&self.daemon, VERSION, PROBATION)
     }
 
     fn calls(&self) -> Vec<String> {
@@ -244,7 +250,7 @@ impl Proof {
 #[test]
 fn a_candidate_is_proven_on_both_sides_of_its_window() {
     let mut proof = Proof::new();
-    proof.prove(PROBATION).expect("healthy candidate");
+    proof.prove_and_hold().expect("healthy candidate");
     assert_eq!(
         proof.calls(),
         ["publication", "api", "watch:90000", "publication", "api"],
@@ -255,7 +261,7 @@ fn a_candidate_is_proven_on_both_sides_of_its_window() {
 #[test]
 fn a_prior_is_proven_once() {
     let mut proof = Proof::new();
-    proof.prove(Duration::ZERO).expect("restored prior");
+    proof.prove().expect("restored prior");
     assert_eq!(proof.calls(), ["publication", "api"]);
 }
 
@@ -263,7 +269,7 @@ fn a_prior_is_proven_once() {
 fn a_daemon_that_exits_inside_the_window_fails_at_once() {
     let mut proof = Proof::new();
     lock(&proof.script).exits = vec![true];
-    let failure = proof.prove(PROBATION).expect_err("exit in probation");
+    let failure = proof.prove_and_hold().expect_err("exit in probation");
     assert!(
         failure.to_string().contains("failed probation"),
         "{failure}"
@@ -279,7 +285,7 @@ fn a_daemon_that_exits_inside_the_window_fails_at_once() {
 fn a_hung_api_at_the_end_of_the_window_gets_no_second_try() {
     let mut proof = Proof::new();
     lock(&proof.script).answers = vec![Ok(()), Err("timed out")];
-    let failure = proof.prove(PROBATION).expect_err("hung API");
+    let failure = proof.prove_and_hold().expect_err("hung API");
     assert!(failure.to_string().contains("end of its 90 s"), "{failure}");
     assert_eq!(
         proof.calls(),
@@ -293,7 +299,7 @@ fn a_restart_under_the_window_fails_even_when_the_new_daemon_is_healthy() {
     // The first proof reads the job four times; launchd replaces the process
     // while the window runs.
     lock(&proof.script).replaced_after_reads = Some(4);
-    let failure = proof.prove(PROBATION).expect_err("restart in probation");
+    let failure = proof.prove_and_hold().expect_err("restart in probation");
     assert!(failure.to_string().contains("changed"), "{failure}");
 }
 
@@ -301,7 +307,7 @@ fn a_restart_under_the_window_fails_even_when_the_new_daemon_is_healthy() {
 fn a_daemon_still_coming_up_is_asked_again_until_it_answers() {
     let mut proof = Proof::new();
     lock(&proof.script).answers = vec![Err("connection refused"), Err("connection refused")];
-    proof.prove(Duration::ZERO).expect("comes up");
+    proof.prove().expect("comes up");
     assert_eq!(
         proof.calls(),
         ["publication", "api", "watch:250", "api", "watch:250", "api"]
@@ -316,7 +322,7 @@ fn a_daemon_that_crashes_while_coming_up_fails_at_once() {
         script.answers = vec![Err("connection refused")];
         script.exits = vec![true];
     }
-    let failure = proof.prove(Duration::ZERO).expect_err("crash");
+    let failure = proof.prove().expect_err("crash");
     assert!(failure.to_string().contains("exited before"), "{failure}");
     assert_eq!(proof.calls(), ["publication", "api", "watch:250"]);
 }
@@ -338,7 +344,7 @@ fn a_daemon_that_never_answers_fails_at_its_deadline() {
     )
     .with_start_deadline(Duration::ZERO);
     lock(&proof.script).answers = vec![Err("connection refused")];
-    let failure = proof.prove(Duration::ZERO).expect_err("deadline");
+    let failure = proof.prove().expect_err("deadline");
     assert!(failure.to_string().contains("refused"), "{failure}");
     assert_eq!(proof.calls(), ["publication", "api"]);
 }
@@ -347,7 +353,7 @@ fn a_daemon_that_never_answers_fails_at_its_deadline() {
 fn a_daemon_that_never_claims_the_installation_fails_its_proof() {
     let mut proof = Proof::new();
     lock(&proof.script).silent = true;
-    let failure = proof.prove(PROBATION).expect_err("no publication");
+    let failure = proof.prove_and_hold().expect_err("no publication");
     assert!(failure.to_string().contains("never claimed"), "{failure}");
     assert_eq!(proof.calls(), ["publication"]);
 }

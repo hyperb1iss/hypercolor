@@ -39,7 +39,7 @@ struct Launchd {
     failing_proof: bool,
     /// Every cdhash this launchd started.
     started: Vec<String>,
-    proofs: Vec<Duration>,
+    proofs: usize,
 }
 
 type SharedLaunchd = Arc<Mutex<Launchd>>;
@@ -120,15 +120,23 @@ impl MacosBundleService for DiskService {
         &mut self,
         _daemon: &MacosBundleRunningDaemon,
         version: &str,
-        probation: Duration,
     ) -> Result<(), InstallPlatformError> {
         boundary(&self.boundaries, "prove");
         let mut launchd = lock(&self.launchd);
-        launchd.proofs.push(probation);
+        launchd.proofs += 1;
         if launchd.failing_proof || version.is_empty() {
             return Err(fail("the daemon never became ready"));
         }
         Ok(())
+    }
+
+    fn hold(
+        &mut self,
+        _daemon: &MacosBundleRunningDaemon,
+        _version: &str,
+        _window: Duration,
+    ) -> Result<(), InstallPlatformError> {
+        unreachable!("adoption proves the daemon without a probation window")
     }
 }
 
@@ -230,7 +238,7 @@ impl Mac {
             next_pid: 100,
             failing_proof: false,
             started: Vec::new(),
-            proofs: Vec::new(),
+            proofs: 0,
         }));
         let mac = Self {
             root,
@@ -476,8 +484,8 @@ fn a_dragged_bundle_becomes_an_installation_with_its_record_last() {
     );
     assert_eq!(
         lock(&mac.launchd).proofs,
-        [Duration::ZERO],
-        "adoption proves the daemon without a probation window"
+        1,
+        "adoption proves the daemon it leaves running"
     );
     assert_eq!(
         fs::metadata(

@@ -51,17 +51,28 @@ pub trait MacosBundleService {
     /// Returns an error when the guard is not released in time.
     fn wait_for_release(&mut self) -> Result<(), InstallPlatformError>;
 
-    /// Prove `daemon` healthy: ready, answering as `version` on its local
-    /// API, and, with a nonzero `probation`, still running when that window
-    /// ends and still proving all of it.
+    /// Prove `daemon` healthy now: ready, and answering as `version` on its
+    /// local API.
     ///
     /// # Errors
-    /// Returns an error when any part of the proof fails. A daemon that
-    /// exits inside the window fails at once.
+    /// Returns an error when any part of the proof fails.
     fn prove(
         &mut self,
         daemon: &MacosBundleRunningDaemon,
         version: &str,
-        probation: Duration,
+    ) -> Result<(), InstallPlatformError>;
+
+    /// Hold a daemon [`Self::prove`] just accepted through its probation
+    /// `window`: still running when it ends, and still proving all of it.
+    /// From the start of the window that daemon serves this installation.
+    ///
+    /// # Errors
+    /// Returns an error when the daemon exits, at once, or when it no longer
+    /// proves healthy at the end.
+    fn hold(
+        &mut self,
+        daemon: &MacosBundleRunningDaemon,
+        version: &str,
+        window: Duration,
     ) -> Result<(), InstallPlatformError>;
 }

@@ -2,7 +2,6 @@
 //! installation, including a crash at every effect boundary.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use super::fakes::{
     Boundaries, Crash, FakeExecutor, FakeService, SharedBoundaries, SharedWorld, World, lock,
@@ -303,6 +302,7 @@ fn clean_runs_take_exactly_the_journaled_steps_in_order() {
             "start:before",
             "start:after",
             "prove",
+            "hold",
             // Settling removes the displaced prior.
             "discard:before",
             "discard:renamed",
@@ -446,7 +446,7 @@ fn a_power_cut_after_the_gate_reopened_stops_the_autostarted_candidate() {
 #[test]
 fn a_power_cut_during_probation_rolls_back_the_candidate_that_comes_back() {
     let harness = Harness::new();
-    let at = boundary_of("prove");
+    let at = boundary_of("hold");
     harness.crash_at(Some(at));
     assert!(harness.install(InstallTargetPolicy::Preserve).is_err());
     {
@@ -464,7 +464,7 @@ fn a_power_cut_during_probation_rolls_back_the_candidate_that_comes_back() {
 #[test]
 fn an_installer_killed_during_probation_holds_the_same_candidate_a_whole_window_again() {
     let harness = Harness::new();
-    let at = boundary_of("prove");
+    let at = boundary_of("hold");
     harness.crash_at(Some(at));
     assert!(harness.install(InstallTargetPolicy::Preserve).is_err());
     harness.crash_at(None);
@@ -479,14 +479,17 @@ fn an_installer_killed_during_probation_holds_the_same_candidate_a_whole_window_
 }
 
 #[test]
-fn only_a_candidate_is_held_through_probation() {
+fn only_a_candidate_that_answers_is_held_through_probation() {
+    let harness = Harness::new();
+    committed_run(&harness);
+    assert_eq!(lock(&harness.world).probations, [PROBATION]);
+
     let harness = Harness::new();
     let outcome = failing_run(&harness);
     harness.assert_rolled_back(&outcome);
-    assert_eq!(
-        lock(&harness.world).probations,
-        [PROBATION, Duration::ZERO],
-        "the restored prior is proven once"
+    assert!(
+        lock(&harness.world).probations.is_empty(),
+        "neither a candidate that never answers nor the restored prior"
     );
 }
 
