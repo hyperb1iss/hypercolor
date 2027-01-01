@@ -23,7 +23,8 @@ use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use hypercolor_platform_fs::is_macos_translocated_path;
 use serde::de::DeserializeOwned;
@@ -43,6 +44,8 @@ pub const MACOS_APP_RELAUNCH_FILE_NAME: &str = "relaunch.json";
 const RELAUNCH_RECORD: &str = "macOS app relaunch record";
 const MAX_CONTROL_LINE_BYTES: u64 = 8 * 1024;
 const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often to look for the socket of an app that is still starting.
+const LISTENING_RETRY: Duration = Duration::from_millis(50);
 
 /// The update state root below an account's Application Support directory.
 #[must_use]
@@ -278,7 +281,7 @@ impl MacosAppControl {
     }
 
     /// Have a running app leave, and return it once it has exited. `None`
-    /// means no app is running. A live app that does not answer is an error.
+    /// means no app is listening. A live app that does not answer is an error.
     ///
     /// The app's bundle is durably recorded before it is asked to quit, so
     /// [`Self::relaunch_recorded`] brings it back however this run ends. A
@@ -333,7 +336,12 @@ impl MacosAppControl {
         &self,
         host: &mut impl MacosAppHost,
     ) -> Result<Option<PathBuf>, MacosOwnerExecutionError> {
-        self.relaunch(host, &[])
+        let Some(bundle) = self.recorded_bundle()? else {
+            return Ok(None);
+        };
+        host.open_bundle(&bundle, &[])?;
+        self.forget_relaunch()?;
+        Ok(Some(bundle))
     }
 
     /// [`Self::relaunch_recorded`] for a transaction that is still open and
@@ -341,25 +349,38 @@ impl MacosAppControl {
     /// for the update to end.
     ///
     /// An updater that then has to stop that daemon asks the app to leave
-    /// again with [`Self::quit_for_update`], which records it anew.
+    /// again with [`Self::quit_for_update`], which records it anew. Only an
+    /// app that listens can be asked, so this returns once the app does, and
+    /// one that takes longer than `timeout` stays recorded.
     ///
     /// # Errors
     ///
-    /// As [`Self::relaunch_recorded`].
+    /// As [`Self::relaunch_recorded`], and when the app does not listen in
+    /// time.
     pub fn relaunch_beside_update(
         &self,
         host: &mut impl MacosAppHost,
+        timeout: Duration,
     ) -> Result<Option<PathBuf>, MacosOwnerExecutionError> {
-        self.relaunch(host, &[MACOS_APP_BESIDE_UPDATE_ARGUMENT])
+        let Some(bundle) = self.recorded_bundle()? else {
+            return Ok(None);
+        };
+        host.open_bundle(&bundle, &[MACOS_APP_BESIDE_UPDATE_ARGUMENT])?;
+        let deadline = Instant::now() + timeout;
+        while self.connect()?.is_none() {
+            if Instant::now() >= deadline {
+                return Err(MacosOwnerExecutionError::new(
+                    "the reopened app did not listen in time",
+                ));
+            }
+            thread::sleep(LISTENING_RETRY);
+        }
+        self.forget_relaunch()?;
+        Ok(Some(bundle))
     }
 
-    fn relaunch(
-        &self,
-        host: &mut impl MacosAppHost,
-        arguments: &[&str],
-    ) -> Result<Option<PathBuf>, MacosOwnerExecutionError> {
-        let path = self.root.join(MACOS_APP_RELAUNCH_FILE_NAME);
-        let bytes = match fs::read(&path) {
+    fn recorded_bundle(&self) -> Result<Option<PathBuf>, MacosOwnerExecutionError> {
+        let bytes = match fs::read(self.root.join(MACOS_APP_RELAUNCH_FILE_NAME)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(MacosOwnerExecutionError::new(error.to_string())),
@@ -367,9 +388,12 @@ impl MacosAppControl {
         let record: RelaunchRecord = serde_json::from_slice(&bytes)
             .map_err(|error| MacosOwnerExecutionError::new(error.to_string()))?;
         validate_relaunch_bundle(&record.bundle)?;
-        host.open_bundle(&record.bundle, arguments)?;
-        fs::remove_file(&path).map_err(|error| MacosOwnerExecutionError::new(error.to_string()))?;
         Ok(Some(record.bundle))
+    }
+
+    fn forget_relaunch(&self) -> Result<(), MacosOwnerExecutionError> {
+        fs::remove_file(self.root.join(MACOS_APP_RELAUNCH_FILE_NAME))
+            .map_err(|error| MacosOwnerExecutionError::new(error.to_string()))
     }
 
     fn record_relaunch(&self, bundle: &Path) -> Result<(), MacosOwnerExecutionError> {

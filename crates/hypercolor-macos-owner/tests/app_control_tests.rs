@@ -193,8 +193,19 @@ fn an_app_let_in_beside_its_update_can_be_sent_away_and_brought_back() {
     let serving = serve(root.path(), app.clone());
     control.quit_for_update(&mut host, TIMEOUT).expect("quit");
     serving.join().expect("server").expect("the app quits");
+
+    // It takes the app a moment to listen, and only then can it be sent away.
+    let starting = {
+        let (root, app) = (root.path().to_path_buf(), app.clone());
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            serve(&root, app)
+        })
+    };
     assert_eq!(
-        control.relaunch_beside_update(&mut host).expect("let in"),
+        control
+            .relaunch_beside_update(&mut host, TIMEOUT)
+            .expect("let in"),
         Some(app.bundle.clone())
     );
     assert_eq!(host.arguments, [MACOS_APP_BESIDE_UPDATE_ARGUMENT]);
@@ -205,14 +216,42 @@ fn an_app_let_in_beside_its_update_can_be_sent_away_and_brought_back() {
     );
 
     // The new release failed, so its app leaves with it.
-    let serving = serve(root.path(), app.clone());
-    control.quit_for_update(&mut host, TIMEOUT).expect("quit");
+    assert_eq!(
+        control.quit_for_update(&mut host, TIMEOUT).expect("quit"),
+        Some(app.clone())
+    );
+    let serving = starting.join().expect("the app starts");
     serving.join().expect("server").expect("the app quits");
     assert_eq!(
         control.relaunch_recorded(&mut host).expect("the end"),
         Some(app.bundle.clone())
     );
     assert!(host.arguments.is_empty(), "the update is over");
+}
+
+#[test]
+fn an_app_that_never_listens_stays_recorded() {
+    let root = tempfile::tempdir().expect("root");
+    let app = running_app("/Applications/Hypercolor.app");
+    let control = MacosAppControl::new(root.path());
+    let mut host = FakeHost::default();
+
+    let serving = serve(root.path(), app.clone());
+    control.quit_for_update(&mut host, TIMEOUT).expect("quit");
+    serving.join().expect("server").expect("the app quits");
+
+    let failure = control
+        .relaunch_beside_update(&mut host, Duration::from_millis(120))
+        .expect_err("nothing listens");
+    assert!(
+        failure.to_string().contains("did not listen in time"),
+        "{failure}"
+    );
+    assert_eq!(
+        control.relaunch_recorded(&mut host).expect("the end"),
+        Some(app.bundle),
+        "the end of the update still opens it"
+    );
 }
 
 #[test]
