@@ -351,11 +351,28 @@ where
 
 // ── Main ────────────────────────────────────────────────────────────────
 
-pub async fn run() -> Result<()> {
-    run_with_extensions(&[]).await
+/// The command line of the product at `version`.
+#[must_use]
+pub fn command(version: &'static str) -> clap::Command {
+    Cli::command().version(version)
 }
 
-pub async fn run_with_extensions(extensions: &[&dyn CliExtension]) -> Result<()> {
+pub async fn run() -> Result<()> {
+    run_with_extensions(env!("CARGO_PKG_VERSION"), &[]).await
+}
+
+/// Run the command line as a product that adds `extensions` to it.
+///
+/// `version` is that product's own, which `--version` reports: a build that
+/// extends this crate need not share this crate's version.
+///
+/// # Errors
+///
+/// Returns the error of whichever command ran.
+pub async fn run_with_extensions(
+    version: &'static str,
+    extensions: &[&dyn CliExtension],
+) -> Result<()> {
     // An installation's launcher is a copy of this program; see the role.
     #[cfg(target_os = "macos")]
     if let Some(status) = hypercolor_install::macos_bundle::run_macos_bundle_launcher_role() {
@@ -381,7 +398,7 @@ pub async fn run_with_extensions(extensions: &[&dyn CliExtension]) -> Result<()>
     }
 
     let cli = Cli::from_arg_matches(
-        &Cli::command()
+        &command(version)
             .before_help(output::painter::help_banner())
             .get_matches(),
     )?;
