@@ -1,6 +1,6 @@
 //! Saved controller placements whose hardware is absent from the registry.
 //!
-//! The card is dimmed and quiet: a vendor word, its status, and its LED
+//! The card is dimmed and quiet: its name, its status, and its LED
 //! count. Remove (from this zone) and Forget (the saved controller,
 //! everywhere) live inside its kebab, so the card keeps one trailing icon.
 
@@ -16,7 +16,6 @@ use crate::toasts;
 
 use super::StudioContext;
 use super::device_assignment::ZoneDeviceRow;
-use super::device_card::friendly_offline_label;
 use super::drag::{DragController, FocusReturn};
 use super::drag_model::DropAction;
 use super::moves::{perform, zone_device_payload};
@@ -43,7 +42,7 @@ pub(super) fn OfflineDeviceCard(row: ZoneDeviceRow, select: String, placed: bool
     );
     let confirming = RwSignal::new(false);
     let submitting = RwSignal::new(false);
-    let label = friendly_offline_label(&row.device_id);
+    let label = StoredValue::new(row.name);
     let device_id = StoredValue::new(row.device_id);
     let zone_id = StoredValue::new(select);
     let close = Callback::new(move |()| {
@@ -90,7 +89,7 @@ pub(super) fn OfflineDeviceCard(row: ZoneDeviceRow, select: String, placed: bool
                     }
                 >
                     <Icon icon=LuCpu width="12px" height="12px" />
-                    <span class="min-w-0 flex-1 truncate text-caption">{label}</span>
+                    <span class="min-w-0 flex-1 truncate text-caption" title=label.get_value()>{label.get_value()}</span>
                     <span class="shrink-0 rounded bg-surface-sunken/70 px-1 text-micro font-medium">
                         {registry_status}
                     </span>
@@ -126,7 +125,7 @@ pub(super) fn OfflineDeviceCard(row: ZoneDeviceRow, select: String, placed: bool
                                         studio,
                                         &zone_id.get_value(),
                                         &device_id.get_value(),
-                                        label,
+                                        &label.get_value(),
                                     );
                                     let focus = FocusReturn {
                                         target: super::zone_strip::zone_tab_dom_id(&zone_id.get_value()),
@@ -158,7 +157,7 @@ pub(super) fn OfflineDeviceCard(row: ZoneDeviceRow, select: String, placed: bool
         <Show when=move || confirming.get() && registry_available.get()>
             <ModalBackdrop on_close=close label="Forget saved controller">
                 <h2 class="mb-2 text-sm font-medium text-fg-primary">"Forget saved controller?"</h2>
-                <p class="mb-2 text-xs text-fg-secondary">{label}</p>
+                <p class="mb-2 text-xs text-fg-secondary">{label.get_value()}</p>
                 <p class="mb-3 break-all font-mono text-caption text-fg-tertiary">{move || device_id.get_value()}</p>
                 <p class="mb-4 text-xs text-fg-tertiary">
                     "Remove this controller's attachments and outputs from all layouts and scenes. Temporary disconnection alone keeps these placements."

@@ -34,10 +34,11 @@ use hypercolor_leptos_ext::ws::registry::{
 use hypercolor_leptos_ext::ws::topic::{TopicSelector, TopicSubscription};
 use hypercolor_leptos_ext::ws::{
     DisplayPreviewFrame as WireDisplayPreviewFrame, HYPERCOLOR_WS_PROTOCOL, HYPERCOLOR_WS_VERSION,
-    HelloClock, InteractivePreviewFrame as WireInteractivePreviewFrame, PREVIEW_MIN_MESSAGE_BYTES,
-    PreviewFrame as WirePreviewFrame, PreviewFrameChannel,
-    PreviewPixelFormat as WirePreviewPixelFormat, PreviewStreamId, PreviewTransportLimits,
-    PublicationStamp, ResponseStamp, TimedInputEventPayload,
+    HelloClock, InteractivePreviewFrame as WireInteractivePreviewFrame, PREVIEW_CANCEL_FRAME_TAG,
+    PREVIEW_CHUNK_FRAME_TAG, PREVIEW_MIN_MESSAGE_BYTES, PreviewCancelFrame,
+    PreviewChunkReassembler, PreviewFrame as WirePreviewFrame, PreviewFrameChannel,
+    PreviewPixelFormat as WirePreviewPixelFormat, PreviewReassemblyLimits, PreviewStreamId,
+    PreviewTransportLimits, PublicationStamp, ResponseStamp, TimedInputEventPayload,
 };
 use hypercolor_types::canvas::{
     Canvas, PublishedSurface, Rgba, linear_to_srgb_u8, srgb_u8_to_linear,
@@ -2227,14 +2228,20 @@ async fn receive_direct_preview(receiver: &PreviewOutboundReceiver) -> Bytes {
         .expect("direct preview message")
 }
 
-async fn deliver_screen_preview(receiver: &PreviewOutboundReceiver) -> WirePreviewFrame {
+/// Receive a preview and finish sending it, as a session does. The stream's
+/// next one waits until then.
+async fn deliver_direct_preview(receiver: &PreviewOutboundReceiver) -> Bytes {
     let mut cursor = direct_preview_cursor(receiver).await;
     let message = cursor
         .next_message()
-        .expect("screen encoding")
-        .expect("screen frame");
+        .expect("direct preview encoding")
+        .expect("direct preview message");
     receiver.complete(cursor.publication());
-    WirePreviewFrame::decode_bytes(&message).expect("screen preview")
+    message
+}
+
+async fn deliver_screen_preview(receiver: &PreviewOutboundReceiver) -> WirePreviewFrame {
+    WirePreviewFrame::decode_bytes(&deliver_direct_preview(receiver).await).expect("screen preview")
 }
 
 #[tokio::test(start_paused = true)]
@@ -2586,6 +2593,71 @@ async fn disable_interrupts_partial_screen_frames_even_when_the_clear_has_to_wai
     }
 }
 
+/// Every picture of this canvas takes several messages, and its peer reads
+/// one message in the time the next picture takes to render.
+#[tokio::test(start_paused = true)]
+async fn a_canvas_that_renders_faster_than_it_sends_still_delivers_whole_pictures() {
+    let state = Arc::new(AppState::new());
+    let mut socket = spawn_test_local_socket(
+        Arc::clone(&state),
+        &tokio::runtime::Handle::current(),
+        RequestAuthContext::unsecured(),
+    );
+    socket.recv().await.expect("test socket should emit hello");
+    socket
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "subscribe",
+                "topics": [{"topic": "canvas", "config": {"fps": 60, "format": "rgba"}}]
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("test socket should accept subscription request");
+
+    // Until its buffer fills, the transport takes messages faster than the
+    // peer reads them. Count only what was sent at the peer's own pace.
+    const BUFFERED_TICKS: u32 = 96;
+    const MEASURED_TICKS: u32 = 40;
+    let mut peer = PreviewChunkReassembler::new(PreviewReassemblyLimits::default());
+    let mut delivered = Vec::new();
+    for tick in 1..=BUFFERED_TICKS + MEASURED_TICKS {
+        state
+            .event_bus
+            .canvas_lane()
+            .send_replace(CanvasFrame::from_owned_canvas(
+                Canvas::new(1280, 960),
+                tick,
+                tick,
+            ));
+        tokio::time::sleep(Duration::from_millis(17)).await;
+        let Some(Message::Binary(message)) = socket.recv().await else {
+            continue;
+        };
+        if message.first() == Some(&PREVIEW_CANCEL_FRAME_TAG) {
+            let cancellation =
+                PreviewCancelFrame::decode_bytes(&message).expect("cancellation decodes");
+            peer.cancel_publication(&cancellation)
+                .expect("cancellation applies");
+        } else if message.first() == Some(&PREVIEW_CHUNK_FRAME_TAG)
+            && let Some(picture) = peer.push(&message).expect("chunk applies")
+            && tick > BUFFERED_TICKS
+        {
+            delivered.push(picture.metadata.frame_number);
+        }
+    }
+
+    assert!(
+        delivered.len() >= 6,
+        "one picture in every six reads or so should complete: {delivered:?}"
+    );
+    assert!(
+        delivered.windows(2).all(|pair| pair[1] >= pair[0] + 4),
+        "pictures rendered during a send are skipped, not queued: {delivered:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn native_screen_canvas_retains_shared_reduction_and_sends_latest() {
     let bus = Arc::new(HypercolorBus::new());
@@ -2610,21 +2682,14 @@ async fn native_screen_canvas_retains_shared_reduction_and_sends_latest() {
         preview_tx,
         subscriptions_rx,
     ));
-    let bytes = receive_direct_preview(&preview_rx).await;
-    let first = WirePreviewFrame::decode_bytes(&bytes).expect("first preview");
+    let first = deliver_screen_preview(&preview_rx).await;
     assert_eq!(first.channel, PreviewFrameChannel::ScreenCanvas);
     assert_eq!(first.frame_number, 1);
     send(2);
     send(3);
     tokio::time::advance(Duration::from_millis(90)).await;
     assert!(preview_rx.try_recv().is_none());
-    let bytes = receive_direct_preview(&preview_rx).await;
-    assert_eq!(
-        WirePreviewFrame::decode_bytes(&bytes)
-            .expect("latest preview")
-            .frame_number,
-        3
-    );
+    assert_eq!(deliver_screen_preview(&preview_rx).await.frame_number, 3);
     drop(subscriptions_tx);
     task.await.expect("relay exits on disconnect");
 }
@@ -2646,7 +2711,7 @@ async fn relay_screen_zones_paces_each_connection_and_sends_the_latest_frame() {
         preview_tx,
     ));
 
-    let initial = receive_direct_preview(&preview_rx).await;
+    let initial = deliver_direct_preview(&preview_rx).await;
     let initial = hypercolor_leptos_ext::ws::ScreenZonesFrame::decode(&initial)
         .expect("initial screen zones frame decodes");
     assert_eq!(initial.frame_number, 0);
@@ -2679,7 +2744,7 @@ async fn relay_screen_zones_paces_each_connection_and_sends_the_latest_frame() {
         "the connection's 10 fps cadence must not inherit a faster producer cadence"
     );
     tokio::time::advance(Duration::from_millis(1)).await;
-    let latest = receive_direct_preview(&preview_rx).await;
+    let latest = deliver_direct_preview(&preview_rx).await;
     let latest = hypercolor_leptos_ext::ws::ScreenZonesFrame::decode(&latest)
         .expect("paced screen zones frame decodes");
     assert_eq!(latest.frame_number, 2);

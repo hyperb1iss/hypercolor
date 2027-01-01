@@ -395,7 +395,8 @@ impl MelFilterbank {
             }
             // Falling slope: center → hi
             for b in center..=hi {
-                let weight = (hi - b) as f32 / (hi - center).max(1) as f32;
+                // A filter with no room to fall still reads its peak bin.
+                let weight = if hi > center { (hi - b) as f32 / (hi - center) as f32 } else { 1.0 };
                 filter.push((b, weight));
             }
 
@@ -408,9 +409,13 @@ impl MelFilterbank {
     pub fn apply(&self, fft_magnitudes: &[f32]) -> [f32; 24] {
         let mut out = [0.0f32; 24];
         for (i, filter) in self.filters.iter().enumerate() {
-            out[i] = filter.iter()
+            // Weighted average: the input is in decibels, so a plain sum
+            // would grow with the width of the band.
+            let sum: f32 = filter.iter()
                 .map(|&(bin, weight)| fft_magnitudes.get(bin).unwrap_or(&0.0) * weight)
                 .sum();
+            let total: f32 = filter.iter().map(|&(_, weight)| weight).sum();
+            out[i] = sum / total;
         }
         out
     }

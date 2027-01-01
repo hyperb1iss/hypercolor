@@ -17,8 +17,7 @@ use hypercolor_types::api::system::{SoftwareConflict, SoftwareConflictsStatus};
 use hypercolor_types::device::DriverTransportKind;
 
 use crate::api::DeviceSummary;
-use crate::label_utils::humanize_identifier_label;
-use crate::vendors;
+use crate::vendors::driver_brand;
 
 /// Event the daemon publishes whenever the set of running conflicts changes.
 pub const SOFTWARE_CONFLICTS_EVENT: &str = "software_conflicts_changed";
@@ -242,15 +241,6 @@ pub fn smbus_conflict_warning(status: &SoftwareConflictsStatus) -> Option<String
         warning.push_str(" The latest check failed, so this may be out of date.");
     }
     Some(warning)
-}
-
-/// Display name for a driver id: the vendor registry's brand when it knows
-/// the id, otherwise the humanized id.
-fn driver_brand(driver_id: &str) -> String {
-    vendors::lookup(driver_id).map_or_else(
-        || humanize_identifier_label(driver_id),
-        |vendor| vendor.display_name.to_owned(),
-    )
 }
 
 /// "A", "A and B", or "A, B, and C".

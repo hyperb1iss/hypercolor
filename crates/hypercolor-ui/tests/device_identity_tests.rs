@@ -3,7 +3,7 @@
 use hypercolor_ui::api::{DeviceMetrics, DeviceSummary};
 use hypercolor_ui::components::device_card::identity::{
     DeviceEntry, DeviceGroup, Remedy, SceneOutput, can_identify, device_titles, grouped_entries,
-    kind_summary, plain_name, standing, updates_failing,
+    kind_summary, offline_device_name, plain_name, standing, updates_failing,
 };
 use hypercolor_ui::components::device_card::{DeviceClass, classify_device};
 use serde_json::{Value, json};
@@ -383,4 +383,62 @@ fn a_numbered_twin_never_takes_another_device_s_name() {
     assert_eq!(title("c"), "wled 2");
     assert_eq!(title("a"), "WLED 1");
     assert_eq!(title("b"), "WLED 3");
+}
+
+#[test]
+fn an_offline_device_is_named_by_its_saved_outputs() {
+    let name = |id: &str, outputs: &[(&'static str, Option<&'static str>)]| {
+        offline_device_name(id, outputs.iter().copied())
+    };
+
+    // One output: its name is the device's, or the one somebody gave it.
+    assert_eq!(name("wiz:a1", &[("Hall lamp", Some("Main"))]), "Hall lamp");
+    // Generated names lead with the device, from the daemon or from here.
+    assert_eq!(
+        name("lianli:hub", &[("SL Hub: Fan 1", Some("Fan 1"))]),
+        "SL Hub"
+    );
+    assert_eq!(
+        name(
+            "lianli:hub",
+            &[
+                ("SL Hub \u{b7} Top", Some("Fan 1")),
+                ("SL Hub \u{b7} Rear", Some("Fan 2")),
+            ]
+        ),
+        "SL Hub"
+    );
+    // A chosen name that only looks generated is left whole.
+    assert_eq!(
+        name("wled:desk", &[("Desk \u{b7} Left", Some("Main"))]),
+        "Desk \u{b7} Left"
+    );
+}
+
+#[test]
+fn outputs_that_do_not_name_their_offline_device_follow_its_brand() {
+    let name = |id: &str, outputs: &[(&'static str, Option<&'static str>)]| {
+        offline_device_name(id, outputs.iter().copied())
+    };
+
+    assert_eq!(
+        name("prismrgb:1", &[("Channel 1", Some("Channel 1"))]),
+        "PrismRGB: Channel 1"
+    );
+    assert_eq!(
+        name(
+            "prismrgb:1",
+            &[
+                ("Front fan", Some("ch1")),
+                ("Rear fan", Some("ch2")),
+                ("Strimer", Some("ch3")),
+            ]
+        ),
+        "PrismRGB: Front fan and 2 more"
+    );
+    // The driver's own name covers brands the vendor registry has never
+    // heard of, and boards whose driver is named for a chip.
+    assert_eq!(name("adalight:tty", &[]), "Adalight");
+    assert_eq!(name("ite:board", &[(" ", None)]), "Gigabyte");
+    assert_eq!(name("", &[]), "Device");
 }

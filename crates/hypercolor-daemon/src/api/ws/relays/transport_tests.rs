@@ -1,4 +1,5 @@
 use axum::body::Bytes;
+use hypercolor_leptos_ext::ws::registry::TopicId;
 use hypercolor_leptos_ext::ws::{
     PreviewFrame, PreviewFrameChannel, PreviewPixelFormat, PreviewStreamId, PreviewTransportLimits,
     ZonePreviewFrame,
@@ -173,10 +174,129 @@ fn router_counts_in_flight_publications_against_connection_budget() {
     ));
 }
 
+/// A picture on its way out survives the ones rendered meanwhile. Only the
+/// newest of those is kept, and it is not offered before the first is done.
 #[test]
-fn completing_superseded_in_flight_frame_preserves_new_high_water() {
+fn a_started_picture_finishes_and_the_newest_one_follows_it() {
+    let bytes = passive_frame(PreviewFrameChannel::Canvas, 1, 512).len();
+    let (sender, receiver) = preview_outbound_channel_with_limits(PreviewOutboundLimits {
+        max_publication_bytes: bytes,
+        max_connection_bytes: bytes * 2,
+    });
+    let stream = PreviewStreamId::Passive(PreviewFrameChannel::Canvas);
+    let publish = |frame_number| {
+        sender
+            .publish(
+                stream.clone(),
+                passive_frame(PreviewFrameChannel::Canvas, frame_number, 512),
+                None,
+            )
+            .expect("picture queues")
+    };
+
+    publish(1);
+    let mut started =
+        PreviewSendCursor::new(next_publication(&receiver), 128).expect("cursor builds");
+    assert!(started.next_message().expect("chunk encodes").is_some());
+    assert_eq!(publish(2), PreviewPublishOutcome::Queued);
+    assert_eq!(publish(3), PreviewPublishOutcome::Replaced);
+    assert!(
+        receiver.try_recv().is_none(),
+        "nothing cancels or overtakes"
+    );
+    assert!(receiver.is_current(started.publication()));
+
+    while started.next_message().expect("chunk encodes").is_some() {}
+    receiver.complete(started.publication());
+    let newest = next_publication(&receiver);
+    assert_eq!(newest.metadata.frame_number, 3);
+    receiver.complete(&newest);
+    assert!(receiver.try_recv().is_none());
+}
+
+/// Unsubscribing reaches the started picture through the newer one waiting
+/// behind it, which goes too.
+#[test]
+fn unsubscribing_cancels_the_started_picture_and_the_one_behind_it() {
+    let bytes = passive_frame(PreviewFrameChannel::Canvas, 1, 64).len();
+    let (sender, receiver) = preview_outbound_channel_with_limits(PreviewOutboundLimits {
+        max_publication_bytes: bytes,
+        max_connection_bytes: bytes * 2,
+    });
+    let stream = PreviewStreamId::Passive(PreviewFrameChannel::Canvas);
+    let publish = |frame_number| {
+        sender
+            .publish(
+                stream.clone(),
+                passive_frame(PreviewFrameChannel::Canvas, frame_number, 64),
+                None,
+            )
+            .expect("picture queues")
+    };
+    publish(1);
+    let started = next_publication(&receiver);
+    publish(2);
+
+    assert!(matches!(
+        sender.cancel_subscription(TopicId::Canvas, None),
+        Ok(1)
+    ));
+
+    assert!(!receiver.is_current(&started));
+    let Some(PreviewOutboundItem::Cancellation(cancellation)) = receiver.try_recv() else {
+        panic!("expected a cancellation");
+    };
+    assert_eq!(cancellation.stream, stream);
+    assert!(cancellation.publication_id >= started.publication_id());
+    receiver.complete(&started);
+    assert!(receiver.try_recv().is_none());
+}
+
+/// A stream that publishes while it waits for its turn sends its newest
+/// picture in that turn. It never goes back behind the streams it waited for.
+#[test]
+fn a_picture_that_never_started_yields_its_turn_to_the_newest() {
+    let bytes = passive_frame(PreviewFrameChannel::Canvas, 1, 64).len();
+    let (sender, receiver) = preview_outbound_channel_with_limits(PreviewOutboundLimits {
+        max_publication_bytes: bytes,
+        max_connection_bytes: bytes * 2,
+    });
+    for frame_number in 1..=2 {
+        let publish = |frame_number| {
+            sender
+                .publish(
+                    PreviewStreamId::Passive(PreviewFrameChannel::Canvas),
+                    passive_frame(PreviewFrameChannel::Canvas, frame_number, 64),
+                    None,
+                )
+                .expect("picture queues")
+        };
+        publish(frame_number * 10);
+        let unsent = next_publication(&receiver);
+        assert!(receiver.take_newer(&unsent).is_none());
+        publish(frame_number * 10 + 1);
+
+        let newest = receiver.take_newer(&unsent).expect("newer picture waits");
+
+        assert_eq!(newest.metadata.frame_number, frame_number * 10 + 1);
+        assert!(!receiver.is_current(&unsent));
+        assert!(receiver.is_current(&newest));
+        assert!(receiver.try_recv().is_none());
+        receiver.complete(&newest);
+    }
+    let state = sender
+        .shared
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(state.retained_bytes(), 0);
+    assert_eq!(state.sender_state_bytes(), 0);
+}
+
+#[test]
+fn a_picture_of_another_shape_cancels_the_one_in_flight() {
     let first = passive_frame(PreviewFrameChannel::Canvas, 1, 64);
-    let second = passive_frame(PreviewFrameChannel::Canvas, 2, 64);
+    let second = passive_frame(PreviewFrameChannel::Canvas, 2, 128);
     let publication_bytes = first.len().max(second.len());
     let (sender, receiver) = preview_outbound_channel_with_limits(PreviewOutboundLimits {
         max_publication_bytes: publication_bytes,

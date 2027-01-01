@@ -23,7 +23,7 @@ use hypercolor_core::device::{
 use hypercolor_driver_support::CredentialStore;
 use hypercolor_network::DriverModuleRegistry;
 use hypercolor_types::config::HypercolorConfig;
-use hypercolor_types::device::{DeviceId, DeviceInfo};
+use hypercolor_types::device::{DeviceId, DeviceInfo, DriverModuleKind, DriverTransportKind};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
@@ -280,6 +280,36 @@ impl DiscoveryTarget {
                     hypercolor_types::device::USB_OUTPUT_BACKEND_ID
                         | hypercolor_types::device::SMBUS_OUTPUT_BACKEND_ID
                 )
+            })
+            .collect())
+    }
+
+    /// Discovery targets that find devices over the network.
+    ///
+    /// The sweep picks them itself, so a driver the config disables or this
+    /// platform cannot run is left out. Asking for each network driver by
+    /// name would refuse the whole sweep over one of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the compiled discovery inventory cannot be
+    /// resolved against the active driver registry.
+    pub fn network_targets(
+        config: &HypercolorConfig,
+        driver_registry: &DriverModuleRegistry,
+    ) -> Result<Vec<Self>, String> {
+        let available = resolve_targets(None, config, driver_registry)?;
+        Ok(available
+            .into_iter()
+            .filter(|target| {
+                driver_registry.get(target.as_str()).is_some_and(|driver| {
+                    let descriptor = driver.module_descriptor();
+                    descriptor.module_kind == DriverModuleKind::Network
+                        || descriptor.transports.iter().any(|transport| {
+                            transport.is_available()
+                                && transport.kind == DriverTransportKind::Network
+                        })
+                })
             })
             .collect())
     }

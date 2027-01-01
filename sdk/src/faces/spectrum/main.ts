@@ -2,6 +2,7 @@ import type { FaceContext } from 'hypercolor'
 import { color, combo, face, num, palette, Smoothed, withAlpha } from 'hypercolor'
 import { atmosphereVisible, drawNebulaField, transparentBackgroundControl } from '../shared/atmosphere'
 import { clamp01, createFaceRoot, SmoothedColor } from '../shared/dom'
+import { terrainHeight } from './terrain'
 
 const FAST_DECAY_HALFLIFE = 0.14
 const GHOST_DECAY_HALFLIFE = 0.85
@@ -23,16 +24,6 @@ function createState(): SpectrumState {
         ghost: new Array<number>(CURVE_POINTS).fill(0),
         live: new Array<number>(CURVE_POINTS).fill(0),
     }
-}
-
-/** Resample the 24 mel bands onto the curve with linear interpolation. */
-function sampleMel(mel: Float32Array, index: number): number {
-    if (mel.length === 0) return 0
-    const position = (index / Math.max(CURVE_POINTS - 1, 1)) * (mel.length - 1)
-    const low = Math.floor(position)
-    const high = Math.min(low + 1, mel.length - 1)
-    const t = position - low
-    return clamp01((mel[low] ?? 0) * (1 - t) + (mel[high] ?? 0) * t)
 }
 
 function chromaHue(chromagram: Float32Array): number {
@@ -133,7 +124,7 @@ function buildSpectrum(ctx: FaceContext, wide: boolean) {
         const fastDecay = 1 - 0.5 ** (dt / FAST_DECAY_HALFLIFE)
         const ghostDecay = 1 - 0.5 ** (dt / GHOST_DECAY_HALFLIFE)
         for (let index = 0; index < CURVE_POINTS; index += 1) {
-            const target = sampleMel(mel, index)
+            const target = terrainHeight(mel, index, CURVE_POINTS)
             const live = state.live[index] ?? 0
             // Instant attack, liquid release.
             state.live[index] = target > live ? target : live + (target - live) * fastDecay

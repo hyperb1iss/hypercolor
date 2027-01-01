@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 
 use crate::api::ZoneResource;
+use crate::components::device_card::identity::offline_device_name;
 use hypercolor_types::spatial::Output;
 
 /// Device-registry metadata the grouping needs. The caller builds this
@@ -36,8 +37,8 @@ pub struct DeviceMeta {
 pub struct ZoneDeviceRow {
     /// Backend device id (`"<backend>:<id>"`) shared by these outputs.
     pub device_id: String,
-    /// Resolved display name, or the bare `device_id` when the device is
-    /// not in the registry (offline or removed).
+    /// Display name from the registry, or the one the device's saved
+    /// outputs give it when it is not there (offline or removed).
     pub name: String,
     /// LEDs across this device's placed members within this zone. A
     /// screen member counts none.
@@ -84,7 +85,15 @@ pub fn device_rows_for_zone(zone: &ZoneResource, devices: &[DeviceMeta]) -> Vec<
             row.led_count = row.led_count.saturating_add(leds);
             row.member_count += 1;
         } else {
-            rows.push(resolve_row(&member.device_id, leds, devices));
+            rows.push(resolve_row(
+                &member.device_id,
+                leds,
+                devices,
+                zone.members
+                    .iter()
+                    .filter(|other| other.device_id == member.device_id)
+                    .map(|other| (other.name.as_str(), other.segment.as_deref())),
+            ));
         }
     }
     rows
@@ -217,6 +226,10 @@ pub fn saved_only_device_rows(
                 &output.device_id,
                 output.topology.led_count(),
                 devices,
+                outputs
+                    .iter()
+                    .filter(|other| other.device_id == output.device_id)
+                    .map(|other| (other.name.as_str(), other.zone_name.as_deref())),
             ));
         }
     }
@@ -224,14 +237,23 @@ pub fn saved_only_device_rows(
 }
 
 /// Build a fresh row for a device's first member, resolving its id against
-/// the registry. Callers fold in any further members of the same device.
-fn resolve_row(device_id: &str, led_count: u32, devices: &[DeviceMeta]) -> ZoneDeviceRow {
+/// the registry, or naming it by `outputs`, the name and channel of every
+/// saved output of it. Callers fold in any further members of the same device.
+fn resolve_row<'a>(
+    device_id: &str,
+    led_count: u32,
+    devices: &[DeviceMeta],
+    outputs: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> ZoneDeviceRow {
     let meta = devices
         .iter()
         .find(|device| device.layout_device_id == device_id);
     ZoneDeviceRow {
         device_id: device_id.to_owned(),
-        name: meta.map_or_else(|| device_id.to_owned(), |device| device.name.clone()),
+        name: meta.map_or_else(
+            || offline_device_name(device_id, outputs),
+            |device| device.name.clone(),
+        ),
         led_count,
         member_count: 1,
         resolved: meta.is_some(),

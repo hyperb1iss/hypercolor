@@ -174,7 +174,7 @@ pub(crate) fn build_state(
         host_names::HostAllowlist::for_daemon(
             &config,
             &daemon.server_identity,
-            crate::startup::system_host_names(),
+            (state.capabilities.given_host_names)(),
         ),
     );
     if let Some(authority) = credential_authority {

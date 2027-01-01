@@ -324,7 +324,7 @@ impl AudioAnalyzer {
         // FFT.
         let fft_result = self.fft.process(&self.time_buf)?;
 
-        // Preserve the display scale for the existing mel filters.
+        // The filters average, so the bands stay on the spectrum's display scale.
         let raw_mel = self.mel.apply(fft_result.raw_magnitudes);
 
         let raw_chroma = self

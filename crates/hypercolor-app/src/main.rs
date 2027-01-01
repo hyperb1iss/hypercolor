@@ -109,6 +109,10 @@ fn main() -> anyhow::Result<()> {
                     .title("Hypercolor")
                     .inner_size(1200.0, 800.0)
                     .min_inner_size(800.0, 500.0)
+                    // Left to itself, Windows steps each new window further
+                    // down until its lower edge sits behind the taskbar.
+                    .prevent_overflow()
+                    .center()
                     .initialization_script(hypercolor_app::window::visibility_state_script(
                         !cli.start_minimized,
                     ))

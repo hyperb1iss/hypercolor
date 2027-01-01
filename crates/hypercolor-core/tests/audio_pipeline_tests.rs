@@ -258,6 +258,106 @@ fn mel_filterbank_silence_produces_zeros() {
     }
 }
 
+#[test]
+fn mel_bands_of_a_flat_spectrum_read_its_level() {
+    // Short windows at high rates squeeze whole filters into one bin, and
+    // those have to read it like any other.
+    for fft_size in [256, 512, 1024, 2048, 4096] {
+        for sample_rate in [44_100, 48_000, 96_000, 192_000] {
+            let fb = MelFilterbank::new(fft_size, sample_rate, MEL_BANDS);
+            let bands = fb.apply(&vec![0.5; fft_size / 2 + 1]);
+            for (band, value) in bands.iter().enumerate() {
+                assert!(
+                    (value - 0.5).abs() < 1e-4,
+                    "band {band} of a {fft_size} point window at {sample_rate} Hz reads {value}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sine_lights_its_own_mel_band_above_the_rest() {
+    for freq in [150.0, 440.0, 1_000.0, 4_000.0] {
+        let samples = sine_wave(freq, 48_000, 4_096);
+        let bands = settled_mel_bands(&samples);
+        let peak = strongest(&bands);
+
+        let fb = MelFilterbank::new(1024, 48_000, MEL_BANDS);
+        #[expect(clippy::cast_precision_loss, clippy::as_conversions)]
+        let reach = |band: usize| {
+            let bins = &fb.filters()[band];
+            let hz = |tap: Option<&(usize, f32)>| tap.map_or(0.0, |tap| tap.0 as f32 * 46.875);
+            hz(bins.first())..=hz(bins.last())
+        };
+        assert!(
+            reach(peak).contains(&freq),
+            "{freq} Hz lit band {peak}, which covers {:?} Hz",
+            reach(peak)
+        );
+        for (band, value) in bands.iter().enumerate() {
+            if band.abs_diff(peak) > 1 {
+                assert!(
+                    *value < bands[peak] * 0.75,
+                    "{freq} Hz: band {band} at {value} rivals band {peak} at {}",
+                    bands[peak]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn full_scale_audio_keeps_the_shape_of_its_mel_bands() {
+    // Broadband and as loud as samples go, with the weight in the lows the
+    // way music has it.
+    let mut noise = 0x2545_F491_u32;
+    let mut low = 0.0_f32;
+    let mut samples: Vec<f32> = (0..8_192)
+        .map(|_| {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            #[expect(clippy::cast_precision_loss, clippy::as_conversions)]
+            let white = noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            low += 0.05 * (white - low);
+            low
+        })
+        .collect();
+    let peak = compute_peak(&samples);
+    for sample in &mut samples {
+        *sample /= peak;
+    }
+
+    let bands = settled_mel_bands(&samples);
+    assert!(bands.iter().all(|value| (0.0..1.0).contains(value)));
+    let low = bands[..6].iter().sum::<f32>() / 6.0;
+    let high = bands[18..].iter().sum::<f32>() / 6.0;
+    assert!(low > high + 0.15, "lows at {low} against highs at {high}");
+}
+
+/// Mel bands once the smoothing has caught up with `samples`, held to one the
+/// way every effect receives them.
+fn settled_mel_bands(samples: &[f32]) -> Vec<f32> {
+    let mut analyzer = AudioAnalyzer::new(&AudioPipelineConfig::default());
+    let mut bands = Vec::new();
+    analyzer
+        .process_samples(samples, |_, audio| bands = audio.mel_bands)
+        .expect("synthetic audio analyzes");
+    for band in &mut bands {
+        *band = band.min(1.0);
+    }
+    bands
+}
+
+fn strongest(bands: &[f32]) -> usize {
+    bands
+        .iter()
+        .enumerate()
+        .max_by(|(_, left), (_, right)| left.total_cmp(right))
+        .map_or(0, |(band, _)| band)
+}
+
 // ── Chromagram Tests ─────────────────────────────────────────────────────
 
 #[test]

@@ -186,7 +186,7 @@ struct PreviewOutboundState {
     queued_bytes: usize,
     in_flight: HashMap<PreviewPublicationKey, usize>,
     in_flight_bytes: usize,
-    current: HashMap<PreviewStreamId, u64>,
+    current: HashMap<PreviewStreamId, CurrentPublication>,
     pending_cancellations: HashMap<PreviewStreamId, u64>,
     cancellation_order: VecDeque<PreviewStreamId>,
     next_publication_id: u64,
@@ -357,6 +357,78 @@ impl PreviewOutboundState {
         }
         Some(queued.publication)
     }
+
+    /// The first queued stream with nothing on its way out.
+    fn next_sendable(&self) -> Option<PreviewStreamId> {
+        let mut next = self.queue_head.as_ref();
+        while let Some(stream) = next {
+            if self
+                .current
+                .get(stream)
+                .is_none_or(|current| current.sending.is_none())
+            {
+                return Some(stream.clone());
+            }
+            next = self.queued.get(stream)?.next.as_ref();
+        }
+        None
+    }
+
+    /// Hand a stream's queued publication to the session.
+    fn take_queued(&mut self, stream: &PreviewStreamId) -> Option<PreviewPublication> {
+        let publication = self.remove_queued(stream)?;
+        let byte_len = publication.encoded.len();
+        self.queued_bytes = self.queued_bytes.saturating_sub(byte_len);
+        self.in_flight_bytes = self.in_flight_bytes.saturating_add(byte_len);
+        self.in_flight.insert(publication.key(), byte_len);
+        if let Some(current) = self.current.get_mut(stream) {
+            current.sending = Some(SendingPublication {
+                publication_id: publication.metadata.publication_id,
+                width: publication.metadata.width,
+                height: publication.metadata.height,
+                format: publication.metadata.format,
+            });
+        }
+        Some(publication)
+    }
+
+    fn is_sending(&self, publication: &PreviewPublication) -> bool {
+        self.current
+            .get(publication.stream())
+            .and_then(|current| current.sending)
+            .is_some_and(|sending| sending.publication_id == publication.publication_id())
+    }
+
+    fn release_in_flight(&mut self, key: &PreviewPublicationKey) {
+        if let Some(byte_len) = self.in_flight.remove(key) {
+            self.in_flight_bytes = self.in_flight_bytes.saturating_sub(byte_len);
+            WS_PREVIEW_QUEUE_BYTES.fetch_sub(byte_len, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Where one stream stands. A connection holds at most two pictures of a
+/// stream: the one on its way out and the newest one waiting behind it.
+#[derive(Debug)]
+struct CurrentPublication {
+    /// The newest publication accepted for the stream.
+    newest: u64,
+    /// The publication the session took to send, until it completes.
+    sending: Option<SendingPublication>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SendingPublication {
+    publication_id: u64,
+    width: u32,
+    height: u32,
+    format: WirePreviewFormat,
+}
+
+impl SendingPublication {
+    fn has_shape(&self, fields: &PreviewWireFields) -> bool {
+        (self.width, self.height, self.format) == (fields.width, fields.height, fields.format)
+    }
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -382,7 +454,8 @@ fn preview_in_flight_state_bytes(stream: &PreviewStreamId) -> usize {
 }
 
 fn preview_current_state_bytes(stream: &PreviewStreamId) -> usize {
-    std::mem::size_of::<(PreviewStreamId, u64)>().saturating_add(stream.identity_bytes())
+    std::mem::size_of::<(PreviewStreamId, CurrentPublication)>()
+        .saturating_add(stream.identity_bytes())
 }
 
 fn preview_cancellation_state_bytes(stream: &PreviewStreamId) -> usize {
@@ -544,10 +617,21 @@ impl PreviewOutboundSender {
                 requested: encoded.len(),
             });
         }
-        let cancellation_reservations = usize::from(
-            state.current.contains_key(&stream)
-                && !state.pending_cancellations.contains_key(&stream),
-        );
+        // A picture on its way out finishes, and this one waits behind it:
+        // stopping it for every newer picture would mean that a stream
+        // slower than its source never completes one. A picture of another
+        // shape is not worth finishing, since its viewer asked for this one.
+        let superseded = state
+            .current
+            .get(&stream)
+            .filter(|current| {
+                current
+                    .sending
+                    .is_none_or(|sending| !sending.has_shape(&fields))
+            })
+            .map(|current| current.newest);
+        let cancellation_reservations =
+            usize::from(superseded.is_some() && !state.pending_cancellations.contains_key(&stream));
         let cancellation_reservation_bytes = if cancellation_reservations == 0 {
             0
         } else {
@@ -576,8 +660,9 @@ impl PreviewOutboundSender {
             interactive_fence,
             _resource_guard: resource_guard,
         };
-        if let Some(previous_publication_id) = state.current.get(&stream).copied() {
-            state.record_cancellation(stream.clone(), previous_publication_id);
+        if let Some(superseded) = superseded {
+            state.record_cancellation(stream.clone(), superseded);
+            state.current.remove(&stream);
         }
         let replaced = state.enqueue(publication);
         let outcome = if let Some(replaced) = replaced {
@@ -589,7 +674,14 @@ impl PreviewOutboundSender {
             PreviewPublishOutcome::Queued
         };
 
-        set_current_publication(&mut state.current, &stream, publication_id);
+        state
+            .current
+            .entry(stream)
+            .and_modify(|current| current.newest = publication_id)
+            .or_insert(CurrentPublication {
+                newest: publication_id,
+                sending: None,
+            });
         state.next_publication_id = next_publication_id;
         state.queued_bytes += encoded_len;
         WS_PREVIEW_QUEUE_BYTES.fetch_add(encoded_len, Ordering::Relaxed);
@@ -632,7 +724,8 @@ impl PreviewOutboundSender {
             let publication_id = state
                 .current
                 .remove(stream)
-                .expect("matched cancellation stream must remain current");
+                .expect("matched cancellation stream must remain current")
+                .newest;
             if let Some(removed) = state.remove_queued(stream) {
                 state.queued_bytes = state.queued_bytes.saturating_sub(removed.encoded.len());
                 WS_PREVIEW_QUEUE_BYTES.fetch_sub(removed.encoded.len(), Ordering::Relaxed);
@@ -705,7 +798,8 @@ impl PreviewOutboundSender {
             let publication_id = state
                 .current
                 .remove(stream)
-                .expect("matched cancellation stream must remain current");
+                .expect("matched cancellation stream must remain current")
+                .newest;
             if let Some(removed) = state.remove_queued(stream) {
                 state.queued_bytes = state.queued_bytes.saturating_sub(removed.encoded.len());
                 WS_PREVIEW_QUEUE_BYTES.fetch_sub(removed.encoded.len(), Ordering::Relaxed);
@@ -778,25 +872,39 @@ impl PreviewOutboundReceiver {
         if let Some(cancellation) = state.pop_cancellation() {
             return Some(PreviewOutboundItem::Cancellation(cancellation));
         }
-        let stream = state.queue_head.clone()?;
-        let publication = state
-            .remove_queued(&stream)
-            .expect("queue head must remain indexed");
-        let byte_len = publication.encoded.len();
-        state.queued_bytes = state.queued_bytes.saturating_sub(byte_len);
-        state.in_flight_bytes = state.in_flight_bytes.saturating_add(byte_len);
-        state.in_flight.insert(publication.key(), byte_len);
-        Some(PreviewOutboundItem::Publication(publication))
+        let stream = state.next_sendable()?;
+        state
+            .take_queued(&stream)
+            .map(PreviewOutboundItem::Publication)
     }
 
+    /// Whether the session should go on sending a publication it took.
     pub(super) fn is_current(&self, publication: &PreviewPublication) -> bool {
         self.shared
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .current
-            .get(publication.stream())
-            .is_some_and(|publication_id| *publication_id == publication.publication_id())
+            .is_sending(publication)
+    }
+
+    /// Trade a publication nothing was sent of for the newer one waiting
+    /// behind it. The stream keeps its turn, so a stream that publishes
+    /// often is not sent to the back of the line each time.
+    pub(super) fn take_newer(&self, unsent: &PreviewPublication) -> Option<PreviewPublication> {
+        let mut state = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !state.is_sending(unsent) || !state.queued.contains_key(unsent.stream()) {
+            return None;
+        }
+        state.release_in_flight(&unsent.key());
+        let newer = state.take_queued(unsent.stream());
+        drop(state);
+        WS_PREVIEW_PUBLICATION_REPLACED_COUNT.fetch_add(1, Ordering::Relaxed);
+        self.shared.capacity_notify.notify_waiters();
+        newer
     }
 
     pub(super) fn complete(&self, publication: &PreviewPublication) {
@@ -813,13 +921,23 @@ impl PreviewOutboundReceiver {
             stream: stream.clone(),
             publication_id,
         };
-        if let Some(byte_len) = state.in_flight.remove(&key) {
-            state.in_flight_bytes = state.in_flight_bytes.saturating_sub(byte_len);
-            WS_PREVIEW_QUEUE_BYTES.fetch_sub(byte_len, Ordering::Relaxed);
+        state.release_in_flight(&key);
+        if let Some(current) = state.current.get_mut(stream) {
+            if current.newest == publication_id {
+                state.current.remove(stream);
+            } else if current
+                .sending
+                .is_some_and(|sending| sending.publication_id == publication_id)
+            {
+                current.sending = None;
+            }
         }
-        remove_current_publication(&mut state.current, stream, publication_id);
+        let sendable = !state.queued.is_empty();
         drop(state);
         self.shared.capacity_notify.notify_waiters();
+        if sendable {
+            self.shared.item_notify.notify_one();
+        }
     }
 }
 
@@ -1235,24 +1353,6 @@ fn decoded_preview_bytes(
     SurfaceDescriptor::rgba8888(width, height)
         .try_non_empty_byte_len()
         .map_err(|error| PreviewOutboundError::InvalidPublication(error.to_string()))
-}
-
-fn set_current_publication(
-    current: &mut HashMap<PreviewStreamId, u64>,
-    stream: &PreviewStreamId,
-    publication_id: u64,
-) {
-    current.insert(stream.clone(), publication_id);
-}
-
-fn remove_current_publication(
-    current: &mut HashMap<PreviewStreamId, u64>,
-    stream: &PreviewStreamId,
-    publication_id: u64,
-) {
-    if current.get(stream) == Some(&publication_id) {
-        current.remove(stream);
-    }
 }
 
 struct BackpressureReporter {

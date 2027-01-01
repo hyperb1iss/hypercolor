@@ -16,6 +16,7 @@ use hypercolor_core::config::{CliOverrides, ConfigManager, ConfigSources, EnvOve
 use hypercolor_types::config::{HypercolorConfig, RenderAccelerationMode, ServoGpuImportMode};
 use hypercolor_types::server::ServerIdentity;
 
+use super::host::HostCapabilities;
 use crate::network;
 
 const INSTANCE_ID_FILE_NAME: &str = "instance_id";
@@ -72,17 +73,11 @@ pub(crate) fn normalize_daemon_driver_configs(config: &mut HypercolorConfig) {
 
 pub(super) fn resolve_server_identity(
     config: &HypercolorConfig,
-    reported_hostname: fn() -> Option<String>,
+    host: &HostCapabilities,
 ) -> Result<ServerIdentity> {
-    let instance_id = load_or_create_instance_id()?;
-    let instance_name = config.network.instance_name.clone().unwrap_or_else(|| {
-        first_usable_name([env_hostname, configured_hostname, reported_hostname])
-            .unwrap_or_else(|| DEFAULT_INSTANCE_NAME.to_owned())
-    });
-
     Ok(ServerIdentity {
-        instance_id,
-        instance_name,
+        instance_id: load_or_create_instance_id()?,
+        instance_name: resolve_instance_name(config, host),
         version: env!("CARGO_PKG_VERSION").to_owned(),
     })
 }
@@ -114,12 +109,21 @@ fn load_or_create_instance_id() -> Result<String> {
     Ok(instance_id)
 }
 
-/// The first of `sources` that names the host. A source that only says
-/// `localhost` does not hide the ones after it.
-fn first_usable_name<const N: usize>(sources: [fn() -> Option<String>; N]) -> Option<String> {
-    sources
-        .into_iter()
-        .find_map(|source| source().and_then(|host| instance_name_from_host(&host)))
+/// The configured name, or the first usable one the host offers: a name it
+/// was given, then the one it reports. An offer that only says `localhost`
+/// does not hide the ones after it.
+fn resolve_instance_name(config: &HypercolorConfig, host: &HostCapabilities) -> String {
+    config
+        .network
+        .instance_name
+        .clone()
+        .or_else(|| {
+            (host.given_host_names)()
+                .iter()
+                .find_map(|name| instance_name_from_host(name))
+        })
+        .or_else(|| (host.host_name)().and_then(|name| instance_name_from_host(&name)))
+        .unwrap_or_else(|| DEFAULT_INSTANCE_NAME.to_owned())
 }
 
 /// The name people know a host by: macOS reports `studio.local`, and a host
@@ -138,54 +142,12 @@ fn instance_name_from_host(host: &str) -> Option<String> {
     (!unnamed).then(|| name.to_owned())
 }
 
-/// Every host name this machine was given, for the names a keyless request
-/// may call the daemon by. Never the name it merely answers to: a network can
-/// assign that one.
-pub(crate) fn system_host_names() -> Vec<String> {
-    let mut names = env_hostname()
-        .into_iter()
-        .chain(configured_hostname())
-        .collect::<Vec<_>>();
-    names.dedup();
-    names
-}
-
-fn env_hostname() -> Option<String> {
-    ["HOSTNAME", "COMPUTERNAME"].iter().find_map(|key| {
-        std::env::var(key).ok().and_then(|value| {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_owned())
-            }
-        })
-    })
-}
-
-/// The name an administrator gave this host.
-#[cfg(unix)]
-fn configured_hostname() -> Option<String> {
-    std::fs::read_to_string("/etc/hostname")
-        .ok()
-        .and_then(|value| {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_owned())
-            }
-        })
-}
-
-#[cfg(not(unix))]
-fn configured_hostname() -> Option<String> {
-    None
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{first_usable_name, instance_name_from_host};
+    use hypercolor_types::config::HypercolorConfig;
+
+    use super::{DEFAULT_INSTANCE_NAME, instance_name_from_host, resolve_instance_name};
+    use crate::startup::HostCapabilities;
 
     #[test]
     fn a_host_is_named_the_way_people_know_it() {
@@ -204,20 +166,50 @@ mod tests {
     }
 
     #[test]
-    fn a_source_without_a_usable_name_gives_way_to_the_next() {
-        let given = || Some("studio".to_owned());
-        let reported = || Some("desk.local".to_owned());
-        let localhost = || Some("localhost".to_owned());
-        let missing = || None;
+    fn a_host_name_nobody_can_use_gives_way_to_the_next() {
+        let name = |host| resolve_instance_name(&HypercolorConfig::default(), &host);
+        let given = HostCapabilities {
+            given_host_names: || vec!["localhost".to_owned(), "studio".to_owned()],
+            host_name: || Some("desk.local".to_owned()),
+            ..HostCapabilities::ISOLATED
+        };
 
+        assert_eq!(name(given), "studio");
         assert_eq!(
-            first_usable_name([given, reported]).as_deref(),
-            Some("studio")
+            name(HostCapabilities {
+                given_host_names: || vec!["localhost".to_owned()],
+                ..given
+            }),
+            "desk"
         );
         assert_eq!(
-            first_usable_name([localhost, missing, reported]).as_deref(),
-            Some("desk")
+            name(HostCapabilities {
+                given_host_names: Vec::new,
+                host_name: || Some("localhost".to_owned()),
+                ..given
+            }),
+            DEFAULT_INSTANCE_NAME
         );
-        assert_eq!(first_usable_name([localhost, missing]), None);
+    }
+
+    #[test]
+    fn a_configured_name_wins_over_every_host_name() {
+        let mut config = HypercolorConfig::default();
+        config.network.instance_name = Some("Studio Rig".to_owned());
+        let host = HostCapabilities {
+            given_host_names: || vec!["studio".to_owned()],
+            host_name: || Some("desk.local".to_owned()),
+            ..HostCapabilities::ISOLATED
+        };
+
+        assert_eq!(resolve_instance_name(&config, &host), "Studio Rig");
+    }
+
+    #[test]
+    fn an_isolated_daemon_takes_no_name_from_its_host() {
+        assert_eq!(
+            resolve_instance_name(&HypercolorConfig::default(), &HostCapabilities::ISOLATED),
+            DEFAULT_INSTANCE_NAME
+        );
     }
 }

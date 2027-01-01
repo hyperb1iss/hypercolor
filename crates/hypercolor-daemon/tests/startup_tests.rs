@@ -1639,6 +1639,21 @@ async fn api_connections_flush_back_to_back_writes_without_waiting_for_an_ack() 
 // ── DaemonState Initialization ──────────────────────────────────────────────
 
 #[tokio::test]
+async fn an_isolated_daemon_is_not_named_after_the_machine_it_runs_on() {
+    let guard = TestDataDirGuard::new();
+    let config = default_config();
+    let temp = temp_config_file();
+    let daemon = DaemonState::initialize(
+        boot_config(&config),
+        config_manager_for(&config, temp.path()),
+        guard.host(),
+    )
+    .expect("daemon state should initialize");
+
+    assert_eq!(daemon.server_identity.instance_name, "hypercolor");
+}
+
+#[tokio::test]
 async fn app_state_projection_preserves_composed_authority_identity() {
     let guard = TestDataDirGuard::new();
     let config = default_config();

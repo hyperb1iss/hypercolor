@@ -3,6 +3,8 @@ use leptos_icons::Icon;
 
 use crate::api;
 use crate::app::DeviceNames;
+use crate::components::device_card::identity::offline_device_name;
+use crate::components::layout_builder::LayoutEditorContext;
 use crate::compound_selection::CompoundDepth;
 use crate::icons::LuChevronLeft;
 use crate::layout_utils;
@@ -16,6 +18,7 @@ pub(super) fn CanvasDepthBreadcrumb(
     on_step_out: Callback<()>,
 ) -> impl IntoView {
     let device_names = expect_context::<DeviceNames>();
+    let editor = expect_context::<LayoutEditorContext>();
     let trail = Memo::new(move |_| {
         let (device_id, slot_id) = match compound_depth.get() {
             CompoundDepth::Root => return None,
@@ -26,9 +29,18 @@ pub(super) fn CanvasDepthBreadcrumb(
             .get()
             .and_then(Result::ok)
             .unwrap_or_default();
-        let device = device_names
-            .find(&device_id, &devices)
-            .unwrap_or_else(|| "Device".to_owned());
+        let device = device_names.find(&device_id, &devices).unwrap_or_else(|| {
+            editor.layout.with(|layout| {
+                offline_device_name(
+                    &device_id,
+                    layout
+                        .iter()
+                        .flat_map(|layout| &layout.zones)
+                        .filter(|output| output.device_id == device_id)
+                        .map(|output| (output.name.as_str(), output.zone_name.as_deref())),
+                )
+            })
+        });
         Some(match slot_id {
             None => device,
             Some(slot_id) => {

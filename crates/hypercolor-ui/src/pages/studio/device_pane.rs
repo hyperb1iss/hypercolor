@@ -774,11 +774,7 @@ fn CompactDeviceRow(
         })
     });
     let offline = !row.resolved;
-    let label = if offline {
-        super::device_card::friendly_offline_label(&row.device_id).to_owned()
-    } else {
-        row.name.clone()
-    };
+    let label = row.name.clone();
     let label_title = label.clone();
     let device_names = expect_context::<DeviceNames>();
     let shown_id = row.device_id.clone();

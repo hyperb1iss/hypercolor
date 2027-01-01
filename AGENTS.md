@@ -490,7 +490,7 @@ list is `docs/content/api/rest.md`, generated from the daemon's OpenAPI document
   while the daemon lives. Isolated ports compose offline drivers (full contract, no-op
   discovery), a silent audio source, no other input source, and no session monitor. They
   also carry `HostCapabilities::ISOLATED`: every reading a daemon takes on request
-  (running software, hardware broker, CPU scheduling, audio devices, capture monitors, USB
+  (host names, running software, hardware broker, CPU scheduling, audio devices, capture monitors, USB
   hotplug) comes back empty, and every factory a live configuration change rebuilds from yields a silent
   source. `AppState::new()` and `AppStateBuilder` without an injected registry compose
   the same way. New host reach belongs in `HostPorts` or `HostCapabilities`, never in a
