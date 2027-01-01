@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::time::Duration;
 
 use hypercolor_platform_fs::ReadOnlyDirectoryAuthority;
 
@@ -715,12 +714,11 @@ impl<E: MacosBundleExecutor, S: MacosBundleService> InstallPlatform
             .binding(unit)
             .cloned()
             .ok_or_else(|| error("macOS proof target is outside this transaction"))?;
-        let probation = if checkpoint == PlatformCheckpoint::CandidateRuntime {
-            self.config.probation
-        } else {
-            Duration::ZERO
-        };
-        self.service.prove(&running, &binding.version, probation)?;
+        self.service.prove(&running, &binding.version)?;
+        if checkpoint == PlatformCheckpoint::CandidateRuntime && !self.config.probation.is_zero() {
+            self.service
+                .hold(&running, &binding.version, self.config.probation)?;
+        }
         let after = self.inspect_exact()?;
         if after.service.running.as_ref() != Some(&running) {
             return Err(error("the macOS daemon changed during its proof"));

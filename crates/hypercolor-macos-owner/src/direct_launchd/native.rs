@@ -424,13 +424,22 @@ fn hex_digest(digest: &[u8]) -> String {
 
 /// Open exactly the bundle at `bundle` through LaunchServices. `open` takes
 /// the path as a URL; it never looks a bundle up by its identifier.
-pub(crate) fn open_macos_bundle(bundle: &Path) -> Result<(), MacosOwnerExecutionError> {
+/// `arguments` reach the app only when this starts it.
+pub(crate) fn open_macos_bundle(
+    bundle: &Path,
+    arguments: &[&str],
+) -> Result<(), MacosOwnerExecutionError> {
     let path = bundle
         .to_str()
         .ok_or_else(|| MacosOwnerExecutionError::new("the app bundle path is not UTF-8"))?;
+    let mut command = vec![path];
+    if !arguments.is_empty() {
+        command.push("--args");
+        command.extend_from_slice(arguments);
+    }
     let output = run_bounded_command(
         "/usr/bin/open",
-        &[path],
+        &command,
         MAX_CODESIGN_OUTPUT_BYTES,
         MAX_CODESIGN_OUTPUT_BYTES,
         COMMAND_TIMEOUT,

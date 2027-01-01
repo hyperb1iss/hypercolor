@@ -29,7 +29,6 @@ use std::io;
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -426,8 +425,7 @@ impl<E: MacosBundleExecutor, S: MacosBundleService, H: MacosBundleAdoptionHost>
             self.host.load_agent(agent.label, &path, changed)?;
         }
         let running = self.run_daemon(unit, replaced)?;
-        self.service
-            .prove(&running, unit.version(), Duration::ZERO)?;
+        self.service.prove(&running, unit.version())?;
         self.host.hand_over_daemon()?;
         Ok(running)
     }

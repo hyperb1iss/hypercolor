@@ -71,7 +71,7 @@ pub(super) struct World {
     pub(super) next_pid: u32,
     /// Proofs of a daemon with this cdhash fail.
     pub(super) failing_proof: Option<String>,
-    /// Every probation window a proof asked for.
+    /// Every probation window a daemon was held through.
     pub(super) probations: Vec<Duration>,
     pub(super) installed_daemon: PathBuf,
 }
@@ -356,14 +356,23 @@ impl MacosBundleService for FakeService {
         &mut self,
         daemon: &MacosBundleRunningDaemon,
         _version: &str,
-        probation: Duration,
     ) -> Result<(), InstallPlatformError> {
         boundary(&self.boundaries, "prove");
-        let mut world = lock(&self.world);
-        world.probations.push(probation);
+        let world = lock(&self.world);
         if world.failing_proof.as_deref() == Some(daemon.cdhash.as_str()) {
             return Err(fail("the daemon never became ready"));
         }
+        Ok(())
+    }
+
+    fn hold(
+        &mut self,
+        _daemon: &MacosBundleRunningDaemon,
+        _version: &str,
+        window: Duration,
+    ) -> Result<(), InstallPlatformError> {
+        boundary(&self.boundaries, "hold");
+        lock(&self.world).probations.push(window);
         Ok(())
     }
 }

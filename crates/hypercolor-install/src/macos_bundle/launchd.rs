@@ -217,37 +217,6 @@ impl<A: MacosBundleAgent> MacosBundleLaunchdService<A> {
             Err(error("the macOS daemon changed during its proof"))
         }
     }
-
-    /// Hold a proven daemon through its probation window, then repeat the
-    /// whole proof with no readiness allowance, which is what catches a
-    /// daemon whose API hung while its process lived on.
-    ///
-    /// The wait is the kernel's exit event, so a crash ends the window at
-    /// once. An installer that dies mid-window leaves the journal at the
-    /// same step with the same receipt, and the next run holds the daemon
-    /// through a whole window again.
-    fn hold_probation(
-        &mut self,
-        daemon: &MacosBundleRunningDaemon,
-        version: &str,
-        window: Duration,
-    ) -> Result<(), InstallPlatformError> {
-        let started = Instant::now();
-        if self.agent.wait_for_exit(daemon.pid, window)? {
-            return Err(error(format!(
-                "candidate failed probation {:.1} s into its {} s window: the daemon exited",
-                started.elapsed().as_secs_f64(),
-                window.as_secs()
-            )));
-        }
-        self.prove_once(daemon, version, Instant::now())
-            .map_err(|source| {
-                error(format!(
-                    "candidate failed the proof at the end of its {} s probation window: {source}",
-                    window.as_secs()
-                ))
-            })
-    }
 }
 
 impl<A: MacosBundleAgent> MacosBundleService for MacosBundleLaunchdService<A> {
@@ -292,14 +261,38 @@ impl<A: MacosBundleAgent> MacosBundleService for MacosBundleLaunchdService<A> {
         &mut self,
         daemon: &MacosBundleRunningDaemon,
         version: &str,
-        probation: Duration,
     ) -> Result<(), InstallPlatformError> {
         let deadline = Instant::now() + self.start_deadline;
-        self.prove_once(daemon, version, deadline)?;
-        if probation.is_zero() {
-            Ok(())
-        } else {
-            self.hold_probation(daemon, version, probation)
+        self.prove_once(daemon, version, deadline)
+    }
+
+    /// The proof at the end allows no time for readiness, which is what
+    /// catches a daemon whose API hung while its process lived on.
+    ///
+    /// The wait is the kernel's exit event, so a crash ends the window at
+    /// once. An installer that dies mid-window leaves the journal at the
+    /// same step with the same receipt, and the next run holds the daemon
+    /// through a whole window again.
+    fn hold(
+        &mut self,
+        daemon: &MacosBundleRunningDaemon,
+        version: &str,
+        window: Duration,
+    ) -> Result<(), InstallPlatformError> {
+        let started = Instant::now();
+        if self.agent.wait_for_exit(daemon.pid, window)? {
+            return Err(error(format!(
+                "candidate failed probation {:.1} s into its {} s window: the daemon exited",
+                started.elapsed().as_secs_f64(),
+                window.as_secs()
+            )));
         }
+        self.prove_once(daemon, version, Instant::now())
+            .map_err(|source| {
+                error(format!(
+                    "candidate failed the proof at the end of its {} s probation window: {source}",
+                    window.as_secs()
+                ))
+            })
     }
 }

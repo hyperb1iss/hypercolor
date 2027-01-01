@@ -14,6 +14,7 @@ use hypercolor_macos_owner::MacosAppStartupHold;
 use tauri::State;
 use url::Url;
 
+use crate::cli::AppArgs;
 use crate::supervisor::SupervisorState;
 
 /// Tauri event carrying the current startup hold to the bundled UI.
@@ -24,6 +25,15 @@ pub const MACOS_APP_STARTUP_HOLD_EVENT: &str = "macos-app-startup-hold-changed";
 #[must_use]
 pub fn macos_app_startup_hold(state: State<'_, SupervisorState>) -> Option<MacosAppStartupHold> {
     state.macos_startup_hold()
+}
+
+/// Whether `hold` still keeps an app started with `args` from its daemon.
+///
+/// Its updater lets an app in before the update has ended, once the new
+/// daemon answers. Nothing lets a translocated copy in.
+#[must_use]
+pub fn hold_for(hold: Option<MacosAppStartupHold>, args: AppArgs) -> Option<MacosAppStartupHold> {
+    hold.filter(|&hold| hold != MacosAppStartupHold::UpdateInProgress || !args.beside_update)
 }
 
 /// Whether macOS translocated this copy of the app.
@@ -104,7 +114,8 @@ mod macos {
     use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};
     use url::Url;
 
-    use super::MACOS_APP_STARTUP_HOLD_EVENT;
+    use super::{MACOS_APP_STARTUP_HOLD_EVENT, hold_for};
+    use crate::cli::AppArgs;
     use crate::supervisor::SupervisorState;
 
     /// Serve the update control socket for the life of this app.
@@ -156,7 +167,7 @@ mod macos {
         let hold = std::env::current_exe()
             .ok()
             .and_then(|executable| macos_app_startup_hold(&executable, root.as_deref()));
-        let Some(hold) = hold else {
+        let Some(hold) = hold_for(hold, AppArgs::parse_env()) else {
             publish(app, None);
             return false;
         };

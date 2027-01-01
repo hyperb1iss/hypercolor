@@ -295,12 +295,20 @@ impl MacosBundleService for DiskService {
         &mut self,
         daemon: &MacosBundleRunningDaemon,
         _version: &str,
-        _probation: Duration,
     ) -> Result<(), InstallPlatformError> {
         boundary(&self.boundaries, "prove");
         if lock(&self.state).failing_proof.as_deref() == Some(daemon.cdhash.as_str()) {
             return Err(InstallPlatformError::new("not ready"));
         }
+        Ok(())
+    }
+
+    fn hold(
+        &mut self,
+        _daemon: &MacosBundleRunningDaemon,
+        _version: &str,
+        _window: Duration,
+    ) -> Result<(), InstallPlatformError> {
         Ok(())
     }
 }
