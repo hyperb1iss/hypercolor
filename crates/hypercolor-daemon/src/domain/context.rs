@@ -16,7 +16,6 @@ use hypercolor_core::engine::RenderLoop;
 use hypercolor_core::input::{SourceStatusRegistry, SourceStatusRegistrySnapshot};
 use hypercolor_core::scene::SceneManager;
 use hypercolor_network::DriverModuleRegistry;
-use hypercolor_types::device::{DriverModuleKind, DriverTransportKind};
 use hypercolor_types::host_software::HardwareBrokerReport;
 use hypercolor_types::layer::{LayerSource, SceneLayer};
 use hypercolor_types::scene::SceneId;
@@ -1277,29 +1276,13 @@ impl DeviceContext {
         };
         let config_guard = config_manager.get();
         let config = Arc::clone(&*config_guard);
-        let target_ids = network_only.then(|| {
-            self.driver_registry
-                .discovery_drivers()
-                .into_iter()
-                .filter_map(|driver| {
-                    let descriptor = driver.module_descriptor();
-                    let is_network_driver = descriptor.module_kind == DriverModuleKind::Network
-                        || descriptor.transports.iter().any(|transport| {
-                            transport.is_available()
-                                && transport.kind == DriverTransportKind::Network
-                        });
-                    is_network_driver.then_some(descriptor.id)
-                })
-                .collect::<Vec<_>>()
-        });
-        if target_ids.as_ref().is_some_and(Vec::is_empty) {
-            return;
-        }
-        let targets = match discovery::resolve_targets(
-            target_ids.as_deref(),
-            &config,
-            self.driver_registry.as_ref(),
-        ) {
+        let driver_registry = self.driver_registry.as_ref();
+        let resolved = if network_only {
+            discovery::DiscoveryTarget::network_targets(&config, driver_registry)
+        } else {
+            discovery::resolve_targets(None, &config, driver_registry)
+        };
+        let targets = match resolved {
             Ok(targets) => targets,
             Err(error) => {
                 tracing::warn!(%error, network_only, "Skipping reconnect scan after output release");

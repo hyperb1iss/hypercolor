@@ -835,7 +835,16 @@ static BLOCKING_RECONNECT_TEST_DRIVER: DriverDescriptor = DriverDescriptor::new(
     false,
 );
 
+static DISABLED_RECONNECT_TEST_DRIVER: DriverDescriptor = DriverDescriptor::new(
+    "disabled_reconnect_test",
+    "Disabled Reconnect Test",
+    DriverTransportKind::Network,
+    true,
+    false,
+);
+
 struct BlockingReconnectTestDriver {
+    descriptor: &'static DriverDescriptor,
     discoveries: Arc<AtomicUsize>,
     release: Arc<Semaphore>,
 }
@@ -843,6 +852,7 @@ struct BlockingReconnectTestDriver {
 impl BlockingReconnectTestDriver {
     fn new(discoveries: Arc<AtomicUsize>, release: Arc<Semaphore>) -> Self {
         Self {
+            descriptor: &BLOCKING_RECONNECT_TEST_DRIVER,
             discoveries,
             release,
         }
@@ -851,7 +861,7 @@ impl BlockingReconnectTestDriver {
 
 impl DriverModule for BlockingReconnectTestDriver {
     fn descriptor(&self) -> &'static DriverDescriptor {
-        &BLOCKING_RECONNECT_TEST_DRIVER
+        self.descriptor
     }
 
     fn discovery(&self) -> Option<&dyn DiscoveryCapability> {
@@ -7216,6 +7226,77 @@ async fn apply_effect_resumes_before_release_reconnect_scan_finishes() {
         "the scan was still blocked when the apply returned"
     );
     release_scan.add_permits(1);
+}
+
+/// A driver someone turned off must not cost the others their reconnect:
+/// every network light stays dark until the next full sweep otherwise.
+#[tokio::test]
+async fn resuming_output_reconnects_enabled_network_drivers_beside_a_disabled_one() {
+    let dir = tempfile::tempdir().expect("tempdir should be created");
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).expect("temp data dir should be created");
+    let manager = Arc::new(
+        ConfigManager::new(dir.path().join("config.toml"))
+            .expect("config manager should be created"),
+    );
+    let mut config = HypercolorConfig::default();
+    config.drivers.insert(
+        DISABLED_RECONNECT_TEST_DRIVER.id.to_owned(),
+        DriverConfigEntry::disabled(BTreeMap::new()),
+    );
+    manager.update(config);
+
+    let enabled_scans = Arc::new(AtomicUsize::new(0));
+    let disabled_scans = Arc::new(AtomicUsize::new(0));
+    let release_scan = Arc::new(Semaphore::new(1));
+    let mut registry = DriverModuleRegistry::new();
+    registry
+        .register(BlockingReconnectTestDriver::new(
+            Arc::clone(&enabled_scans),
+            Arc::clone(&release_scan),
+        ))
+        .expect("enabled driver should register");
+    registry
+        .register(BlockingReconnectTestDriver {
+            descriptor: &DISABLED_RECONNECT_TEST_DRIVER,
+            ..BlockingReconnectTestDriver::new(
+                Arc::clone(&disabled_scans),
+                Arc::clone(&release_scan),
+            )
+        })
+        .expect("disabled driver should register");
+    let state = Arc::new(
+        AppStateBuilder::new(data_dir)
+            .with_config_manager(manager)
+            .with_driver_registry(Arc::new(registry))
+            .build(),
+    );
+    state
+        .output_power
+        .set_output_stopped(&state.event_bus)
+        .await;
+
+    let response = test_app_with_state(Arc::clone(&state))
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/output")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"power":"running"}"#))
+                .expect("failed to build request"),
+        )
+        .await
+        .expect("failed to execute request");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while enabled_scans.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the enabled driver should be scanned for its released devices");
+    assert_eq!(disabled_scans.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
