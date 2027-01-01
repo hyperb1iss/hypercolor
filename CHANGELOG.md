@@ -20,7 +20,7 @@ Web viewports can now show **pages on the home network** that the owner allows, 
 
 - ♻️ Make Servo memory profiling opt-in through the `memory` argument of `diagnose`, because it can interrupt HTML rendering (d01a745, #782)
 - ♻️ Leave rig members and layout out of MCP edit replies unless requested with `include` (d01a745, #782)
-- ♻️ Lock settings that cannot be changed over Remote, and say to change them on the installation itself (419c42b, #770)
+- ♻️ Lock settings that cannot be changed from another network, and say where to change them (419c42b, #770)
 - ♻️ Use a template image for the macOS menu bar icon, so it matches the icons around it and dims while paused or disconnected (e7346d2, #783)
 
 ### Fixed
