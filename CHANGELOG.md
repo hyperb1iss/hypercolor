@@ -5,6 +5,76 @@ All notable changes to Hypercolor will be documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.2] - 2027-01-01
+
+Web viewports can now show **pages on the home network** that the owner allows, and MCP agents can stage and inspect live effects without blanking a zone. The rest of the release fixes HTML effect rendering, network lights, large previews, and desktop app updates on Windows and macOS.
+
+### Added
+
+- ✨ Let a **web viewport** show an address on the home network, such as a Home Assistant dashboard, once the owner allows that exact host and port. Manage answers in the UI or through `/api/v1/web-viewport/home-addresses` (2a17692, #766)
+- ✨ Stage **live effect previews** over MCP: `compose_scene` copies a zone's current layers and can save an editable scene with `mutation_mode: "live"` (d01a745, #782)
+- ✨ Add MCP tools `capture_leds`, to read queued LED values, and `cleanup`, to delete an agent's own experiment. `cleanup` refuses scenes edited or renamed by someone else (d01a745, #782; 3356f5a, #784)
+- ✨ Accept token-based `edits` in `install_effect`, up to 64 per call, and `name`, `adjust`, and `transform` in `add_layer` (d01a745, #782; 3356f5a, #784)
+
+### Changed
+
+- ♻️ Make Servo memory profiling opt-in through the `memory` argument of `diagnose`, because it can interrupt HTML rendering (d01a745, #782)
+- ♻️ Leave rig members and layout out of MCP edit replies unless requested with `include` (d01a745, #782)
+- ♻️ Lock settings that cannot be changed over Remote, and say to change them on the installation itself (419c42b, #770)
+- ♻️ Use a template image for the macOS menu bar icon, so it matches the icons around it and dims while paused or disconnected (e7346d2, #783)
+
+### Fixed
+
+**Effects and audio**
+
+- 🐛 Stop single-frame black flashes on raw WebGL effects, and let display faces capped at 30 fps reach that rate instead of about 22 (e60073b, #781)
+- ⚡️ Keep HTML effects drawing while another page loads, instead of holding their last frame (80a3ae7, #787)
+- 🐛 Restore the shape of `melBands`, which clamped to one flat level, and adjust the Spectrum face to match (e4997f0, #793)
+- 🐛 Start an effect whose remembered preset was deleted, instead of answering `404` (0acc327, #778)
+
+**Devices and layouts**
+
+- 🐛 Reconnect network lights after output resumes, even when another network driver is disabled (e4997f0, #793)
+- 🐛 Reject layouts that assign the same physical LEDs twice under different segment names or zones (b20aedc, #789)
+- 🐛 Send Push 2 MIDI mode once per connection instead of every 5 seconds, which a USB capture linked to a freeze. If another MIDI client switches the Push to Live mode, reconnect it to return control to Hypercolor (fb7ccac, #773)
+- 🐛 Show offline devices in Studio under their saved names (e4997f0, #793)
+
+**Desktop and system**
+
+- 🐛 Keep a good Windows update when the app is opened during installation, and roll back a release that exits right after starting (3028216, #777)
+- 🐛 Let an updater reopen the macOS app once the new daemon answers, while the update is still being checked (657e0eb, #792)
+- 🐛 Show one Dock icon on macOS, and reopen a closed window when it is clicked (e7346d2, #783)
+- 🐛 Detect the screen lock on GNOME (72c2072, #775)
+- 🐛 Name an unconfigured Mac after its host name instead of `hypercolor` (fe5cb59, #791)
+- 🐛 Give the Windows launcher Hypercolor's icon and name, and open the app window clear of the taskbar (7e1c043, #786; e4997f0, #793)
+
+**Web UI**
+
+- 🐛 Finish sending a large preview picture before starting a newer one, so previews above the default canvas size no longer freeze (e4997f0, #793)
+- 🐛 Keep menus and the color picker open while an unrelated pane scrolls, and hide **Install effect** where uploads are refused (0acc327, #778)
+- 🐛 Clear the "Effect problem" banner once the layer plays again, and name the right layer (2a17692, #766)
+
+### Security
+
+- 🐛 Update `zbus` to 6.12.0 and 5.19.3 to fix a D-Bus denial of service (RUSTSEC-2026-0740) and a deadlock (RUSTSEC-2026-0752). This also resolves the previously ignored RUSTSEC-2026-0724 for `zbus` 5 (eef9ff2, #774; 4b48e70, #794)
+
+### Breaking Changes
+
+- **Raw WebGL effects keep their drawing buffer between frames**, whatever they pass for `preserveDrawingBuffer` (e60073b, #781)
+  - Call `gl.clear` in pages that relied on the automatic clear. SDK effects need no change
+- **`melBands` levels are lower** and now use the same scale as the spectrum bins (e4997f0, #793)
+  - Retune custom effects whose thresholds or gains assumed the old values
+- **`run_with_extensions` in `hypercolor-cli` takes the version to report** (e4997f0, #793)
+  - Pass your product's version if you extend the CLI
+
+### Metrics
+
+- Total Commits: 24
+- Files Changed: 295
+- Insertions: +14,972
+- Deletions: -2,632
+<!-- -------------------------------------------------------------- -->
+
 ## [0.13.1] - 2026-12-28
 
 A slow or unresponsive web page no longer freezes the lights or turns off every HTML effect. This release also adds `hypercolor skill`, which gives AI agents the guides that match the installed version.
