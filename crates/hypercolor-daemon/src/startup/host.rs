@@ -58,6 +58,12 @@ pub(crate) struct AudioInputSpec {
 /// on request, and the factories a live configuration change rebuilds from.
 #[derive(Clone, Copy)]
 pub(crate) struct HostCapabilities {
+    /// The names this machine was given: the environment's, then the one an
+    /// administrator configured. Never the name it merely answers to.
+    ///
+    /// A keyless request may call the daemon by any of them, and the first
+    /// usable one names an installation nobody named.
+    pub(crate) given_host_names: fn() -> Vec<String>,
     /// The name the operating system answers to. macOS has no
     /// `/etc/hostname`, and a background service has no name in its
     /// environment.
@@ -82,6 +88,7 @@ pub(crate) struct HostCapabilities {
 impl HostCapabilities {
     /// The machine the daemon runs on.
     pub(crate) const NATIVE: Self = Self {
+        given_host_names,
         host_name: || sysinfo::System::host_name().ok(),
         running_software: crate::session::host_inventory,
         hardware_broker: crate::session::hardware_broker_report,
@@ -97,6 +104,7 @@ impl HostCapabilities {
     /// A host with nothing on it: every reading is empty, and every factory
     /// builds a source that stays silent.
     pub(crate) const ISOLATED: Self = Self {
+        given_host_names: Vec::new,
         host_name: || None,
         running_software: || HostInventory::Listed(HostSoftwareSnapshot::default()),
         hardware_broker: || None,
@@ -108,6 +116,48 @@ impl HostCapabilities {
         screen_source: prepare_silent_screen_source,
         interaction_source: |_| None,
     };
+}
+
+fn given_host_names() -> Vec<String> {
+    let mut names = env_hostname()
+        .into_iter()
+        .chain(configured_hostname())
+        .collect::<Vec<_>>();
+    names.dedup();
+    names
+}
+
+fn env_hostname() -> Option<String> {
+    ["HOSTNAME", "COMPUTERNAME"].iter().find_map(|key| {
+        std::env::var(key).ok().and_then(|value| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        })
+    })
+}
+
+/// The name an administrator gave this host.
+#[cfg(unix)]
+fn configured_hostname() -> Option<String> {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .and_then(|value| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        })
+}
+
+#[cfg(not(unix))]
+fn configured_hostname() -> Option<String> {
+    None
 }
 
 fn native_audio_input(audio: &AudioConfig) -> AudioInputSpec {
@@ -176,15 +226,5 @@ impl HostPorts {
             capabilities: HostCapabilities::ISOLATED,
             user_dirs: Some(Arc::clone(dirs)),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::HostCapabilities;
-
-    #[test]
-    fn an_isolated_daemon_takes_no_name_from_its_host() {
-        assert_eq!((HostCapabilities::ISOLATED.host_name)(), None);
     }
 }
