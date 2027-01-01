@@ -70,11 +70,15 @@ impl MelFilterbank {
                 }
             }
 
-            // Falling slope: center -> hi (inclusive)
-            let denom = if hi > center { hi - center } else { 1 };
+            // Falling slope: center -> hi (inclusive). With no room to fall,
+            // the peak alone keeps the band from reading nothing at all.
             for b in center..=hi {
                 #[expect(clippy::cast_precision_loss, clippy::as_conversions)]
-                let weight = (hi.saturating_sub(b)) as f32 / denom as f32;
+                let weight = if hi > center {
+                    (hi - b) as f32 / (hi - center) as f32
+                } else {
+                    1.0
+                };
                 filter.push((b, weight));
             }
 
@@ -84,18 +88,25 @@ impl MelFilterbank {
         Self { filters }
     }
 
-    /// Apply the filterbank to FFT magnitude data, producing `MEL_BANDS` energy values.
+    /// Apply the filterbank to FFT magnitude data, producing one level per band.
     ///
     /// `fft_magnitudes` should be the linear-bin magnitudes (`fft_size/2 + 1` entries).
+    /// Each level is a weighted average on the scale of the input. The input is
+    /// in decibels, where a sum over a band grows with the band's width rather
+    /// than with what sounds in it.
     #[must_use]
     pub fn apply(&self, fft_magnitudes: &[f32]) -> Vec<f32> {
         self.filters
             .iter()
             .map(|filter| {
-                filter
-                    .iter()
-                    .map(|&(bin, weight)| fft_magnitudes.get(bin).copied().unwrap_or(0.0) * weight)
-                    .sum()
+                let (sum, total) =
+                    filter
+                        .iter()
+                        .fold((0.0, 0.0), |(sum, total), &(bin, weight)| {
+                            let magnitude = fft_magnitudes.get(bin).copied().unwrap_or(0.0);
+                            (sum + magnitude * weight, total + weight)
+                        });
+                if total > 0.0 { sum / total } else { 0.0 }
             })
             .collect()
     }
