@@ -27,7 +27,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1384d3fe1eecb464229fcf6eebb72306591c56bf27b373561489458a7c73027d"
 dependencies = [
  "futures",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
  "wasm-bindgen-futures",
 ]
 
@@ -56,9 +56,9 @@ checksum = "4288f83726785267c6f2ef073a3d83dc3f9b81464e9f99898240cced85fce35a"
 
 [[package]]
 name = "async-trait"
-version = "0.1.92"
+version = "0.1.96"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+checksum = "6491e096401d419d2abba99a285e935e36e791093ff7cb9ce1fc2f45ee595ae6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -181,7 +181,7 @@ checksum = "a9dbbdc4b4d349732bc6690de10a9de952bd39ba6a065c586e26600b6b0b91f5"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -625,7 +625,7 @@ dependencies = [
  "pin-project",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -709,7 +709,7 @@ name = "hypercolor-color"
 version = "0.13.2"
 dependencies = [
  "serde",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -721,7 +721,7 @@ dependencies = [
  "js-sys",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -737,7 +737,7 @@ dependencies = [
  "serde_ignored",
  "serde_json",
  "strum",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
  "uuid",
 ]
 
@@ -1035,7 +1035,7 @@ dependencies = [
  "server_fn",
  "slotmap",
  "tachys",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
  "throw_error",
  "typed-builder",
  "typed-builder-macro",
@@ -1246,7 +1246,7 @@ dependencies = [
  "config",
  "regex",
  "serde",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
  "typed-builder",
 ]
 
@@ -1349,7 +1349,7 @@ dependencies = [
  "rustc_version",
  "send_wrapper",
  "tachys",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
  "url",
  "wasm-bindgen",
  "web-sys",
@@ -1496,7 +1496,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed0423ff9973dea4d6bd075934fdda86ebb8c05bdf9d6b0507067d4a1226371d"
 dependencies = [
  "serde",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -1681,7 +1681,7 @@ dependencies = [
  "send_wrapper",
  "serde",
  "slotmap",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
  "web-sys",
 ]
 
@@ -1754,7 +1754,7 @@ dependencies = [
  "proc-macro2-diagnostics",
  "quote",
  "syn 3.0.10",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -1872,7 +1872,7 @@ checksum = "f3faaf9e727533a19351a43cc5a8de957372163c7d35cc48c90b75cdda13c352"
 dependencies = [
  "percent-encoding",
  "serde",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -1907,7 +1907,7 @@ dependencies = [
  "serde_json",
  "serde_qs",
  "server_fn_macro_default",
- "thiserror 2.0.24",
+ "thiserror 2.0.30",
  "throw_error",
  "url",
  "wasm-bindgen",
@@ -2095,11 +2095,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.24"
+version = "2.0.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+checksum = "e72bd5725cd8a3a56d81a92de131c7ee547b4197a9936e3002faa58f2ab4fbf9"
 dependencies = [
- "thiserror-impl 2.0.24",
+ "thiserror-impl 2.0.30",
 ]
 
 [[package]]
@@ -2115,13 +2115,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.24"
+version = "2.0.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+checksum = "8ae202eebd806adbad2b4f062a93543f8994f95f6fb710b3a6a57b4b1a3f6b38"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -2167,9 +2168,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.55.0"
+version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
+checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "pin-project-lite",
 ]
