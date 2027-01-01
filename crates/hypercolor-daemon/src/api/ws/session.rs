@@ -55,9 +55,9 @@ use super::protocol::{
     validate_interactive_preview_shape, ws_capabilities,
 };
 use super::relays::{
-    PreviewCursorQueue, PreviewOutboundItem, PreviewOutboundSender, PreviewSendCursor,
-    WS_PREVIEW_CHUNK_SENT_COUNT, WS_PREVIEW_PUBLICATION_SENT_COUNT, preview_outbound_channel,
-    publish_subscriptions,
+    PreviewCursorQueue, PreviewOutboundItem, PreviewOutboundReceiver, PreviewOutboundSender,
+    PreviewPublication, PreviewSendCursor, WS_PREVIEW_CHUNK_SENT_COUNT,
+    WS_PREVIEW_PUBLICATION_SENT_COUNT, preview_outbound_channel, publish_subscriptions,
 };
 use super::topics::{RelayContext, spawn_relays};
 use crate::api::extract::{ApiRequestExtension, ApiWebSocketUpgrade};
@@ -376,6 +376,23 @@ impl SessionTransport {
     }
 }
 
+/// The cursor that sends `publication`, or nothing once a refused one has
+/// released its place in the router.
+fn preview_cursor(
+    publication: PreviewPublication,
+    limits: PreviewTransportLimits,
+    router: &PreviewOutboundReceiver,
+) -> Option<PreviewSendCursor> {
+    let stream = publication.stream().clone();
+    let publication_id = publication.publication_id();
+    PreviewSendCursor::with_limits(publication, limits)
+        .inspect_err(|error| {
+            warn!(%error, "Rejected queued WebSocket preview publication");
+            router.complete_publication(&stream, publication_id);
+        })
+        .ok()
+}
+
 /// Whether a browser `Origin` may open a session.
 ///
 /// The allowlist keeps a foreign page from riding ambient authority: the
@@ -607,18 +624,16 @@ async fn handle_socket(
                     PreviewOutboundItem::Publication(publication) => {
                         let stream = publication.stream().clone();
                         let publication_id = publication.publication_id();
-                        match PreviewSendCursor::with_limits(publication, preview_limits) {
-                            Ok(cursor) => match preview_cursors.try_insert(cursor) {
+                        if let Some(cursor) =
+                            preview_cursor(publication, preview_limits, &preview_rx)
+                        {
+                            match preview_cursors.try_insert(cursor) {
                                 Ok(Some(replaced)) => preview_rx.complete(replaced.publication()),
                                 Ok(None) => {}
                                 Err(error) => {
                                     warn!(%error, "Rejected queued WebSocket preview cursor");
                                     preview_rx.complete_publication(&stream, publication_id);
                                 }
-                            },
-                            Err(error) => {
-                                warn!(%error, "Rejected queued WebSocket preview publication");
-                                preview_rx.complete_publication(&stream, publication_id);
                             }
                         }
                     }
@@ -629,6 +644,12 @@ async fn handle_socket(
                 let mut cursor = preview_cursors
                     .pop_next()
                     .expect("preview cursor exists behind select guard");
+                if !cursor.has_started()
+                    && let Some(newer) = preview_rx.take_newer(cursor.publication())
+                    && let Some(newer) = preview_cursor(newer, preview_limits, &preview_rx)
+                {
+                    cursor = newer;
+                }
                 let interactive_is_current = cursor
                     .publication()
                     .interactive_fence()
