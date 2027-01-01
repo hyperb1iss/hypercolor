@@ -1583,32 +1583,6 @@ fn display_resolution(device: &DeviceSummary) -> Option<(u32, u32)> {
         })
 }
 
-/// Vendor stand-in word for a device that is placed in the layout but
-/// absent from the registry. The raw backend id (`razer:1532:…`) is never
-/// shown (§4); this maps its leading backend token to a vendor name, or
-/// the neutral "Device" when the token is unrecognized.
-pub(super) fn friendly_offline_label(device_id: &str) -> &'static str {
-    let token = device_id.split(':').next().unwrap_or("");
-    match token.to_ascii_lowercase().as_str() {
-        "razer" => "Razer",
-        "corsair" => "Corsair",
-        "asus" | "aura" => "ASUS",
-        "nzxt" => "NZXT",
-        "lianli" | "ene" => "Lian Li",
-        "wled" => "WLED",
-        "hue" | "philips" => "Philips Hue",
-        "govee" => "Govee",
-        "ite" => "Gigabyte",
-        "nanoleaf" => "Nanoleaf",
-        "dygma" => "Dygma",
-        "nollie" => "Nollie",
-        "prismrgb" | "prism" => "PrismRGB",
-        "qmk" => "QMK",
-        "ableton" | "push" => "Ableton",
-        _ => "Device",
-    }
-}
-
 /// "1 LED" / "1,406 LEDs".
 fn led_label(count: u32) -> String {
     if count == 1 {

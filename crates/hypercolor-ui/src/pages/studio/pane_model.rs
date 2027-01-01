@@ -103,14 +103,16 @@ pub fn normalize_search(raw: &str) -> String {
 }
 
 /// Whether a row matches a normalized query by its device name or any of
-/// the extra `terms` listed for its device. An empty query matches
-/// everything.
+/// the extra `terms` listed for its device. The registry lists no terms for
+/// an offline device, whose id still says which driver it is behind. An
+/// empty query matches everything.
 #[must_use]
 pub fn row_matches(row: &ZoneDeviceRow, query: &str, terms: &HashMap<String, Vec<String>>) -> bool {
     if query.is_empty() {
         return true;
     }
     row.name.to_lowercase().contains(query)
+        || (!row.resolved && row.device_id.to_lowercase().contains(query))
         || terms
             .get(&row.device_id)
             .is_some_and(|names| names.iter().any(|name| name.to_lowercase().contains(query)))

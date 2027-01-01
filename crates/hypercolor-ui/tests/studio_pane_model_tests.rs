@@ -342,6 +342,15 @@ fn a_saved_output_name_finds_a_device_that_is_offline() {
 }
 
 #[test]
+fn searching_for_a_driver_finds_its_offline_device_under_any_name() {
+    let mut rig = rig();
+    rig.main.members[2].name = "Behind the desk".to_owned();
+    let model = pane(&rig, &rig.main, "prism", &HashMap::new());
+    let active = model.active.expect("Main is an LED zone");
+    assert_eq!(active.offline[0].row.name, "Behind the desk");
+}
+
+#[test]
 fn unassigned_shows_in_single_zone_scenes_only_when_non_empty() {
     assert!(!shows_unassigned(1, 0));
     assert!(shows_unassigned(1, 2));

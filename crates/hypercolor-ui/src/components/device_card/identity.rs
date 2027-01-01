@@ -15,6 +15,8 @@ use hypercolor_types::scene::ZoneRole;
 use super::{DeviceClass, classify_device, device_class_label};
 use crate::api::{DeviceMetrics, DeviceSummary, SceneDocument};
 use crate::label_utils::{join_names, natural_cmp};
+use crate::layout_utils::device_before_channel;
+use crate::vendors::driver_brand;
 
 /// The separator between the facts on a summary line.
 const DOT: &str = " \u{b7} ";
@@ -63,6 +65,59 @@ pub fn plain_name(name: &str, connection: &DeviceConnectionSummary) -> String {
     };
     let bare = bare.trim();
     if bare.is_empty() { name } else { bare }.to_owned()
+}
+
+/// What to call a device the registry does not know, from the outputs saved
+/// for it, each given as its name and the channel it holds.
+///
+/// A generated name leads with the device's own, and a chosen one is how its
+/// owner knows the light. Outputs that name only what hangs off the device
+/// put their first after its brand, so two of one brand still read apart.
+/// The raw id is never shown.
+#[must_use]
+pub fn offline_device_name<'a>(
+    layout_device_id: &str,
+    outputs: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> String {
+    let mut names: Vec<(&str, bool)> = Vec::new();
+    for (name, channel) in outputs {
+        let name = name.trim();
+        if name.is_empty() || name == layout_device_id {
+            continue;
+        }
+        let entry = match channel.and_then(|channel| device_before_channel(name, channel)) {
+            Some("") => (name, true),
+            Some(device) => return device.to_owned(),
+            None => (name, false),
+        };
+        if !names.contains(&entry) {
+            names.push(entry);
+        }
+    }
+
+    let driver = layout_device_id.split(':').next().unwrap_or_default();
+    let brand = Some(driver_brand(driver))
+        .filter(|brand| !brand.is_empty())
+        .unwrap_or_else(|| "Device".to_owned());
+    match names.as_slice() {
+        [] => brand,
+        [(name, false)] => (*name).to_owned(),
+        [(channel, true)] => format!("{brand}: {channel}"),
+        [(first, _), rest @ ..] => {
+            // A renamed channel no longer matches the one its output holds,
+            // but every output of the device still leads with its name.
+            let device = first.rsplit_once(DOT).map(|(device, _)| device);
+            device
+                .filter(|device| {
+                    rest.iter()
+                        .all(|(name, _)| name.rsplit_once(DOT).is_some_and(|(it, _)| it == *device))
+                })
+                .map_or_else(
+                    || format!("{brand}: {first} and {} more", rest.len()),
+                    str::to_owned,
+                )
+        }
+    }
 }
 
 /// Whether `token` is an address of `connection`, or the start of one.

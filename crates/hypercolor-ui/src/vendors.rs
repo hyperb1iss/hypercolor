@@ -42,6 +42,8 @@
 
 use leptos::prelude::*;
 
+use crate::label_utils::humanize_identifier_label;
+
 // ── Data model ──────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -217,7 +219,7 @@ pub const VENDORS: &[VendorBrand] = &[
         svg_path: Some("/assets/vendors/gigabyte.svg"),
         image_path: None,
         website: "https://gigabyte.com",
-        aliases: &["gigabyte", "aorus"],
+        aliases: &["gigabyte", "aorus", "ite"],
     },
     VendorBrand {
         slug: "glorious",
@@ -486,6 +488,16 @@ pub fn lookup(identifier: &str) -> Option<&'static VendorBrand> {
     VENDORS
         .iter()
         .find(|v| v.aliases.iter().any(|a| a.eq_ignore_ascii_case(&lower)))
+}
+
+/// Display name for a driver id: the vendor registry's brand when it knows
+/// the id, otherwise the humanized id.
+#[must_use]
+pub fn driver_brand(driver_id: &str) -> String {
+    lookup(driver_id).map_or_else(
+        || humanize_identifier_label(driver_id),
+        |vendor| vendor.display_name.to_owned(),
+    )
 }
 
 /// Resolve from the first non-empty identifier in `candidates`. Useful when a

@@ -163,7 +163,7 @@ pub fn rail_output_name(zone: &Output, devices: &[api::DeviceSummary]) -> Option
     let generated = zone.name == device.name
         || [channel.as_str(), segment.name.as_str()]
             .into_iter()
-            .any(|channel| names_channel_behind_device(&zone.name, channel));
+            .any(|channel| device_before_channel(&zone.name, channel).is_some());
     if !generated {
         return None;
     }
@@ -205,19 +205,23 @@ pub fn searched_output_names(
     }
 }
 
-/// Whether `name` is `channel` alone or behind a device prefix, in either
-/// form a generated output name takes: `Device: Channel` from the daemon's
-/// auto layout, `Device · Channel` from this UI. The prefix is not compared
-/// with the device's current name, which may have changed since.
-fn names_channel_behind_device(name: &str, channel: &str) -> bool {
-    let Some(split) = name.len().checked_sub(channel.len()) else {
-        return false;
-    };
-    let Some((prefix, suffix)) = name.split_at_checked(split) else {
-        return false;
-    };
-    suffix.eq_ignore_ascii_case(channel)
-        && (prefix.is_empty() || prefix.ends_with(": ") || prefix.ends_with(" · "))
+/// The device part of a generated output name, which is `channel` behind the
+/// device's name: `Device: Channel` from the daemon's auto layout,
+/// `Device · Channel` from this UI. Empty when `name` is `channel` alone, and
+/// `None` when it is neither. The prefix is not compared with the device's
+/// current name, which may have changed since.
+#[must_use]
+pub fn device_before_channel<'a>(name: &'a str, channel: &str) -> Option<&'a str> {
+    let (prefix, suffix) = name.split_at_checked(name.len().checked_sub(channel.len())?)?;
+    if !suffix.eq_ignore_ascii_case(channel) {
+        return None;
+    }
+    if prefix.is_empty() {
+        return Some(prefix);
+    }
+    prefix
+        .strip_suffix(": ")
+        .or_else(|| prefix.strip_suffix(" · "))
 }
 
 pub fn sync_device_display_name_in_layout(

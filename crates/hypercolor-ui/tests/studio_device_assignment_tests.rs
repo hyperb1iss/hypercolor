@@ -176,17 +176,41 @@ fn sort_device_rows_orders_connected_then_name_offline_last() {
     sort_device_rows(&mut rows);
     let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
     // Connected devices first, alphabetical; the offline row sinks last.
-    assert_eq!(names, ["Apex", "Zebra", "usb:ghost"]);
+    assert_eq!(names, ["Apex", "Zebra", "USB"]);
     assert!(rows[0].resolved && rows[1].resolved);
     assert!(!rows[2].resolved);
 }
 
 #[test]
-fn device_rows_fall_back_to_id_when_unresolved() {
-    let zone = zone_resource_with_outputs(vec![output("usb:ghost", None, 12)]);
+fn offline_devices_go_by_the_names_their_outputs_were_saved_under() {
+    let named = |device_id: &str, segment: &str, name: &str| Output {
+        name: name.to_owned(),
+        ..output(device_id, Some(segment), 10)
+    };
+    let outputs = vec![
+        named("lifx:d073d5000001", "Main", "Shelf bulb"),
+        named("lifx:d073d5000002", "Main", "LIFX Beam"),
+        named("pixel:sacn-1", "Pixels", "Porch strip"),
+        named("nollie:8", "Channel 1", "Nollie 8: Channel 1"),
+        named("nollie:8", "Channel 2", "Nollie 8: Channel 2"),
+    ];
+    let expected = ["Shelf bulb", "LIFX Beam", "Porch strip", "Nollie 8"];
+
+    let placed = device_rows_for_zone(&zone_resource_with_outputs(outputs.clone()), &[]);
+    let saved = saved_only_device_rows(&[], Some(&[]), &outputs);
+    for rows in [placed, saved] {
+        assert!(rows.iter().all(|row| !row.resolved));
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, expected);
+    }
+}
+
+#[test]
+fn an_offline_device_never_shows_its_raw_id() {
+    let zone = zone_resource_with_outputs(vec![output("wled:ghost", None, 12)]);
     let rows = device_rows_for_zone(&zone, &[]);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].name, "usb:ghost");
+    assert_eq!(rows[0].name, "WLED");
     assert!(!rows[0].resolved);
 }
 
